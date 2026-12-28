@@ -1,0 +1,10 @@
+{
+  "slug": "sprout",
+  "productName": "星芽创客",
+  "productNameEn": "SPROUT MAKER",
+  "brandShort": "星芽",
+  "persona": "小芽",
+  "asciiName": "SproutMaker",
+  "bundleId": "cn.example.sproutmaker",
+  "note": "仅用于验证白标改名脚本的示例配置（虚构品牌）；运行 node scripts/rebrand.mjs white-label/example.sprout.json --out <空目录> 可得到独立源码副本。"
+}

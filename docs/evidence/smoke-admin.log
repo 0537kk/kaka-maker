@@ -1,0 +1,54 @@
+
+> kaka-maker-replica@1.0.0 smoke:admin
+> node scripts/smoke-admin.mjs
+
+PASS  org_admin      /org                                 晚上好，林晓（机构管理员） 👋
+PASS  org_admin      /org/accounts                        账号管理
+PASS  org_admin      /org/classes                         班级管理
+PASS  org_admin      /org/classes/1                       创客启蒙 A 班
+PASS  org_admin      /org/courses                         课程中心
+PASS  org_admin      /org/courses/1                       AI 创意启蒙 · 会发光的小作品
+PASS  org_admin      /org/courses/1/learn                 第 1 课 · 点亮第一盏灯
+PASS  org_admin      /org/library/3                       第 1 课 · 好问题长什么样
+PASS  org_admin      /org/billing-packages                积分套餐
+PASS  org_admin      /org/student-orders                  学员开通
+PASS  org_admin      /org/recharge                        积分充值
+PASS  org_admin      /org/teacher-training                师资培训
+PASS  org_admin      /org/teacher-training/1              AI 创意教学法 · 入门
+PASS  org_admin      /org/promo-materials                 宣传物料
+PASS  org_admin      /org/works                           作品社区
+PASS  org_admin      /org/works/data                      作品数据
+PASS  org_admin      /org/hackathon                       黑客松
+PASS  org_admin      /org/inbox                           阿飞提醒
+PASS  org_admin      /org/mp-notify                       小程序通知
+PASS  platform_admin /admin                               平台概览
+PASS  platform_admin /admin/orgs                          机构管理
+PASS  platform_admin /admin/orgs/1                        咔咔创客演示机构
+PASS  platform_admin /admin/org-region-accounts           机构区域账号
+PASS  platform_admin /admin/users                         平台用户
+PASS  platform_admin /admin/platform-admins               平台管理员
+PASS  platform_admin /admin/courses                       课程管理
+PASS  platform_admin /admin/courses/1                     AI 创意启蒙 · 会发光的小作品
+PASS  platform_admin /admin/plaza                         课程广场审核
+PASS  platform_admin /admin/teacher-trainings             师资培训
+PASS  platform_admin /admin/teacher-trainings/1           AI 创意教学法 · 入门
+PASS  platform_admin /admin/knowledge-bases               知识库
+PASS  platform_admin /admin/creative-materials            素材中心
+PASS  platform_admin /admin/promo-materials               宣传物料
+PASS  platform_admin /admin/works                         平台作品库
+PASS  platform_admin /admin/hackathon                     黑客松审核
+PASS  platform_admin /admin/inbox                         站内信
+PASS  platform_admin /admin/mcp-connectors                官方连接器
+PASS  platform_admin /admin/usage-records                 积分用量
+PASS  platform_admin /admin/recharge                      在线充值
+PASS  platform_admin /admin/billing                       计费与模型
+PASS  platform_admin /admin/login-logs                    登录日志
+PASS  platform_admin /admin/mp-visitors                   微信访客
+PASS  platform_admin /admin/wechat-mini                   微信访客
+PASS  platform_admin /admin/region-watch                  区域预警
+PASS  platform_admin /admin/course-access-anomalies       访问异常
+PASS  platform_admin /admin/risk-disabled-users           风控禁用
+PASS  platform_admin /admin/course-access-rate-limits     访问限流
+PASS  platform_admin /admin/shared-ip                     共享 IP
+
+=== 管理后台冒烟：48/48 通过，报告 /Users/xiaoxiaoazhe/Documents/cc/ai魔法学院/replica/docs/admin-smoke-report.json ===

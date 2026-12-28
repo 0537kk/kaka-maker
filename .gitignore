@@ -1,0 +1,27 @@
+# Dependencies and local runtimes
+node_modules/
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.vite/
+
+# Local run state and databases (recreated by `npm run seed:reset`)
+/.run/
+/cloud-api/data/
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.pid
+
+# OS / editor files
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# Large generated distributables (source, tests, docs and small manifests stay tracked)
+/releases/.stage/
+/releases/mac-arm64/
+/releases/*.zip
+/releases/runtime-mirror/*.tar.gz

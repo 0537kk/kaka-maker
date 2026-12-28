@@ -1,0 +1,83 @@
+{
+  "schema": 1,
+  "name": "kaka-hermes-runtime-manifest",
+  "appVersion": "1.0.0",
+  "runtimeVersion": "0.18.21-kaka.2",
+  "engineVersion": "0.18.21",
+  "model": {
+    "id": "kaka-local",
+    "mode": "offline-demo"
+  },
+  "brand": {
+    "name": "咔咔创客",
+    "en": "KAKA MAKER",
+    "persona": "阿飞",
+    "engine_version": "0.18.21-kaka.2",
+    "fork_commit": "73ebbb3",
+    "fork_commit_full": "73ebbb3ff1c1ec22ca1d8951a09d2d93c092b541"
+  },
+  "archive": {
+    "file": "kaka-hermes-runtime-0.18.21-kaka.2.tar.gz",
+    "bytes": 76174892,
+    "sha256": "aaef05036e6ad361c96bee34febccaf5f69961a68353f222d3246bb806c84054"
+  },
+  "mirrorBases": [
+    "http://127.0.0.1:8787/runtime"
+  ],
+  "engineRoot": "engine",
+  "python": "runtime/python/bin/python3.12",
+  "sitePackages": "engine/.venv/lib/python3.12/site-packages",
+  "checks": [
+    {
+      "path": "engine/hermes_cli/web_server.py",
+      "bytes": 569509,
+      "sha256": "71edabc685ded934d9928105ffc81ad86ed874539d6a3742f1a7d8051db51d17"
+    },
+    {
+      "path": "engine/tui_gateway/server.py",
+      "bytes": 552031,
+      "sha256": "13df4d2ed37b04b082058731b1cfa148f8f90596201ee9433b0bc3604dc82ef0"
+    },
+    {
+      "path": "engine/kaka/hermes_local_model.py",
+      "bytes": 13164,
+      "sha256": "6f09bd996c412df0beac9e1d46d2737dbbee4764dd9c6f03a66746279f51f0af"
+    },
+    {
+      "path": "engine/kaka/kaka_engine.py",
+      "bytes": 12001,
+      "sha256": "eb604c3c2a09e22accb651a7055ddd49103948fd2a00d9cf8499629d79760c41"
+    },
+    {
+      "path": "engine/kaka/extra_templates.py",
+      "bytes": 10624,
+      "sha256": "b48f554161ab8c3370e33a60c1c093a0c0f19541d1a10fd036f0883bb41a8184"
+    },
+    {
+      "path": "engine/kaka/templates.py",
+      "bytes": 35017,
+      "sha256": "cc28ac23bc6c2228ad1a7a3fc32d1472189bd11d3cad66d413421ec629a330fa"
+    },
+    {
+      "path": "engine/kaka/home/SOUL.md",
+      "bytes": 8842,
+      "sha256": "b34f267d31c9247c0aa4b65899f6dee789101bbd2b8fb927abfa24e0c18836c7"
+    },
+    {
+      "path": "engine/.venv/lib/python3.12/site-packages/fastapi/__init__.py",
+      "bytes": 1081,
+      "sha256": "ace8754270ccd5776e6f0810aee9cd2edf71f1dfb8eb0bc77be201d25e002aba"
+    },
+    {
+      "path": "engine/.venv/lib/python3.12/site-packages/uvicorn/__init__.py",
+      "bytes": 147,
+      "sha256": "7b0d218f24e5b4f6dad0d73dbebb96dc42d7fee95c25464c681d437b58633ce7"
+    },
+    {
+      "path": "runtime/python/bin/python3.12",
+      "bytes": 18073888,
+      "sha256": "7b05d803bbc1bbfc81644af4faf2b88f0a37b8de96b9f42c1e08033e2cd0848a"
+    }
+  ],
+  "layout": "安装到 <userData>/runtime-env：engine/（Hermes 源码、kaka overlay、依赖） + runtime/python/（独立 CPython）"
+}

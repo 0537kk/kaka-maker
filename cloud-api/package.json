@@ -1,0 +1,18 @@
+{
+  "name": "kaka-cloud",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "咔咔创客 · 云端控制台 API（Fastify + node:sqlite）",
+  "engines": { "node": ">=22.5.0" },
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js",
+    "seed": "node src/seed.js --force",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "@fastify/cors": "^10.0.2",
+    "fastify": "^5.2.1"
+  }
+}

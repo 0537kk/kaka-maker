@@ -1,0 +1,8 @@
+name: doubao_dubbing
+version: 1.0.0
+description: "Doubao dubbing / narration TTS via Vibe platform /api/tts/speak."
+author: VibeCoding
+kind: backend
+provides_tools:
+  - dubbing_generate
+  - dubbing_list_voices

@@ -1,0 +1,320 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { BrandMark, Icon } from './components/Icons.jsx';
+import Mascot from './components/Mascot.jsx';
+import { k, ROLE_LABEL } from './cloud.js';
+import LoginScreen from './pages/LoginScreen.jsx';
+import Workspace from './pages/Workspace.jsx';
+import Community from './pages/Community.jsx';
+import Courses from './pages/Courses.jsx';
+import Hackathon from './pages/Hackathon.jsx';
+
+const NAV = [
+  { key: 'community', label: '作品社区', icon: 'community' },
+  { key: 'hackathon', label: '黑客松', icon: 'rocket' },
+  { key: 'courses', label: '课程中心', icon: 'book' },
+];
+const PAGE_META = { workspace: '创意工坊', community: '作品社区', hackathon: '黑客松', courses: '课程中心' };
+
+function formatMb(bytes) {
+  const n = Number(bytes) || 0;
+  return `${(n / 1048576).toFixed(1)} MB`;
+}
+
+// 首次启动与运行环境损坏时，主进程会从咔咔镜像自动下载/补全 Hermes 运行时。
+// 这里显示真实的检查、下载、校验、解压与网关启动进度；准备完成前不进入工坊。
+function RuntimeSplash({ engine, onRetry }) {
+  if (!engine || engine.ready) return null;
+  const state = engine.state || 'starting';
+  if (state === 'idle' || state === 'stopping') return null;
+  const b = engine.bootstrap || null;
+  const failed = state === 'error';
+  const pct = failed ? 0 : (b?.progress != null ? b.progress : (state === 'starting' ? 8 : 0));
+  const stage = failed
+    ? (engine.error || b?.error || '本机运行环境暂时不可用')
+    : (b?.stage && b.state !== 'ready' ? b.stage : (engine.stage || '正在启动 Hermes Agent…'));
+  const hasTransfer = b && Number(b.total) > 0 && ['downloading', 'verifying', 'extracting', 'installing'].includes(b.state);
+  return (
+    <div className="km-runtime-splash" role="dialog" aria-modal="true" aria-label="正在准备本机运行环境">
+      <div className={`km-runtime-card ${failed ? 'is-error' : ''}`}>
+        <div className="km-runtime-glow" />
+        <div className="km-runtime-mascot"><Mascot size={96} /></div>
+        <div className="km-runtime-kicker">KAKA LOCAL RUNTIME</div>
+        <h2>{failed ? '本机运行环境没有准备好' : '正在准备本机创作环境'}</h2>
+        {failed ? (
+          <>
+            <p className="km-runtime-desc">别担心，你的作品都还在本机。检查网络或云端服务后可以立即重试，咔咔会重新检查并补全缺失的运行环境。</p>
+            <div className="km-runtime-error" role="alert"><Icon name="alert" size={16} /><span>{stage}</span></div>
+            <div className="km-runtime-actions">
+              <button type="button" className="km-btn primary km-runtime-retry" onClick={onRetry}><Icon name="refresh" size={15} />重新检测并修复</button>
+            </div>
+            <p className="km-runtime-hint">本机运行环境由咔咔创客自有镜像提供并校验 SHA-256，不依赖上游安装器。</p>
+          </>
+        ) : (
+          <>
+            <p className="km-runtime-desc">
+              {b ? '首次启动会自动下载并校验 Hermes Agent 运行环境；之后每次启动都会检查完整性，缺失时会自动补全。' : 'Hermes Agent 正在唤醒本机创意工坊，很快就好。'}
+            </p>
+            <div className="km-runtime-stage" aria-live="polite"><span className="km-spin tiny" /><span>{stage}</span></div>
+            <div className="km-runtime-progress" role="progressbar" aria-label="本机运行环境准备进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow={pct}>
+              <span style={{ width: `${Math.max(0, Math.min(100, pct))}%` }} />
+            </div>
+            <div className="km-runtime-meta">
+              <span className="km-runtime-pct">{pct}%</span>
+              {hasTransfer && <span>{formatMb(b.received)} / {formatMb(b.total)}</span>}
+              {b?.attempt > 1 && <span>备用镜像 {b.attempt}</span>}
+            </div>
+            {b?.rootDir && <div className="km-runtime-path" title="安装位置"><Icon name="folder" size={13} /><span>本机运行环境 · {b.rootDir}</span></div>}
+            {!b && <p className="km-runtime-hint">上游 hermes-agent 网关 · 本地演示模型 kaka-local</p>}
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export default function App() {
+  const [booting, setBooting] = useState(true);
+  const [fatal, setFatal] = useState('');
+  const [info, setInfo] = useState(null);
+  const [session, setSession] = useState(null);
+  const [page, setPage] = useState('workspace');
+  const [toast, setToast] = useState(null);
+  const [aboutOpen, setAboutOpen] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState(null);
+  const [updateBusy, setUpdateBusy] = useState(false);
+  const [projects, setProjects] = useState([]);
+  const [currentId, setCurrentId] = useState(null);
+  const [newSessionNonce, setNewSessionNonce] = useState(0);
+  const [openRequest, setOpenRequest] = useState(null);
+  const [engine, setEngine] = useState(null);
+  const [userMenuOpen, setUserMenuOpen] = useState(false);
+  const toastTimer = useRef(null);
+
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      try {
+        if (!k) { setFatal('请通过咔咔创客桌面应用打开（没有检测到本机桥接）。'); return; }
+        const inf = await k.app.info();
+        if (alive) { setInfo(inf); setEngine(inf.engine || null); }
+        const me = await k.auth.me();
+        if (alive && me && me.ok) setSession({ user: me.user, org: me.org });
+      } catch (e) { if (alive) setFatal(e.message || '启动时遇到了一点问题，请重新打开咔咔创客。'); }
+      finally { if (alive) setBooting(false); }
+    })();
+    return () => { alive = false; };
+  }, []);
+
+  // 网关状态轮询：底部状态栏与关于弹窗显示真实 Hermes Agent 状态
+  useEffect(() => {
+    if (!session || !k) return undefined;
+    let alive = true;
+    const tick = async () => { try { const s = await k.engine.status(); if (alive) setEngine(s); } catch { /* 主进程重启中 */ } };
+    tick();
+    const timer = setInterval(tick, 1500);
+    return () => { alive = false; clearInterval(timer); };
+  }, [session]);
+
+  // 运行环境/网关实时事件：进度条来自主进程真实下载与校验事件，而不是前端假进度。
+  useEffect(() => {
+    if (!k?.engine?.onEvent) return undefined;
+    return k.engine.onEvent((evt) => {
+      if (!evt) return;
+      if (evt.type === 'bootstrap') {
+        setEngine((prev) => {
+          if (evt.state === 'ready') {
+            // 运行环境就绪后紧接着是 Hermes 网关启动；若当前已是 ready 则保持 ready。
+            if (prev?.ready && prev?.state === 'ready') return { ...prev, bootstrap: evt };
+            return { ...(prev || {}), state: 'starting', stage: '正在启动 Hermes Agent…', ready: false, error: null, bootstrap: evt };
+          }
+          return { ...(prev || {}), state: evt.state === 'error' ? 'error' : 'starting', stage: evt.stage, error: evt.error || null, bootstrap: evt };
+        });
+      } else if (evt.type === 'gateway') {
+        setEngine((prev) => ({
+          ...(prev || {}), state: evt.state, stage: evt.stage, error: evt.error || null,
+          version: evt.version || prev?.version || '0.18.21', model: evt.model || prev?.model || 'kaka-local',
+          ready: evt.state === 'ready', bootstrap: prev?.bootstrap || null,
+        }));
+      }
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!session) return undefined;
+    const onKey = (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'n') { e.preventDefault(); setPage('workspace'); setNewSessionNonce((v) => v + 1); }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [session]);
+
+  function notify(message, type = 'info') {
+    setToast({ message, type, id: Date.now() });
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(null), 4200);
+  }
+
+  async function logout() {
+    if (!window.confirm('退出当前账号吗？本机上的作品不会丢失，下次登录还能继续。')) return;
+    await k.auth.logout().catch(() => {});
+    setSession(null); setPage('workspace'); setUserMenuOpen(false);
+  }
+
+  async function openAbout() {
+    setAboutOpen(true); setUpdateInfo(null); setUpdateBusy(true); setUserMenuOpen(false);
+    try { setUpdateInfo(await k.app.updateInfo()); } catch (e) { setUpdateInfo({ error: e.message }); }
+    finally { setUpdateBusy(false); }
+  }
+  async function checkUpdate() {
+    setUpdateBusy(true);
+    try { setUpdateInfo(await k.app.updateInfo()); notify('已经读取到最新的更新源信息啦', 'info'); } catch (e) { notify('检查更新失败：' + e.message, 'error'); }
+    finally { setUpdateBusy(false); }
+  }
+  async function restartEngine() {
+    try { await k.engine.restart(); setEngine({ state: 'starting', stage: '正在重新启动' }); notify('正在重新启动 Hermes Agent…', 'info'); } catch (e) { notify('重启失败：' + e.message, 'error'); }
+  }
+
+  if (booting) return <div className="boot-screen"><div className="boot-glow" /><BrandMark size={64} /><h1>咔咔创客</h1><p><span className="spinner" /> 正在唤醒 Hermes Agent 与你的创意工作台…</p></div>;
+  if (fatal) return <div className="boot-screen"><div className="boot-emoji">🛠️</div><h1>启动没有成功</h1><p>{fatal}</p></div>;
+  if (!session) return <><LoginScreen info={info} onLogged={(r) => { setSession({ user: r.user, org: r.org }); setPage('workspace'); }} /><RuntimeSplash engine={engine} onRetry={restartEngine} /></>;
+
+  const user = session.user || {};
+  const roleLabel = ROLE_LABEL[user.role] || '创客';
+  const engineState = engine?.state || (info?.engineOnline ? 'ready' : 'starting');
+  const engineText = engineState === 'ready' ? '网关就绪' : engineState === 'error' ? '网关未就绪' : engineState === 'stopping' ? '网关停止中' : '网关启动中…';
+  const engineVersion = engine?.version || '—';
+  const recent = Array.isArray(projects) ? projects.slice(0, 6) : [];
+
+  return (
+    <div className="km-app">
+      <div className="km-mainrow">
+        <aside className="km-sidebar">
+          <div className="km-brand">
+            <div className="km-brand-mascot"><Mascot size={58} /></div>
+            <div className="km-brand-copy"><div className="km-brand-name">咔咔创客</div><div className="km-brand-slogan">跟阿飞一起做出游戏和动画</div></div>
+          </div>
+          <div className="km-hi">Hi，{user.name || '小创客'}！一起创作吧！</div>
+
+          <nav className="km-sidenav" aria-label="主导航">
+            <button type="button" className="km-side-new" onClick={() => { setPage('workspace'); setNewSessionNonce((v) => v + 1); setUserMenuOpen(false); }} title="新建会话（⌘N）">
+              <span className="km-side-new-label"><Icon name="edit" size={17} />新建会话</span>
+              <span className="km-shortcut"><kbd>⌘</kbd><kbd>N</kbd></span>
+            </button>
+            {NAV.map((n) => (
+              <button type="button" key={n.key} className={`km-side-link ${page === n.key ? 'active' : ''}`} onClick={() => { setPage(n.key); setUserMenuOpen(false); }}>
+                <Icon name={n.icon} size={18} /><span>{n.label}</span>
+              </button>
+            ))}
+          </nav>
+
+          {recent.length > 0 && (
+            <div className="km-recent">
+              <div className="km-recent-title">最近创作 <span>{recent.length}</span></div>
+              <div className="km-recent-list">
+                {recent.map((p) => {
+                  const m = p.meta || p;
+                  const active = page === 'workspace' && currentId === m.id;
+                  return (
+                    <button type="button" key={m.id} className={`km-recent-item ${active ? 'active' : ''}`} title={m.title} onClick={() => { setPage('workspace'); setOpenRequest({ id: m.id, nonce: Date.now() }); setUserMenuOpen(false); }}>
+                      <span className={`km-recent-dot ${m.cloudStatus || 'local'}`} /><span className="km-recent-name">{m.title || '新会话'}</span>{m.cloudWorkId ? <Icon name="cloud" size={12} /> : null}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          <div className="km-side-spacer" />
+
+          <div className="km-userbar">
+            <div className="km-user-avatar">{(user.name || '咔').slice(0, 1)}</div>
+            <div className="km-user-copy"><b>{user.name || '小创客'}</b><small>{roleLabel}{session.org?.name ? ` · ${session.org.name}` : ''}</small></div>
+            <button type="button" className={`km-more-btn ${userMenuOpen ? 'open' : ''}`} title="账号与设置" aria-label="账号与设置" onClick={() => setUserMenuOpen((v) => !v)}><Icon name="dots" size={18} /></button>
+            {userMenuOpen && (
+              <div className="km-user-menu">
+                <button type="button" onClick={openAbout}><Icon name="info" size={15} />关于与更新</button>
+                <button type="button" onClick={logout}><Icon name="logout" size={15} />退出登录</button>
+              </div>
+            )}
+          </div>
+        </aside>
+
+        <main className="km-body">
+          <div className="km-workspace-holder" style={{ display: page === 'workspace' ? 'flex' : 'none' }}>
+            <Workspace user={user} notify={notify} onOpenCommunity={() => setPage('community')} onProjectsChange={(list, cid) => { setProjects(list); setCurrentId(cid); }} newSessionNonce={newSessionNonce} openRequest={openRequest} />
+          </div>
+          {page === 'community' && <div className="km-legacy-page"><Community notify={notify} /></div>}
+          {page === 'hackathon' && <div className="km-legacy-page"><Hackathon notify={notify} /></div>}
+          {page === 'courses' && <div className="km-legacy-page"><Courses onGoWorkspace={() => setPage('workspace')} /></div>}
+        </main>
+      </div>
+
+      <footer className="km-statusbar">
+        <div className="km-status-left">
+          <button type="button" className={`km-gateway ${engineState}`} onClick={() => { if (engineState === 'error') restartEngine(); }} title={engine?.error || engine?.stage || 'Hermes Agent 网关状态'}>
+            {engineState === 'ready' ? <span className="km-pulse-ready" /> : engineState === 'error' ? <Icon name="alert" size={12} /> : <span className="km-spin tiny" />}
+            <span>{engineText}</span>
+            {engineState === 'error' && <small>点此重试</small>}
+          </button>
+          <span className="km-status-item"><Icon name="shield" size={13} />代理</span>
+          <span className="km-status-item"><Icon name="clock" size={13} />排程</span>
+          {engineState === 'starting' && engine?.stage && <span className="km-status-stage">{engine.stage}…</span>}
+        </div>
+        <div className="km-status-right">
+          <span>#{PAGE_META[page] || '创意工坊'}</span>
+          <span>v{info?.version || '1.0.0'}</span>
+          <span className="km-engine-version">AI引擎 v{engineVersion} <em>({info?.engineCommit || '73ebbb3'})</em></span>
+        </div>
+      </footer>
+
+      {toast && (
+        <div className={`toast ${toast.type}`} key={toast.id} role="status">
+          <span className="toast-icon"><Icon name={toast.type === 'error' ? 'alert' : toast.type === 'success' ? 'check' : 'sparkles'} size={16} /></span>
+          <span>{toast.message}</span>
+        </div>
+      )}
+
+      {aboutOpen && (
+        <div className="modal-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setAboutOpen(false); }}>
+          <div className="about-modal" role="dialog" aria-modal="true" aria-label="关于咔咔创客">
+            <div className="about-head">
+              <BrandMark size={46} />
+              <div><h3>咔咔创客 <small>KAKA MAKER</small></h3><p>孩子们的 AI 创意工作台 · 把点子变成会跑的作品</p></div>
+              <button type="button" className="icon-btn round" onClick={() => setAboutOpen(false)} aria-label="关闭"><span style={{ fontSize: 18, lineHeight: 1 }}>×</span></button>
+            </div>
+            <div className="about-grid">
+              <div><small>桌面应用版本</small><b>v{info?.version || '1.0.0'}</b></div>
+              <div><small>AI 引擎</small><b>Hermes Agent v{engineVersion} <span className="mono">({info?.engineCommit || '73ebbb3'})</span></b></div>
+              <div><small>智能体运行时</small><b>上游 hermes-agent · {engineState === 'ready' ? '网关就绪' : engineState === 'error' ? '未就绪' : '启动中'}</b></div>
+              <div><small>当前模型</small><b>kaka-local（本地演示模型）</b></div>
+              <div><small>运行模式</small><b>本机 Hermes Agent · 离线演示</b></div>
+              <div><small>云端服务地址</small><b className="mono">{info?.apiBase}</b></div>
+              <div className="span2"><small>当前账号</small><b>{user.name} · {roleLabel}{session.org?.name ? ` · ${session.org.name}` : ''}</b></div>
+              <div className="span2"><small>本机作品目录</small><b className="mono path">{info?.paths?.projects || '—'}</b></div>
+            </div>
+            <div className="about-engine-note">
+              <b><Icon name="cpu" size={14} /> 本机引擎如何工作</b>
+              <p>每次启动时，Electron 主进程先检查本机运行环境，缺失或损坏会自动从咔咔镜像下载并校验；随后启动上游 <span className="mono">hermes-agent</span> WebSocket 网关，通过 JSON-RPC 创建会话、提交提示词、接收流式事件。模型决策与文件写入由 Hermes Agent 的运行时和工具执行。当前接的是运行环境内置的 <span className="mono">kaka-local</span> 本地演示模型（不是在线大模型）。</p>
+            </div>
+            <div className="about-update">
+              <div className="about-update-head"><b><Icon name="cloud" size={15} /> 更新源</b><button type="button" className="ghost-btn" onClick={checkUpdate} disabled={updateBusy}>{updateBusy ? '检查中…' : '检查更新'}</button></div>
+              {!updateInfo ? <p className="about-muted">{updateBusy ? '正在读取更新信息…' : ''}</p> : updateInfo.error ? <p className="about-muted">{updateInfo.error}</p> : (
+                <div className="update-body">
+                  <p>{updateInfo.has_update ? <>发现新版本 <b>v{updateInfo.version}</b>，可以从更新源获取。</> : <><Icon name="check" size={14} /> 当前已是最新版本 <b>v{updateInfo.current_version}</b>（{updateInfo.channel || 'stable'} 通道）</>}</p>
+                  {(updateInfo.notes || []).length > 0 && <ul>{updateInfo.notes.map((n, i) => <li key={i}>{n}</li>)}</ul>}
+                  {updateInfo.feed_url && <p className="feed-line">更新源：<span className="mono">{updateInfo.feed_url}</span></p>}
+                </div>
+              )}
+            </div>
+            <div className="about-foot">
+              <button type="button" className="ghost-btn" onClick={() => { k.app.openProjectsDir(); notify('已经帮你打开本机作品文件夹', 'info'); }}><Icon name="folder" size={15} />打开作品文件夹</button>
+              <span>仅站内社区 · 不提供对外分享站 · © 2026 KAKA MAKER</span>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {!aboutOpen && <RuntimeSplash engine={engine} onRetry={restartEngine} />}
+    </div>
+  );
+}

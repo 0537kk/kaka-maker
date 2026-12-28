@@ -1,0 +1,36 @@
+{
+  "name": "kaka-maker-desktop",
+  "productName": "咔咔创客",
+  "version": "1.0.0",
+  "private": true,
+  "description": "咔咔创客 · 孩子们的 AI 创意工作台（本机引擎 + 作品社区 + 课程中心）",
+  "author": "KAKA MAKER",
+  "license": "UNLICENSED",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "build:renderer": "vite build",
+    "dev:renderer": "vite --host 127.0.0.1 --port 5173",
+    "start": "electron .",
+    "dev": "concurrently -k \"npm:dev:renderer\" \"wait-on http://127.0.0.1:5173 && cross-env KAKA_DEV_URL=http://127.0.0.1:5173 electron .\"",
+    "pack": "npm run build:renderer && node scripts/pack.mjs",
+    "test": "node --test test/*.test.mjs",
+    "verify": "node scripts/verify-cloud.mjs",
+    "e2e": "node scripts/e2e-hermes.mjs",
+    "e2e:runtime": "node scripts/e2e-runtime-recovery.mjs",
+    "e2e:dev": "cross-env KAKA_E2E_TARGET=dev node scripts/e2e-hermes.mjs"
+  },
+  "dependencies": {
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "ws": "^8.23.4"
+  },
+  "devDependencies": {
+    "@electron/packager": "^20.3.1",
+    "@vitejs/plugin-react": "^4.3.4",
+    "concurrently": "^9.1.0",
+    "cross-env": "^7.0.3",
+    "electron": "^33.3.1",
+    "vite": "^5.4.11",
+    "wait-on": "^8.0.1"
+  }
+}

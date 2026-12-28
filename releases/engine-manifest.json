@@ -1,0 +1,73 @@
+{
+  "name": "kaka-hermes-engine",
+  "brand": "咔咔创客",
+  "brand_en": "KAKA MAKER",
+  "version": "0.18.21-kaka.2",
+  "upstream": {
+    "package": "hermes-agent",
+    "version": "0.18.21",
+    "repo": "https://gitee.com/shi-nan/vibe-agent",
+    "branch": "vibe/stable",
+    "commit": "73ebbb3"
+  },
+  "fork": {
+    "branch": "kaka/stable",
+    "persona": "阿飞"
+  },
+  "runtime": {
+    "python": "CPython 3.12.13 (python-build-standalone, darwin-arm64)",
+    "dependencies": "engine/.venv/lib/python3.12/site-packages（uv sync --no-dev 导出的第三方依赖）",
+    "entry": "hermes_cli.web_server.start_server → tui_gateway JSON-RPC",
+    "model_endpoint": "kaka/hermes_local_model.py（OpenAI-compatible 本地演示模型，仅做工具决策）",
+    "legacy_stdio_entry": "kaka/kaka_engine.py --stdio（保留的轻量兼容/回归入口，桌面端不再使用）"
+  },
+  "tarball": {
+    "file": "kaka-hermes-runtime-0.18.21-kaka.2.tar.gz",
+    "bytes": 76174892,
+    "sha256": "aaef05036e6ad361c96bee34febccaf5f69961a68353f222d3246bb806c84054",
+    "served_at": "runtime/kaka-hermes-runtime-0.18.21-kaka.2.tar.gz"
+  },
+  "included": [
+    "engine/（上游 hermes-agent 源码，MIT）",
+    "engine/kaka/（咔咔 overlay 与 SOUL）",
+    "engine/.venv/.../site-packages（依赖）",
+    "runtime/python（CPython 3.12.13）"
+  ],
+  "overlay_files": [
+    {
+      "path": "brand.json",
+      "bytes": 482,
+      "sha256": "5fe7bd0d68bdedafe9a5c7e052987edb5f60a1564bca276871ad1100b332f455"
+    },
+    {
+      "path": "extra_templates.py",
+      "bytes": 10624,
+      "sha256": "b48f554161ab8c3370e33a60c1c093a0c0f19541d1a10fd036f0883bb41a8184"
+    },
+    {
+      "path": "hermes_local_model.py",
+      "bytes": 13164,
+      "sha256": "6f09bd996c412df0beac9e1d46d2737dbbee4764dd9c6f03a66746279f51f0af"
+    },
+    {
+      "path": "home/SOUL.md",
+      "bytes": 8842,
+      "sha256": "b34f267d31c9247c0aa4b65899f6dee789101bbd2b8fb927abfa24e0c18836c7"
+    },
+    {
+      "path": "home/config.yaml",
+      "bytes": 497,
+      "sha256": "2045ce785eb65836e43a21eae2e83c414aa3c17b58a76c3c0a8601a5f70127fe"
+    },
+    {
+      "path": "kaka_engine.py",
+      "bytes": 12001,
+      "sha256": "eb604c3c2a09e22accb651a7055ddd49103948fd2a00d9cf8499629d79760c41"
+    },
+    {
+      "path": "templates.py",
+      "bytes": 35017,
+      "sha256": "cc28ac23bc6c2228ad1a7a3fc32d1472189bd11d3cad66d413421ec629a330fa"
+    }
+  ]
+}

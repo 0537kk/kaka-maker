@@ -1,0 +1,288 @@
+// 学生云端作品：快照、发布、撤回、作品社区、预览数据
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { rows, row, run, tx, now, insertRow, updateRow } from '../db.js';
+import { guard } from '../auth.js';
+import { HttpError } from '../crud.js';
+
+const MAX_FILES = 80;
+const MAX_FILE_BYTES = 8 * 1024 * 1024;
+const MAX_TOTAL_BYTES = 24 * 1024 * 1024;
+const COMMENT_KINDS = ['web', 'game', 'python', 'cpp', 'arduino', 'microbit', 'image', 'video', 'audio', 'doc'];
+
+function safeRel(rel) {
+  const raw = String(rel || '').replace(/\\/g, '/').trim();
+  if (!raw || raw.length > 240 || raw.includes('\0')) throw new HttpError(400, '非法文件路径', 'invalid_path');
+  const norm = path.posix.normalize(raw);
+  if (norm.startsWith('/') || norm === '..' || norm.startsWith('../') || norm.includes('/../')) throw new HttpError(400, '非法文件路径', 'invalid_path');
+  return norm;
+}
+
+export default async function worksRoutes(app, { db, cloudDir }) {
+  const orgAny = guard(db, ['org_admin', 'teacher', 'student']);
+  const orgStaff = guard(db, ['org_admin', 'teacher']);
+  const orgOf = (req) => { if (!req.user.org_id) throw new HttpError(403, '账号未归属机构', 'no_org'); return Number(req.user.org_id); };
+  const isStaff = (req) => ['org_admin', 'teacher'].includes(req.user.role);
+
+  const workDto = (w, extra = {}) => {
+    if (!w) return null;
+    const rev = w.current_revision_id ? row(db, 'SELECT id, number, size_bytes, manifest_json, note, created_at FROM work_revisions WHERE id = ?', [w.current_revision_id]) : null;
+    const pub = w.published_revision_id ? row(db, 'SELECT id, number, size_bytes, created_at FROM work_revisions WHERE id = ?', [w.published_revision_id]) : null;
+    return {
+      ...w,
+      current_revision: rev ? { id: rev.id, number: rev.number, size_bytes: rev.size_bytes, note: rev.note, created_at: rev.created_at, file_count: JSON.parse(rev.manifest_json || '[]').length } : null,
+      published_revision: pub || null,
+      ...extra,
+    };
+  };
+
+  const loadWork = (req, id) => {
+    const orgId = orgOf(req);
+    const w = row(db, 'SELECT * FROM works WHERE id = ?', [id]);
+    if (!w || Number(w.org_id) !== orgId) throw new HttpError(404, '作品不存在', 'not_found');
+    return w;
+  };
+  const assertOwner = (req, w) => {
+    if (isStaff(req)) return;
+    if (Number(w.user_id) !== Number(req.user.id)) throw new HttpError(403, '只能操作自己的作品', 'forbidden');
+  };
+  const canReadFiles = (req, w) => {
+    if (Number(w.user_id) === Number(req.user.id) || isStaff(req)) return true;
+    if (w.status === 'published') return true;
+    return false;
+  };
+
+  // ======================= 我的云端作品 =======================
+  app.get('/api/org/cloud/works', { preHandler: orgAny }, async (req) => {
+    const orgId = orgOf(req); const q = req.query || {};
+    const scope = q.scope || (isStaff(req) ? 'org' : 'mine');
+    const where = ['w.org_id = ?']; const params = [orgId];
+    if (scope !== 'org' || !isStaff(req)) { where.push('w.user_id = ?'); params.push(req.user.id); }
+    if (q.status && q.status !== 'all') { where.push('w.status = ?'); params.push(q.status); }
+    if (q.kind && q.kind !== 'all') { where.push('w.kind = ?'); params.push(q.kind); }
+    if (q.project_id) { where.push('w.project_id = ?'); params.push(q.project_id); }
+    if (q.q) { where.push('w.title LIKE ?'); params.push(`%${q.q}%`); }
+    const list = rows(db, `SELECT w.*, u.name AS user_name, c.name AS class_name, (SELECT COUNT(*) FROM work_revisions r WHERE r.work_id = w.id) AS revision_count
+      FROM works w LEFT JOIN users u ON u.id = w.user_id LEFT JOIN classes c ON c.id = w.class_id WHERE ${where.join(' AND ')} ORDER BY COALESCE(w.updated_at, w.created_at) DESC, w.id DESC LIMIT 200`, params);
+    return { data: list.map(w => workDto(w)) };
+  });
+
+  app.post('/api/org/cloud/works', { preHandler: orgAny }, async (req, reply) => {
+    const orgId = orgOf(req); const b = req.body || {};
+    const projectId = String(b.project_id || 'default').trim().slice(0, 120) || 'default';
+    const kind = COMMENT_KINDS.includes(b.kind) ? b.kind : 'web';
+    const title = String(b.title || '').trim().slice(0, 120) || '未命名作品';
+    const existing = row(db, 'SELECT * FROM works WHERE org_id = ? AND user_id = ? AND project_id = ?', [orgId, req.user.id, projectId]);
+    if (existing) {
+      if (existing.status === 'taken_down') throw new HttpError(409, '该作品已被平台下架，暂不能同步', 'work_taken_down');
+      const data = { title, kind, updated_at: now() };
+      if (b.description !== undefined) data.description = String(b.description).slice(0, 2000);
+      if (b.cover !== undefined) data.cover = String(b.cover || '');
+      if (b.class_id !== undefined) data.class_id = b.class_id ? Number(b.class_id) : null;
+      updateRow(db, 'works', existing.id, data);
+      return { data: workDto(row(db, 'SELECT * FROM works WHERE id = ?', [existing.id]), { created: false }) };
+    }
+    let classId = b.class_id ? Number(b.class_id) : null;
+    if (classId && !row(db, 'SELECT id FROM classes WHERE id = ? AND org_id = ?', [classId, orgId])) throw new HttpError(400, '班级不存在', 'invalid_class');
+    if (!classId) {
+      const c = row(db, 'SELECT class_id FROM class_members WHERE user_id = ? ORDER BY id DESC LIMIT 1', [req.user.id]);
+      classId = c?.class_id ?? null;
+    }
+    if (!classId && req.user.role === 'student') {
+      const c = row(db, 'SELECT id FROM classes WHERE org_id = ? ORDER BY id LIMIT 1', [orgId]);
+      classId = c?.id ?? null;
+    }
+    const id = insertRow(db, 'works', {
+      org_id: orgId, user_id: req.user.id, class_id: classId, project_id: projectId, title, kind,
+      description: String(b.description || '').slice(0, 2000), cover: String(b.cover || ''), status: 'draft',
+      current_revision_id: null, published_revision_id: null, views: 0, created_at: now(), updated_at: now(),
+    });
+    return reply.code(201).send({ data: workDto(row(db, 'SELECT * FROM works WHERE id = ?', [id]), { created: true }) });
+  });
+
+  app.get('/api/org/cloud/works/:id', { preHandler: orgAny }, async (req) => {
+    const w = loadWork(req, req.params.id);
+    if (!isStaff(req) && Number(w.user_id) !== Number(req.user.id) && w.status !== 'published') throw new HttpError(403, '无权查看该作品', 'forbidden');
+    const revisions = rows(db, 'SELECT id, work_id, number, size_bytes, note, created_at FROM work_revisions WHERE work_id = ? ORDER BY number DESC', [w.id]);
+    return { data: { ...workDto(w), revisions, can_edit: isStaff(req) || Number(w.user_id) === Number(req.user.id) } };
+  });
+
+  app.put('/api/org/cloud/works/:id', { preHandler: orgAny }, async (req) => {
+    const w = loadWork(req, req.params.id); assertOwner(req, w);
+    if (w.status === 'taken_down') throw new HttpError(409, '作品已被下架，暂不能修改', 'work_taken_down');
+    const b = req.body || {}; const data = {};
+    if (b.title !== undefined) { data.title = String(b.title).trim().slice(0, 120) || w.title; }
+    if (b.description !== undefined) data.description = String(b.description).slice(0, 2000);
+    if (b.cover !== undefined) data.cover = String(b.cover || '');
+    if (b.kind !== undefined && COMMENT_KINDS.includes(b.kind)) data.kind = b.kind;
+    if (b.class_id !== undefined) {
+      if (b.class_id && !row(db, 'SELECT id FROM classes WHERE id = ? AND org_id = ?', [b.class_id, w.org_id])) throw new HttpError(400, '班级不存在', 'invalid_class');
+      data.class_id = b.class_id ? Number(b.class_id) : null;
+    }
+    data.updated_at = now();
+    updateRow(db, 'works', w.id, data);
+    return { data: workDto(row(db, 'SELECT * FROM works WHERE id = ?', [w.id])) };
+  });
+
+  app.delete('/api/org/cloud/works/:id', { preHandler: orgAny }, async (req) => {
+    const w = loadWork(req, req.params.id); assertOwner(req, w);
+    if (w.status !== 'draft' || w.published_revision_id) throw new HttpError(409, '已发布或下架的作品不能删除，请先撤回发布', 'invalid_state');
+    const revs = rows(db, 'SELECT * FROM work_revisions WHERE work_id = ?', [w.id]);
+    run(db, 'DELETE FROM work_revisions WHERE work_id = ?', [w.id]);
+    run(db, 'DELETE FROM cloud_kv WHERE work_id = ?', [w.id]);
+    run(db, 'DELETE FROM works WHERE id = ?', [w.id]);
+    for (const r of revs) { try { fs.rmSync(path.join(cloudDir, r.storage_dir), { recursive: true, force: true }); } catch {} }
+    return { ok: true };
+  });
+
+  // ======================= 作品快照（revision）===============
+  app.post('/api/org/cloud/works/:id/revisions', { preHandler: orgAny }, async (req, reply) => {
+    const w = loadWork(req, req.params.id); assertOwner(req, w);
+    if (w.status === 'taken_down') throw new HttpError(409, '作品已被下架，暂不能同步', 'work_taken_down');
+    const files = Array.isArray(req.body?.files) ? req.body.files : null;
+    if (!files || !files.length) throw new HttpError(400, '快照至少包含一个文件', 'empty_files');
+    if (files.length > MAX_FILES) throw new HttpError(400, `单次快照最多 ${MAX_FILES} 个文件`, 'too_many_files');
+    const bufs = []; const seen = new Set(); let total = 0;
+    for (const f of files) {
+      const rel = safeRel(f.path);
+      if (seen.has(rel)) throw new HttpError(400, `重复的文件路径：${rel}`, 'duplicate_path');
+      seen.add(rel);
+      let buf;
+      if (f.encoding === 'base64' || f.encoding === 'binary') buf = Buffer.from(String(f.content || ''), 'base64');
+      else buf = Buffer.from(String(f.content ?? ''), 'utf8');
+      if (buf.length > MAX_FILE_BYTES) throw new HttpError(413, `文件过大（单文件最多 8MB）：${rel}`, 'file_too_large');
+      total += buf.length;
+      if (total > MAX_TOTAL_BYTES) throw new HttpError(413, '快照总大小超过 24MB', 'snapshot_too_large');
+      bufs.push({ rel, buf });
+    }
+    const number = (row(db, 'SELECT COALESCE(MAX(number),0) AS n FROM work_revisions WHERE work_id = ?', [w.id]).n) + 1;
+    const relDir = path.posix.join('works', String(w.id), `r${number}`);
+    const absDir = path.join(cloudDir, 'works', String(w.id), `r${number}`);
+    fs.mkdirSync(absDir, { recursive: true });
+    const manifest = [];
+    for (const { rel, buf } of bufs) {
+      const target = path.join(absDir, ...rel.split('/'));
+      if (!target.startsWith(absDir + path.sep) && target !== absDir) throw new HttpError(400, '非法文件路径', 'invalid_path');
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, buf);
+      manifest.push({ path: rel, size: buf.length, sha256: crypto.createHash('sha256').update(buf).digest('hex'), encoding: 'base64' });
+    }
+    let revId;
+    try {
+      tx(db, () => {
+        revId = insertRow(db, 'work_revisions', { work_id: w.id, number, manifest_json: JSON.stringify(manifest), note: String(req.body?.note || '').slice(0, 300), storage_dir: relDir, size_bytes: total, created_at: now() });
+        run(db, 'UPDATE works SET current_revision_id = ?, updated_at = ? WHERE id = ?', [revId, now(), w.id]);
+      });
+    } catch (e) { try { fs.rmSync(absDir, { recursive: true, force: true }); } catch {} throw e; }
+    const rev = row(db, 'SELECT * FROM work_revisions WHERE id = ?', [revId]);
+    return reply.code(201).send({ data: workDto(row(db, 'SELECT * FROM works WHERE id = ?', [w.id])), revision: { ...rev, manifest } });
+  });
+
+  app.get('/api/org/cloud/works/:id/revisions', { preHandler: orgAny }, async (req) => {
+    const w = loadWork(req, req.params.id);
+    if (!canReadFiles(req, w)) throw new HttpError(403, '无权查看该作品', 'forbidden');
+    const list = rows(db, 'SELECT id, work_id, number, size_bytes, manifest_json, note, created_at FROM work_revisions WHERE work_id = ? ORDER BY number DESC', [w.id]);
+    return { data: list.map(r => ({ ...r, manifest: JSON.parse(r.manifest_json || '[]') })) };
+  });
+
+  const revisionFiles = (rev) => {
+    const dir = path.join(cloudDir, rev.storage_dir);
+    const manifest = JSON.parse(rev.manifest_json || '[]');
+    const files = manifest.map(m => {
+      const abs = path.join(dir, ...String(m.path).split('/'));
+      let buf = Buffer.alloc(0);
+      try { buf = fs.readFileSync(abs); } catch {}
+      return { path: m.path, size: buf.length, sha256: m.sha256, encoding: 'base64', content: buf.toString('base64') };
+    });
+    return { revision: { id: rev.id, number: rev.number, work_id: rev.work_id, note: rev.note, size_bytes: rev.size_bytes, created_at: rev.created_at }, files };
+  };
+
+  app.get('/api/org/cloud/works/:id/revisions/:rid/files', { preHandler: orgAny }, async (req) => {
+    const w = loadWork(req, req.params.id);
+    if (!canReadFiles(req, w)) throw new HttpError(403, '无权查看该作品', 'forbidden');
+    const rev = row(db, 'SELECT * FROM work_revisions WHERE id = ? AND work_id = ?', [req.params.rid, w.id]);
+    if (!rev) throw new HttpError(404, '快照不存在', 'not_found');
+    return { data: revisionFiles(rev) };
+  });
+
+  // ======================= 发布 / 撤回 =======================
+  app.post('/api/org/cloud/works/:id/publish', { preHandler: orgAny }, async (req) => {
+    const w = loadWork(req, req.params.id); assertOwner(req, w);
+    if (req.user.role === 'student' && Number(w.user_id) !== Number(req.user.id)) throw new HttpError(403, '只能发布自己的作品', 'forbidden');
+    if (w.status === 'taken_down') throw new HttpError(409, '作品已被平台下架，不能自行重新发布', 'work_taken_down');
+    const revId = req.body?.revision_id ? Number(req.body.revision_id) : w.current_revision_id;
+    const rev = revId ? row(db, 'SELECT * FROM work_revisions WHERE id = ? AND work_id = ?', [revId, w.id]) : null;
+    if (!rev) throw new HttpError(400, '请先同步作品文件后再发布', 'no_revision');
+    run(db, "UPDATE works SET status = 'published', published_revision_id = ?, published_at = COALESCE(published_at, ?), updated_at = ? WHERE id = ?", [rev.id, now(), now(), w.id]);
+    return { data: workDto(row(db, 'SELECT * FROM works WHERE id = ?', [w.id])) };
+  });
+
+  app.post('/api/org/cloud/works/:id/unpublish', { preHandler: orgAny }, async (req) => {
+    const w = loadWork(req, req.params.id); assertOwner(req, w);
+    if (w.status === 'taken_down') throw new HttpError(409, '作品已被平台下架', 'work_taken_down');
+    run(db, "UPDATE works SET status = 'draft', published_at = NULL, published_revision_id = NULL, updated_at = ? WHERE id = ?", [now(), w.id]);
+    return { data: workDto(row(db, 'SELECT * FROM works WHERE id = ?', [w.id])) };
+  });
+
+  // ======================= 云端 KV（云端变量 / 进度等小状态一键上云）==========
+  app.put('/api/org/cloud/works/:id/kv/:key', { preHandler: orgAny }, async (req) => {
+    const w = loadWork(req, req.params.id); assertOwner(req, w);
+    const key = String(req.params.key || '').slice(0, 120);
+    if (!key) throw new HttpError(400, 'key 不能为空', 'invalid_key');
+    const value = JSON.stringify(req.body?.value ?? null);
+    if (value.length > 256 * 1024) throw new HttpError(413, 'value 过大', 'value_too_large');
+    run(db, `INSERT INTO cloud_kv (work_id, key, value_json, updated_at) VALUES (?,?,?,?)
+      ON CONFLICT(work_id, key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`, [w.id, key, value, now()]);
+    return { data: { work_id: w.id, key, value: JSON.parse(value), updated_at: now() } };
+  });
+  app.get('/api/org/cloud/works/:id/kv', { preHandler: orgAny }, async (req) => {
+    const w = loadWork(req, req.params.id);
+    if (!canReadFiles(req, w)) throw new HttpError(403, '无权查看该作品', 'forbidden');
+    const list = rows(db, 'SELECT key, value_json, updated_at FROM cloud_kv WHERE work_id = ? ORDER BY key', [w.id]);
+    return { data: list.map(k => ({ key: k.key, value: JSON.parse(k.value_json), updated_at: k.updated_at })) };
+  });
+  app.get('/api/org/cloud/works/:id/kv/:key', { preHandler: orgAny }, async (req) => {
+    const w = loadWork(req, req.params.id);
+    if (!canReadFiles(req, w)) throw new HttpError(403, '无权查看该作品', 'forbidden');
+    const k = row(db, 'SELECT * FROM cloud_kv WHERE work_id = ? AND key = ?', [w.id, String(req.params.key).slice(0, 120)]);
+    return { data: k ? { key: k.key, value: JSON.parse(k.value_json), updated_at: k.updated_at } : null };
+  });
+
+  // ======================= 作品社区（仅已发布；默认本机构，可切全部） ==========
+  app.get('/api/org/works/community', { preHandler: orgAny }, async (req) => {
+    const orgId = orgOf(req); const q = req.query || {};
+    const scope = q.scope === 'all' ? 'all' : 'school';
+    const where = ["w.status = 'published'"]; const params = [];
+    if (scope === 'school') { where.push('w.org_id = ?'); params.push(orgId); }
+    const kind = q.kind && q.kind !== 'all' ? q.kind : (q.type && q.type !== 'all' ? q.type : null);
+    if (kind) { where.push('w.kind = ?'); params.push(kind); }
+    if (q.q) { where.push('(w.title LIKE ? OR u.name LIKE ? OR w.description LIKE ?)'); params.push(`%${q.q}%`, `%${q.q}%`, `%${q.q}%`); }
+    if (q.class_id && q.class_id !== 'all') { where.push('w.class_id = ?'); params.push(Number(q.class_id)); }
+    const sort = q.sort === 'hot' ? 'w.views DESC, w.published_at DESC, w.id DESC' : 'w.published_at DESC, w.id DESC';
+    const page = Math.max(1, Number(q.page) || 1); const pageSize = Math.min(100, Math.max(1, Number(q.page_size) || 24));
+    const base = `FROM works w LEFT JOIN users u ON u.id = w.user_id LEFT JOIN classes c ON c.id = w.class_id LEFT JOIN orgs o ON o.id = w.org_id WHERE ${where.join(' AND ')}`;
+    const total = Number(row(db, `SELECT COUNT(*) AS n ${base}`, params).n);
+    const list = rows(db, `SELECT w.id, w.org_id, w.user_id, w.class_id, w.title, w.kind, w.description, w.cover, w.status, w.views, w.published_at, w.updated_at,
+      u.name AS user_name, c.name AS class_name, o.name AS org_name ${base} ORDER BY ${sort} LIMIT ? OFFSET ?`, [...params, pageSize, (page - 1) * pageSize]);
+    return { data: list, total, page, page_size: pageSize, scope };
+  });
+
+  app.get('/api/org/works/community/:id', { preHandler: orgAny }, async (req) => {
+    orgOf(req);
+    const w = row(db, "SELECT w.*, u.name AS user_name, c.name AS class_name, o.name AS org_name FROM works w LEFT JOIN users u ON u.id = w.user_id LEFT JOIN classes c ON c.id = w.class_id LEFT JOIN orgs o ON o.id = w.org_id WHERE w.id = ? AND w.status = 'published'", [req.params.id]);
+    if (!w) throw new HttpError(404, '作品不存在或未发布', 'not_found');
+    const rev = w.published_revision_id ? row(db, 'SELECT * FROM work_revisions WHERE id = ? AND work_id = ?', [w.published_revision_id, w.id]) : null;
+    const files = rev ? revisionFiles(rev).files : [];
+    const kv = rows(db, 'SELECT key, value_json FROM cloud_kv WHERE work_id = ? ORDER BY key', [w.id]).map(k => ({ key: k.key, value: JSON.parse(k.value_json) }));
+    return { data: { ...w, published_revision: rev ? { id: rev.id, number: rev.number, size_bytes: rev.size_bytes, created_at: rev.created_at } : null, files, kv } };
+  });
+
+  app.post('/api/org/works/:id/view', { preHandler: orgAny }, async (req) => {
+    orgOf(req);
+    const w = row(db, "SELECT id, views FROM works WHERE id = ? AND status = 'published'", [req.params.id]);
+    if (!w) throw new HttpError(404, '作品不存在或未发布', 'not_found');
+    run(db, 'UPDATE works SET views = views + 1 WHERE id = ?', [w.id]);
+    return { data: { id: w.id, views: Number(w.views) + 1 } };
+  });
+}

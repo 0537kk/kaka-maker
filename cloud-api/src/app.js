@@ -1,0 +1,131 @@
+// 咔咔创客 · 云端 API 入口（Fastify）
+import Fastify from 'fastify';
+import cors from '@fastify/cors';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { openDb, CLOUD_DIR } from './db.js';
+import { guard } from './auth.js';
+import authRoutes from './routes/auth.js';
+import adminRoutes from './routes/admin.js';
+import orgRoutes from './routes/org.js';
+import worksRoutes from './routes/works.js';
+import aiRoutes from './routes/ai.js';
+import { registerCourseRoutes } from './routes/courses.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+export const VERSION = '1.0.0';
+
+/** 递归剥除密码哈希等敏感字段，避免任何接口泄露。 */
+export function stripSecrets(value) {
+  if (Array.isArray(value)) return value.map(stripSecrets);
+  if (value && typeof value === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (k === 'password_hash') continue;
+      out[k] = stripSecrets(v);
+    }
+    return out;
+  }
+  return value;
+}
+
+export async function buildApp({ db, cloudDir = CLOUD_DIR, logger = false } = {}) {
+  const database = db || openDb();
+  const app = Fastify({ logger, bodyLimit: 32 * 1024 * 1024, trustProxy: true });
+
+  await app.register(cors, {
+    origin: true,
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With'],
+    credentials: false,
+    maxAge: 600,
+  });
+
+  app.addHook('preSerialization', async (req, reply, payload) => {
+    try { return stripSecrets(payload); } catch { return payload; }
+  });
+
+  app.setErrorHandler((err, req, reply) => {
+    const status = Number(err.statusCode) || (err.code === 'FST_ERR_CTP_BODY_TOO_LARGE' ? 413 : 500);
+    if (status >= 500) req.log?.error?.(err);
+    const code = err.code && typeof err.code === 'string' ? err.code : (status === 500 ? 'internal_error' : 'request_error');
+    const message = status >= 500 ? '服务器内部错误' : (err.message || '请求错误');
+    if (!reply.sent) reply.code(status).send({ error: { message, code } });
+  });
+  app.setNotFoundHandler((req, reply) => {
+    reply.code(404).send({ error: { message: `接口不存在：${req.method} ${req.url}`, code: 'not_found' } });
+  });
+
+  app.get('/api/health', async () => ({ ok: true, service: 'kaka-cloud', version: VERSION, time: new Date().toISOString(), ai_mode: 'demo' }));
+
+  await app.register(async (instance) => {
+    await authRoutes(instance, { db: database });
+    // 课程内容：机构侧 / 平台侧
+    // 课程中心面向机构内所有已登录角色：学员可以浏览学习，教师可查看备课提示词，管理员可维护课包。
+    // 写权限在 routes/courses.js 内按角色与课程来源再做细分校验。
+    registerCourseRoutes(instance, database, { base: '/api/org', preHandler: guard(database, ['org_admin', 'teacher', 'student']), scope: 'org' });
+    registerCourseRoutes(instance, database, { base: '/api/admin', preHandler: guard(database, ['platform_admin']), scope: 'platform' });
+    await adminRoutes(instance, { db: database });
+    await orgRoutes(instance, { db: database });
+    await worksRoutes(instance, { db: database, cloudDir });
+    await aiRoutes(instance, { db: database });
+  });
+
+  // 咔咔自营运行时镜像：桌面端首次启动/环境损坏时在这里下载 Hermes + Python 归档。
+  // 只读、无需登录、仅允许 releases/runtime-mirror 下的单层普通文件名；不放行目录/穿越。
+  // 部署时可用 KAKA_RUNTIME_DIR 指向本机静态目录或独立 CDN 挂载点。
+  const runtimeDir = path.resolve(process.env.KAKA_RUNTIME_DIR || path.join(__dirname, '..', '..', 'releases', 'runtime-mirror'));
+  app.get('/runtime/*', async (req, reply) => {
+    let rel;
+    try { rel = decodeURIComponent(String(req.params['*'] || '')); } catch { return reply.code(400).send({ error: { message: '非法的运行时文件路径', code: 'bad_runtime_path' } }); }
+    if (!rel || rel !== path.basename(rel) || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(rel) || rel.includes('..')) {
+      return reply.code(400).send({ error: { message: '非法的运行时文件路径', code: 'bad_runtime_path' } });
+    }
+    const abs = path.join(runtimeDir, rel);
+    if (!abs.startsWith(runtimeDir + path.sep)) return reply.code(400).send({ error: { message: '非法的运行时文件路径', code: 'bad_runtime_path' } });
+    let st = null;
+    try { st = await fs.promises.stat(abs); } catch { /* missing below */ }
+    if (!st || !st.isFile()) return reply.code(404).send({ error: { message: `没有这个运行时文件：${rel}`, code: 'runtime_not_found' } });
+    const isJson = rel.endsWith('.json');
+    reply.header('content-type', isJson ? 'application/json; charset=utf-8' : rel.endsWith('.gz') ? 'application/gzip' : 'application/octet-stream');
+    reply.header('content-length', String(st.size));
+    reply.header('cache-control', rel === 'runtime-manifest.json' ? 'no-store' : 'public, max-age=31536000, immutable');
+    reply.header('accept-ranges', 'bytes');
+    reply.header('etag', `"${st.size.toString(16)}-${Math.floor(st.mtimeMs).toString(16)}"`);
+    return reply.send(fs.createReadStream(abs));
+  });
+
+  // 可选：把构建好的管理后台挂到 /admin（开发时用 Vite dev server 亦可）
+  const distDir = path.resolve(__dirname, '..', '..', 'admin-web', 'dist');
+  if (fs.existsSync(path.join(distDir, 'index.html'))) {
+    // 根地址即产品入口：进入云端控制台，避免直接访问 http://127.0.0.1:8787/ 看到 API 404。
+    app.get('/', async (req, reply) => reply.redirect('/admin/'));
+    app.get('/admin', async (req, reply) => reply.redirect('/admin/'));
+    app.get('/admin/*', async (req, reply) => {
+      let rel = decodeURIComponent(String(req.params['*'] || ''));
+      if (rel.includes('..') || rel.includes('\0')) return reply.code(400).send('bad path');
+      let abs = path.join(distDir, rel);
+      if (!abs.startsWith(distDir)) return reply.code(400).send('bad path');
+      if (!fs.existsSync(abs) || fs.statSync(abs).isDirectory()) abs = path.join(distDir, 'index.html');
+      const ext = path.extname(abs).toLowerCase();
+      const types = { '.html': 'text/html; charset=utf-8', '.js': 'application/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.webp': 'image/webp', '.woff2': 'font/woff2', '.json': 'application/json', '.ico': 'image/x-icon' };
+      reply.header('content-type', types[ext] || 'application/octet-stream');
+      reply.header('cache-control', ext === '.html' ? 'no-cache' : 'public, max-age=31536000, immutable');
+      return reply.send(fs.createReadStream(abs));
+    });
+    // 管理后台的机构工作台路由在 /org/*（React Router history 路由）。
+    // 直接访问或刷新这些地址时同样返回 SPA 入口，静态资源仍由上面的 /admin/assets/* 提供。
+    const sendIndex = (req, reply) => {
+      reply.header('content-type', 'text/html; charset=utf-8');
+      reply.header('cache-control', 'no-cache');
+      return reply.send(fs.createReadStream(path.join(distDir, 'index.html')));
+    };
+    app.get('/org', sendIndex);
+    app.get('/org/*', sendIndex);
+    app.get('/login', sendIndex);
+  }
+
+  app.decorate('db', database);
+  return app;
+}

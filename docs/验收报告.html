@@ -1,0 +1,396 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>咔咔创客 KAKA MAKER · 复刻验收报告（Hermes Agent 真集成 + 自动补全运行环境版）</title>
+<style>
+:root{--ink:#1c2340;--muted:#5d6583;--primary:#5141d8;--deep:#171a4f;--line:#e3e6f2;--soft:#f4f3ff}
+*{box-sizing:border-box}
+html{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+body{margin:0;background:#eef0f8;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei","Noto Sans CJK SC",sans-serif;color:var(--ink);line-height:1.72;font-size:13.2px}
+.page{max-width:1080px;margin:28px auto;background:#fff;border-radius:20px;box-shadow:0 16px 50px rgba(31,36,86,.12);padding:52px 58px 60px;overflow:hidden}
+h1{font-size:29px;line-height:1.35;margin:0 0 14px;padding:0 0 18px;color:#2a1b83;border-bottom:3px solid #6c5ce7;letter-spacing:.3px}
+h1::before{content:"";display:inline-block;width:11px;height:26px;border-radius:5px;background:linear-gradient(180deg,#7c5cff,#4b8bff);margin-right:12px;vertical-align:-2px}
+h2{font-size:19px;color:#221b69;margin:32px 0 12px;padding:7px 0 7px 13px;border-left:5px solid #6c5ce7;background:linear-gradient(90deg,#f3f1ff,transparent 75%);border-radius:4px;page-break-after:avoid;break-after:avoid}
+h3{font-size:15px;color:#39317e;margin:22px 0 8px;page-break-after:avoid;break-after:avoid}
+p{margin:8px 0 10px}
+strong{color:#141a42}
+a{color:#4a3fd2;text-decoration:none}
+hr{border:0;border-top:1px dashed #d8dcee;margin:26px 0}
+blockquote{margin:14px 0;padding:11px 16px;background:linear-gradient(90deg,#f4f3ff,#fafaff);border:1px solid #e4e1ff;border-left:4px solid #7c6cf0;border-radius:0 10px 10px 0;color:#3f4167}
+blockquote p{margin:4px 0}
+table{width:100%;border-collapse:separate;border-spacing:0;margin:12px 0 16px;font-size:12px;line-height:1.62;border:1px solid #dfe3f0;border-radius:10px;overflow:hidden}
+thead{display:table-header-group}
+th{background:#eeecff;color:#2b2370;text-align:left;font-weight:700;padding:8px 10px;border-bottom:1px solid #d5d3ef;vertical-align:middle}
+td{padding:8px 10px;border-bottom:1px solid #e8eaf3;vertical-align:top;word-break:break-word}
+tr:last-child td{border-bottom:0}
+tbody tr:nth-child(even) td{background:#fafaff}
+tr{page-break-inside:avoid;break-inside:avoid}
+code{font-family:"SFMono-Regular",Menlo,Consolas,monospace;font-size:11px;background:#f0f1fa;color:#3b32a8;padding:2px 5px;border-radius:4px;word-break:break-word}
+pre{background:#171a3a;color:#e9ebff;border-radius:11px;padding:14px 17px;overflow:hidden;white-space:pre-wrap;word-break:break-word;font-size:11px;line-height:1.66;page-break-inside:avoid}
+pre code{background:transparent;color:inherit;padding:0;font-size:11px;white-space:pre-wrap}
+ul,ol{padding-left:23px;margin:7px 0 11px}
+li{margin:3px 0}
+em{color:#5a5e85}
+@page{size:A4;margin:12mm 11mm 14mm}
+@media print{
+  body{background:#fff;font-size:10.2pt;line-height:1.66}
+  .page{max-width:none;margin:0;padding:0;border-radius:0;box-shadow:none;overflow:visible}
+  h1{font-size:23pt;margin-top:2mm}
+  h2{font-size:14.5pt;margin-top:7mm;margin-bottom:3mm}
+  h3{font-size:11.5pt;margin-top:4.5mm}
+  table{font-size:8.6pt;margin:2.5mm 0 3.5mm}
+  th,td{padding:4.5px 6px}
+  code,pre code{font-size:8.3pt}
+  td code{font-size:7.55pt;letter-spacing:-0.08px}
+  pre{padding:10px 12px;margin:2.5mm 0}
+  blockquote{font-size:9.8pt}
+  a{color:#4035b5}
+}
+</style></head><body><article class="page"><h1>咔咔创客 KAKA MAKER · 复刻验收报告（Hermes Agent 真集成 + 自动补全运行环境版）</h1>
+<blockquote>
+<p>版本：桌面 <strong>1.0.0</strong> / 上游 Hermes Agent <strong>0.18.21</strong> / 运行时 <strong>0.18.21-kaka.2</strong> ｜ 复验日期：<strong>2026-12-28</strong> ｜ 范围：<code>replica/</code>
+本报告结论全部来自<strong>最终重打包后的真实 App 与自动化输出</strong>；截图见 <code>docs/screenshots/</code>，原始日志见 <code>docs/evidence/</code>。模型侧是本地演示模型，不是大模型，这一点在全文明确区分。</p>
+</blockquote>
+<h2>1. 复验结论</h2>
+<p><strong>通过。</strong> 本轮在上一版“真实 Hermes Agent”基础上完成关键交付改造：<strong>安装包不再内嵌 Python/Hermes，改为启动时自动检查本机运行环境，缺失或损坏则自动从咔咔自营运行时镜像下载、校验、解压、自检并补全，然后才启动真实 Hermes Agent。</strong></p>
+<ul>
+<li>最终 <code>.app</code> 仅约 <strong>233 MB</strong>（Electron/React + bootstrap 脚本），<code>Contents/Resources</code> <strong>没有 <code>engine/</code> 或 <code>runtime/</code></strong>；之前随包约 473 MB。</li>
+<li>运行时归档独立为 <code>releases/runtime-mirror/kaka-hermes-runtime-0.18.21-kaka.2.tar.gz</code>，<strong>76,174,892 B（72.6 MiB）</strong>，含上游 Hermes 核心源、咔咔 overlay、适配后的依赖与 CPython 3.12.13，通过 SHA-256 清单管理版本。</li>
+<li>最终打包 App 在<strong>全新临时用户目录</strong>首次启动：真实显示检查/下载/解压进度 → <code>source=download</code> → 安装到 <code>&lt;userData&gt;/runtime-env</code> → 真正启动 <code>hermes-agent 0.18.21</code> → 登录 → Hermes 工具生成贪吃蛇、改色、编辑、同步发布、社区试玩等全流程通过。</li>
+<li>运行时专项 <strong>14/14</strong>：全新下载安装、二次启动缓存复用（镜像离线仍可启动）、删除关键文件自动重下修复、缓存损坏且镜像不可达时显示错误页、镜像恢复后点「重新检测并修复」<strong>原地修复</strong>并回到 ready。</li>
+<li>主流程桌面 E2E <strong>26/26</strong>、运行时专项 <strong>14/14</strong>、云端单测 <strong>3/3</strong>、旧引擎回归 <strong>4/4</strong>、云端只读契约 <strong>79/79</strong>、云端写路径 <strong>44/44</strong>、后台真实路由冒烟 <strong>48/48</strong>，全部为最后版本实测。</li>
+<li><strong>边界如实说明</strong>：① <code>kaka-local</code> 仍是本地规则演示模型（OpenAI-compatible mock），真正的部分是 Hermes 上游会话/Agent 循环/工具系统/文件落盘/流式协议；② 当前咔咔镜像由本地云端 API <code>http://127.0.0.1:8787/runtime</code> 提供，产物可直接部署到 HTTPS CDN/静态源，但本次没有部署公网域名/证书。</li>
+</ul>
+<h2>2. 相对上一版的根本修订</h2>
+<table>
+<thead>
+<tr>
+<th>项目</th>
+<th>上一版（已纠正）</th>
+<th>本版（最终实际交付）</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>安装包与运行时</td>
+<td><code>.app</code> 约 473 MB，直接内嵌 <code>Resources/engine</code> 130 MB + <code>Resources/runtime</code> 107 MB</td>
+<td><code>.app</code> 约 233 MB，只带 Electron/React 应用、bootstrap 代码、<code>runtime-manifest.json</code> 与 <code>update.json</code>；运行时 72.6 MiB 单独放自营镜像</td>
+</tr>
+<tr>
+<td>启动顺序</td>
+<td>直接 spawn 内嵌 Python/Hermes</td>
+<td><code>initRuntimePipeline()</code>：先 <code>RuntimeBootstrap.ensure()</code> 检查/补全，验证通过后用返回的安装路径启动 Hermes；失败不启动半成品</td>
+</tr>
+<tr>
+<td>首次体验</td>
+<td>无进度，包已内置无需准备</td>
+<td>全屏「正在准备本机创作环境」进度卡：真实阶段文案、百分比、已收/总字节、镜像/安装位置；错误页有原因与「重新检测并修复」</td>
+</tr>
+<tr>
+<td>健康检查/自愈</td>
+<td>只靠安装时文件存在</td>
+<td>每次启动检查 marker/schema/版本/归档摘要/关键文件/可执行位/关键文件 SHA-256/Python 导入自检；缺失或哈希不符自动重下；多镜像可回退</td>
+</tr>
+<tr>
+<td>发布物</td>
+<td>顶层 <code>kaka-hermes-engine-…tar.gz</code> 与 app 重复</td>
+<td>运行时在 <code>releases/runtime-mirror/kaka-hermes-runtime-…tar.gz</code> + <code>runtime-manifest.json</code> + <code>.sha256</code>；旧顶层 tar 删除；<code>update.json</code> 引用新归档摘要</td>
+</tr>
+<tr>
+<td>自动化证据</td>
+<td>24 项 Hermes E2E</td>
+<td>26 项 Hermes E2E（新增首次下载/安装目录不在包内）+ 独立 14 项运行时恢复专项（4 次真实打包 App 启动）</td>
+</tr>
+</tbody></table>
+<h2>3. 本机 App 架构与真实性边界</h2>
+<h3>3.1 进程与数据流</h3>
+<pre><code>Electron 33 主进程 (desktop/electron/main.cjs)
+ ├─ BrowserWindow（React 18；token 仅主进程；浅蓝紫三栏工坊）
+ ├─ 本地作品 userData/projects/&lt;id&gt;/
+ ├─ RuntimeBootstrap (desktop/electron/runtime-bootstrap.cjs)
+ │   每次 ensure(): 检查 marker/版本/关键文件大小与 SHA/可执行位
+ │      ├─ 正常 → source=cache，env 指向 userData/runtime-env
+ │      └─ 缺失/损坏 → 流式 GET 自营镜像 → 私有临时文件 → 字节数+SHA-256 校验
+ │            → staging 解压 → 关键文件再校验 → 试跑自带 Python 导入自检
+ │            → 同文件系统 rename 激活并写 marker → 清理下载/解压临时区
+ └─ HermesRuntime (desktop/electron/hermes-runtime.cjs) 用校验后的 env 启动
+       ├─ CPython 3.12.13  hermes_local_model.py --port &lt;free&gt;（演示模型，无工具权限）
+       └─ CPython 3.12.13  hermes_cli.web_server.start_server(127.0.0.1, &lt;free&gt;)
+            HERMES_HOME=userData/hermes-home · HERMES_TUI_TOOLSETS=file
+            → WS JSON-RPC /api/ws?token=…
+            → session.create {title,cwd=项目绝对目录} → prompt.submit
+            → 模型 SSE tool_call(write_file) → 上游 tools/registry.py → tools/file_tools.py 写盘
+            → tool 结果回填 → 流式 message.delta / message.complete / tool.* 事件
+            → 渲染层实时显示、预览刷新；session.interrupt / session.close / 退出清理
+</code></pre>
+<h3>3.2 运行时自动补全的真实语义</h3>
+<ul>
+<li><strong>默认位置</strong>：<code>&lt;userData&gt;/runtime-env/</code>（正式默认 <code>~/Library/Application Support/咔咔创客/runtime-env</code>）；<code>KAKA_RUNTIME_DIR</code> 可覆盖便于测试。</li>
+<li><strong>默认镜像</strong>：<code>KAKA_CLOUD_API</code> 基址 + <code>/runtime</code>，即 <code>http://127.0.0.1:8787/runtime</code>；<code>KAKA_RUNTIME_MIRROR</code> 可逗号分隔指定一个或多个 http/https 基址（显式设置后优先且只用显式列表）；未设置时读取 API 基址 + manifest <code>mirrorBases</code> 去重。多镜像依次回退。</li>
+<li><strong>清单</strong>：安装包内 <code>Resources/runtime-manifest.json</code>（开发/测试取 <code>releases/runtime-mirror/runtime-manifest.json</code>），<code>schema=1</code>，记录 <code>runtimeVersion=0.18.21-kaka.2</code>、<code>engineVersion=0.18.21</code>、归档文件名/字节数/SHA-256、10 个关键文件、<code>engineRoot=engine</code>、python 路径、站点依赖路径、模型、品牌与镜像。路径做规范化与边界检查。</li>
+<li><strong>检查内容</strong>：安装标记 <code>.kaka-runtime-installed.json</code> 存在且 schema/版本/归档摘要/字节数一致；10 个关键文件存在、常规文件、大小相符、Python 可执行；关键文件 SHA-256；自带 Python 导入自检；下载阶段还校验 HTTP Content-Length、实际收到字节数、流式 SHA-256 与清单完全一致。</li>
+<li><strong>安全/容错</strong>：下载写到父目录下每次随机 <code>.kaka-runtime-download-*</code>，exclusive create；解压到 <code>.kaka-runtime-stage-*</code>；成功才替换正式 <code>runtime-env</code> 并清理；取消/失败清理临时文件并保留旧缓存（如果存在）。归档/解压/自检错误写入错误态，不静默继续。</li>
+<li><strong>进度真实来源</strong>：<code>checking→downloading→verifying(SHA)→extracting→verifying(文件/Python 自检)→installing→ready</code>；渲染层订阅主进程事件并显示实际 <code>progress/received/total/stage</code>，不是定时假动画。</li>
+<li><strong>一键修复</strong>：<code>engine:restart</code> → 取消旧 bootstrap、关闭旧 Hermes、递增 generation 再 <code>initRuntimePipeline()</code>；错误页按钮调用它，同一进程内可恢复。</li>
+<li><strong>云端镜像路由</strong>：Fastify <code>GET /runtime/:file</code> 仅允许单层普通文件，拒绝 <code>..</code>/斜杠/空名（实测 <code>..%2F..%2Fpackage.json</code> → 400，缺失 → 404）；正确 MIME <code>application/gzip</code> 或 JSON，<code>Content-Length</code>；manifest <code>no-store</code>，归档 <code>immutable</code>。<code>KAKA_RUNTIME_DIR</code> 可让 API 托管别的本地目录。</li>
+</ul>
+<h3>3.3 真实 Hermes 与本地演示模型的边界</h3>
+<ul>
+<li><strong>真实</strong>：上游源码来自 gitee <code>shi-nan/vibe-agent</code> 的 <code>vibe/stable</code>，包 <code>hermes-agent 0.18.21</code>，commit <code>73ebbb3ff1c1ec22ca1d8951a09d2d93c092b541</code>；上游 <code>AIAgent</code> 循环、<code>tui_gateway</code> JSON-RPC/WebSocket、SSE 解析、tool_calls → registry → file_tools 写盘、会话、interrupt 都是真实执行。E2E 从磁盘断言 <code>index.html</code> 与 CSS 变化、真实 <code>tools/file_tools.py</code> 写入结果。</li>
+<li><strong>演示</strong>：<code>engine/kaka/hermes_local_model.py</code> 是 stdlib HTTP mock，只按规则生成最终中文文本或 <code>write_file</code> tool_call；支持 7 个自有 HTML 模板与背景色修改。它<strong>不是 LLM</strong>、不联网、无需真实 API Key、不具备通用编程/推理能力。模型进程自身不写项目文件，写盘由 Hermes 工具执行。</li>
+<li><strong>旧入口</strong>：<code>engine/kaka/kaka_engine.py --stdio</code> 仅留作 stdlib 兼容回归，主进程不启动；<code>kaka_engine.py</code> 的 <code>plan()</code> 被本地演示模型复用为模板选择规则，不能因此把整个 Agent 链路称作“假引擎”。</li>
+<li><strong>阿飞人格</strong>：<code>engine/kaka/home/SOUL.md</code> 启动时复制到隔离 <code>HERMES_HOME/SOUL.md</code>，上游 prompt_builder 作为身份加载；品牌咔咔创客，不称原站真实服务。</li>
+</ul>
+<h2>4. 交付物与完整性（最终重打包）</h2>
+<table>
+<thead>
+<tr>
+<th>交付物</th>
+<th>大小</th>
+<th>SHA-256 / 校验</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>releases/mac-arm64/咔咔创客.app</code></td>
+<td>约 233 MB（<code>du -sh</code>）</td>
+<td>ad-hoc；<code>codesign --verify --deep --strict</code> = <strong>valid</strong>（on disk / satisfies Designated Requirement）；<code>CFBundleIdentifier=cn.kakamaker.desktop</code>；Resources 无 <code>engine/</code>、无 <code>runtime/</code></td>
+</tr>
+<tr>
+<td><code>releases/KakaMaker-1.0.0-mac-arm64.zip</code></td>
+<td>97,800,694 B</td>
+<td><code>5137f7efaa05e973beb5e3d3a1d19aafd411653ff68aa5e7e3529f064d5452da</code></td>
+</tr>
+<tr>
+<td><code>releases/runtime-mirror/kaka-hermes-runtime-0.18.21-kaka.2.tar.gz</code></td>
+<td>76,174,892 B</td>
+<td><code>aaef05036e6ad361c96bee34febccaf5f69961a68353f222d3246bb806c84054</code></td>
+</tr>
+<tr>
+<td><code>releases/runtime-mirror/runtime-manifest.json</code></td>
+<td>2,694 B</td>
+<td><code>8dce6d277fd36ddb6a385c7be34dabde5b7289c4b5e3142efce23b6214a00319</code></td>
+</tr>
+<tr>
+<td><code>releases/update.json</code></td>
+<td>1,280 B</td>
+<td><code>e143bd18110cb914ce82043ba372591e09c398af175c5c30db2dd8345e2a475d</code></td>
+</tr>
+<tr>
+<td><code>releases/latest-mac.yml</code></td>
+<td>1,119 B</td>
+<td>zip sha512(base64) <code>Mq5o7/vtbSUsmn054dusDZbekIYAkGnI39Ab/C08J7TgHCqsLBcoDIT4LTrQyi4gGn1sBIzp+XAcQg5vrffb1g==</code>；size 97,800,694</td>
+</tr>
+<tr>
+<td>文档</td>
+<td>—</td>
+<td><code>README.md</code>、本报告 md/html/pdf；<code>docs/screenshots/</code>（桌面 14 张含进度/修复 + 后台 8 张 + 图标）；<code>docs/evidence/</code>（9 份最新原始日志）</td>
+</tr>
+</tbody></table>
+<p>发布归档统一在 <code>releases/runtime-mirror/</code>；旧顶层 <code>releases/kaka-hermes-engine-0.18.21-kaka.2.tar.gz*</code> 已清理。归档每次重打包因 gzip 时间戳可能产生新摘要；本报告校验值对应最终一次 <code>pack</code>，运行时清单与归档一致，自动化也以清单动态比对而非写死摘要。</p>
+<h2>5. 功能验收对照</h2>
+<table>
+<thead>
+<tr>
+<th>需求</th>
+<th>实现与实测证据</th>
+<th>结论</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>本地 App 真正用 hermes-agent</td>
+<td>打包 App 启动流程从自营镜像补全运行时后真实 spawn 上游网关；E2E 自报 <code>engine=hermes-agent, version=0.18.21, model=kaka-local, tools=read_file,write_file,patch,search_files</code>；真实写盘与流式事件</td>
+<td>✅ 已验证</td>
+</tr>
+<tr>
+<td>安装包不随包内嵌 Python/Hermes</td>
+<td><code>.app</code> 233 MB，Resources 只有 asar/manifest/update/Electron 资源；E2E 断言 <code>Contents/Resources/engine</code> 不存在；运行时归档 72.6 MiB 独立镜像</td>
+<td>✅ 已验证</td>
+</tr>
+<tr>
+<td>首次启动自动检查环境，缺失自动下载补全后启动</td>
+<td>A：全新 dir 真实进度 <code>downloading→extracting→verifying→ready(source=download)</code>，安装到 userData/runtime-env 后 Hermes ready；主 E2E 也以全新用户目录走完首启到生成作品</td>
+<td>✅ 已验证</td>
+</tr>
+<tr>
+<td>每次启动自动检查</td>
+<td>B：启动二次使用同一目录，<code>source=cache</code>、installedAt/marker mtime 不变；C：删一关键文件启动，检查发现缺失并重下载修复（installedAt 更新）；代码每次 <code>ensure()</code> 都执行检查</td>
+<td>✅ 已验证</td>
+</tr>
+<tr>
+<td>缺失自动下载/下载失败可重试</td>
+<td>D：损坏+镜像不可达 → error UI/retry，未 ready；同进程镜像恢复后点击 → 重新下载修复 → ready；错误消息清晰；无假成功</td>
+<td>✅ 已验证（真实不可达端口→本地镜像恢复）</td>
+</tr>
+<tr>
+<td>按原截图浅蓝三栏布局/交互</td>
+<td>左侧咔咔创客彩虹鸟+Hi 问候+新建会话⌘N/作品社区/黑客松/课程+最近创作；中欢迎态/对话/预览/代码；右文件树/云空间/素材中心；底部网关/代理/排程/版本/Hermes commit；实拍 <code>desktop-02-workspace-hermes.png</code> 等</td>
+<td>✅ 已实现并目检</td>
+</tr>
+<tr>
+<td>阿飞人格与教学气质</td>
+<td><code>SOUL.md</code> 注入上游系统身份；欢迎语、模板回复、工具状态中文；保留旧「阿飞」</td>
+<td>✅ 已验证</td>
+</tr>
+<tr>
+<td>流式对话、停止、保存历史、重开恢复</td>
+<td>Hermes WS events → UI chunk/tool/status/done/cancel；消息落 chats.json；重开最近项目可恢复</td>
+<td>✅ 已验证</td>
+</tr>
+<tr>
+<td>创建项目、自动命名、文件/文件夹、编辑器</td>
+<td>贪吃蛇「」自动改名；Hermes写盘 index.html 9689B；代码 tab 加载/保存/CAS dirty与stale；新建文件/文件夹 IPC 边界校验</td>
+<td>✅ 已验证</td>
+</tr>
+<tr>
+<td>真预览与社区内试玩</td>
+<td><code>kaka://</code> 只读项目协议 iframe，canvas=1；社区 srcDoc iframe <code>sandbox=allow-scripts allow-modals allow-forms allow-popups</code> 无 same-origin，试玩 canvas=1</td>
+<td>✅ 已验证</td>
+</tr>
+<tr>
+<td>云同步与发布分离、撤回/再发</td>
+<td>同步 r1 → 未发布；发布 → 社区卡片 3、详情试玩；无分享控件/外链；撤回回未发布；再发恢复</td>
+<td>✅ 已验证</td>
+</tr>
+<tr>
+<td>管理后台/课程/黑客松/白标</td>
+<td>课程 4 门、详情 2 课时素材；黑客松真实接口；后台 48 路由真实 Chrome；白标示例改名通过</td>
+<td>✅ 已验证</td>
+</tr>
+<tr>
+<td>不公开分享/不外链</td>
+<td>E2E 页面可点击分享控件=0、外链=0；界面仅显示站内边界说明；无公开社区路由</td>
+<td>✅ 按边界</td>
+</tr>
+</tbody></table>
+<h2>6. 最终自动化验收明细</h2>
+<table>
+<thead>
+<tr>
+<th>测试</th>
+<th>结果</th>
+<th>说明 / 原始日志</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>npm run test:cloud</code></td>
+<td><strong>3/3 PASS</strong></td>
+<td>密码哈希、积分充值/扣减/台账（<code>evidence/unit-cloud.log</code>）</td>
+</tr>
+<tr>
+<td><code>npm run test:engine</code></td>
+<td><strong>4/4 PASS</strong></td>
+<td>旧 kaka_engine 兼容回归（<code>evidence/unit-engine.log</code>）</td>
+</tr>
+<tr>
+<td><code>npm run verify:cloud</code></td>
+<td><strong>79/79 PASS</strong></td>
+<td>四角色只读契约（<code>evidence/verify-cloud.log</code>）</td>
+</tr>
+<tr>
+<td><code>npm run test:api</code></td>
+<td><strong>44/44 PASS</strong></td>
+<td>临时实例写路径与清理（<code>evidence/api-flows.log</code>）</td>
+</tr>
+<tr>
+<td><code>npm run smoke:admin</code></td>
+<td><strong>48/48 PASS</strong></td>
+<td>真实 Chrome 机构 19 + 平台 29 路由；报告 <code>docs/admin-smoke-report.json</code>（<code>evidence/smoke-admin.log</code>）</td>
+</tr>
+<tr>
+<td><code>npm run test:desktop</code></td>
+<td><strong>26/26 PASS</strong></td>
+<td>最终打包 <code>.app</code>；全新数据 + 临时 API + 本机自营镜像；<code>evidence/e2e-hermes-packaged.log</code></td>
+</tr>
+<tr>
+<td><code>npm run e2e:runtime</code></td>
+<td><strong>14/14 PASS</strong></td>
+<td>运行时补全/缓存/缺失修复/离线错误重试专项；<code>evidence/e2e-runtime-recovery.log</code></td>
+</tr>
+<tr>
+<td><code>node desktop/scripts/pack.mjs</code></td>
+<td><strong>成功</strong></td>
+<td>最终轻量 App/zip/runtime tar/manifest/更新元数据；<code>evidence/pack-hermes.log</code></td>
+</tr>
+<tr>
+<td><code>codesign --verify --deep --strict …</code></td>
+<td><strong>valid</strong></td>
+<td>最终包独立校验通过；手工签名仅 ad-hoc</td>
+</tr>
+</tbody></table>
+<h3>6.1 主流程打包版 E2E 26 项覆盖</h3>
+<ol>
+<li><strong>首次自动补全</strong>：全新临时用户目录无缓存 → 捕获 <code>.km-runtime-splash</code> 实拍 → 下载安装 → <code>bootstrap.source=download</code>、<code>runtimeSource=download</code>、<code>engineOnline=true</code>。</li>
+<li><strong>安装位置/轻量包</strong>：<code>bootstrap.rootDir=&lt;userData&gt;/runtime-env</code>、marker 存在；<code>.app/Contents/Resources/engine</code> 不存在。</li>
+<li><strong>启动与登录</strong>：Electron 1.0.0 packaged、演示账号一键填充、进入工坊；Hermes ready（0.18.21 / kaka-local / 4 个文件工具）；应用信息 <code>engineVersion=Hermes 0.18.21</code>、完整 commit。</li>
+<li><strong>真实创作</strong>：发送“做一个贪吃蛇大冒险游戏，名字叫「贪吃蛇大冒险」”→ SSE 流式回复→ Hermes 工具 write_file → 自动改名 → 磁盘 <code>index.html</code> 9689 B → 预览 <code>kaka://…index.html?v=4</code> canvas=1 → 对话回复 105 字。</li>
+<li><strong>真实迭代</strong>：继续“把背景换成深蓝色…”→ 第二次 prompt 复用同一 session → 工具改同一 HTML 的 <code>--bg: #0f2350;</code> → 预览仍 canvas=1。代码 tab 手改 HTML 加标记并 ⌘S/按钮保存 → 磁盘断言含手改标记。</li>
+<li><strong>云端</strong>：同步云空间生成修订 r1（未发布）→ 出现发布按钮 → 发布到机构社区 r1 → 社区卡片 3 张、详情弹层 srcDoc iframe canvas=1 → 分享控件/外链均 0 → 撤回从未发布 → 再发布恢复。</li>
+<li><strong>其它入口</strong>：课程 4 门、官方课详情 2 课时+素材；黑客松页面显示赛季/我的投稿（真实接口）；全流程渲染进程 console/page/CSP 错误 0。</li>
+</ol>
+<h3>6.2 运行时专项 14 项（真实打包 App，四次启动同一份临时数据）</h3>
+<table>
+<thead>
+<tr>
+<th>场景</th>
+<th>结果/观测</th>
+</tr>
+</thead>
+<tbody><tr>
+<td>A 全新启动（5 项含无错误）</td>
+<td><code>history=downloading:7 → extracting:88 → verifying:93 → ready:100</code>（轮询还可能见中间 35 等）；真实进度截图 <code>docs/screenshots/desktop-00-runtime-bootstrap.png</code>；安装到 <code>&lt;data&gt;/runtime-env</code>；归档摘要=manifest；<code>engine=hermes-agent 0.18.21 ready=true</code>；渲染层错误 0</td>
+</tr>
+<tr>
+<td>B 二次启动（2 项）</td>
+<td>启动时 <code>KAKA_RUNTIME_MIRROR</code> 指向未监听的本地端口；仍 <code>source=cache</code>、<code>installedAt</code> 与 marker mtime 完全不变，不重下/不重装，Hermes ready。说明已安装缓存可离线启动</td>
+</tr>
+<tr>
+<td>C 缺失自动修复（3 项）</td>
+<td>删除 <code>runtime-env/engine/kaka/hermes_local_model.py</code> 后启动：自动重新下载安装，<code>installedAt</code> 从 <code>…42.913Z</code> 更新为 <code>…56.968Z</code>，缺失文件恢复 13,164 B，Hermes ready；临时下载/staging 清理</td>
+</tr>
+<tr>
+<td>D 损坏+离线→点击重试（4 项）</td>
+<td>把关键文件写成 <code>corrupted-by-test</code>（大小不符）+镜像端口无服务：进入 <code>state=error/bootstrap=error</code>、<code>ready=false</code>、不启动网关；错误卡文字 162 字符含原因及「重新检测并修复」按钮（<code>desktop-12-runtime-repair-error.png</code>）；随后在同一端口启动本地咔咔静态镜像（不重启 App）点按钮：<code>downloading:7→extracting:88→verifying:93→ready:100 source=download</code>，文件恢复 13,164 B、splash 消失、Hermes ready 且回到登录页</td>
+</tr>
+</tbody></table>
+<h3>6.3 本轮发现并修复的真实问题</h3>
+<ol>
+<li><strong>内嵌 editable 路径 → 改为自包含运行时资产</strong>：开发 <code>.venv/site-packages</code> 含指向 <code>…/replica/engine</code> 的 <code>__editable__*</code> finder，直接拷贝不可移植。打包 staging 删除 editable finder、以 <code>PYTHONPATH=&lt;site&gt;:&lt;engine&gt;</code> 载入，复制 CPython 3.12.13；再由 bootstrap 安装到用户目录。独立 runtime 测试脱离 repo venv 成功生成贪吃蛇。</li>
+<li><strong>安装包体积/更新形态</strong>：上一版整包 473 MB 随 App 发布；改为轻量 233 MB App + 独立 72.6 MiB 运行时归档 + manifest，并实际迁移启动链路、更新元数据、清理旧顶层 tar。</li>
+<li><strong>错误消息套娃</strong>：<code>friendlyError</code> 在 <code>_download</code> 与 <code>_fail</code> 被重复包装，显示成“连接不上运行时镜像（运行时下载失败：连接不上运行时镜像（fetch failed））”。改为识别已整理过的消息保持单层；最终证据输出 <code>运行时下载失败：连接不上运行时镜像（fetch failed）</code>。</li>
+<li><strong>自动化异步断言陷阱（测试问题，非产品）</strong>：Playwright <code>waitForFunction(async () =&gt; await window.kaka.engine.status())</code> 把 async Promise 当 truthy 立即返回，导致在运行时仍解压时读到 <code>source=null</code> 假失败；改为宿主 Node 侧循环 <code>await page.evaluate(()=&gt;status)</code> 直到真正 <code>ready</code>，最终 26/26，保留该注释防回归。</li>
+<li><strong>摘要写死易脆</strong>：归档每次重打包因 gzip 时间戳摘要变化，运行时专项改为动态读取最终 manifest 期望摘要，并在文档/发布校验值统一记录最终包摘要。</li>
+<li><strong>测试临时目录</strong>：macOS <code>/var/folders</code> realpath <code>/private/var/...</code> 命中上游敏感路径拒绝写盘；所有自动化用户数据改放 <code>/tmp</code>（非放宽上游策略），生产默认 userData 正常。说明：问题 1/2/3 为本轮实现中处理；4/5 属验收脚本修正，不计产品缺陷。</li>
+</ol>
+<h2>7. 边界、未实现与设计事实（如实列出）</h2>
+<ul>
+<li><strong>模型不是 LLM</strong>：<code>kaka-local</code> 只按规则处理 7 个模板与换色；不宣称通用编码/推理/在线知识；未接入任何真实大模型 API Key。</li>
+<li><strong>镜像仍是本地托管</strong>：<code>releases/runtime-mirror/</code> 是自包含静态资产，<code>cloud-api</code> 的 <code>/runtime/*</code> 真实提供下载；<code>runtime-bootstrap</code> 支持 http/https 多镜像回退，但本次未购买/部署公网 CDN、HTTPS 证书或外部域名。跨机器首启需先把该目录部署到可达镜像，或用 <code>KAKA_RUNTIME_MIRROR</code> 指向自建源；<code>npm start</code> 的 localhost API 只服务本机演示。已有缓存时无镜像也可启动 Hermes。</li>
+<li><strong>下载源信任</strong>：SHA-256 清单随 App 提供，确保下载与清单一致、检测传输损坏/篡改；但本地 ad-hoc 包未公证，外部分发需 Developer ID/公证 + HTTPS 源并保护 manifest 更新链。未宣称生产级代码签名/公证已完成。</li>
+<li><strong>媒体生成</strong>：底部生成图片/视频/播客/配音仅 UI 占位提示；未接供应商、无真实音视频工具调用/扣费。</li>
+<li><strong>云端第三方</strong>：微信小程序码/访客等为演示数据或占位；短信为 dev 验证码；充值模拟支付回调；无真邮件/短信通知/生产支付；ASR/TTS 等为 mock。API 后台 48 路由真实；不能推定所有原站线上规则逐条等价。</li>
+<li><strong>应用更新</strong>：App 读 <code>update.json</code> 只做离线版本检查；不自动下载替换 <code>.app</code>。自动下载仅指 Hermes 运行时；未搭建签名自动更新安装链。</li>
+<li><strong>平台</strong>：darwin-arm64 本机打包；ad-hoc 未公证、未上架 App Store；仅内部/本机演示。Windows/Linux 运行时归档与签名未提供。</li>
+<li><strong>数据/版权</strong>：不导入原站真实学员数据或真实课程目录；所有模板、UI 插画、图标、示例内容为本工程原创或自建开发数据；未做 git commit/push。</li>
+</ul>
+<h2>8. 复跑与校验</h2>
+<pre><code class="language-bash">cd &quot;/Users/xiaoxiaoazhe/Documents/cc/ai魔法学院/replica&quot;
+npm start                         # 云端 API + 管理后台 + 咔咔运行时镜像 127.0.0.1:8787
+open &quot;releases/mac-arm64/咔咔创客.app&quot;   # 首启自动检查/下载/校验/安装后启动真实 Hermes
+
+# 自动化（先确保 releases 为最终构建；桌面 E2E 自带临时 API/用户数据，不污染正式记录）
+npm run test:cloud &amp;&amp; npm run test:engine
+npm run verify:cloud &amp;&amp; npm run test:api &amp;&amp; npm run smoke:admin
+npm run test:desktop             # 最终打包 .app，26/26（含首次自动下载安装）
+npm run e2e:runtime              # 运行时检查/缓存/修复/错误重试，14/14
+
+# 重建与校验（会重写 releases；本次最终产物已重建并验收）
+npm --prefix desktop run pack
+(cd releases &amp;&amp; shasum -a 256 -c SHA256SUMS.txt)
+codesign --verify --deep --strict --verbose=2 &quot;releases/mac-arm64/咔咔创客.app&quot;
+
+# 交付前恢复干净正式演示数据并重启服务（会清云端作品目录，慎用于有真实数据的库）
+npm stop &amp;&amp; npm run seed:reset &amp;&amp; npm start
+</code></pre>
+<blockquote>
+<p>测试账号登录可能写 <code>login_logs</code>；所有业务写入验收用临时 SQLite 并自清理。最终正式库已重置为干净种子（2 机构、7 账号、3 套餐、4 课程、2 个已发布社区示例作品、1 个待审黑客松投稿），详见 <code>docs/evidence/seed-final.log</code>。运行时专项与桌面 E2E 的临时用户目录/临时云端均在 <code>/tmp</code>，不写正式库；运行时归档只读托管，不被测试修改。</p>
+</blockquote>
+<p><strong>验收人：</strong> 咔咔创客复刻工程（自动化 + 最终包实机截图复核） · <strong>报告生成：</strong> 2026-12-28</p>
+</article></body></html>

@@ -1,0 +1,90 @@
+-- 咔咔创客 云端 SQLite schema（与 analysis/original-architecture 报告对齐；SQLite 为本地/单机默认，表结构保持可迁移到 PostgreSQL）
+CREATE TABLE IF NOT EXISTS orgs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL, code TEXT UNIQUE, contact TEXT, phone TEXT, region TEXT, address TEXT,
+  status TEXT DEFAULT 'active', plan TEXT DEFAULT 'standard',
+  seats_teacher INTEGER DEFAULT 5, seats_student INTEGER DEFAULT 100, balance_points INTEGER DEFAULT 0,
+  contract_start TEXT, contract_end TEXT, notes TEXT, created_at TEXT DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS users (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  phone TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL, name TEXT NOT NULL,
+  role TEXT NOT NULL CHECK(role IN ('platform_admin','org_admin','teacher','student')),
+  org_id INTEGER, status TEXT DEFAULT 'active', package_id INTEGER, package_expire_at TEXT, valid_until TEXT,
+  deleted_at TEXT, last_login_at TEXT, token_version INTEGER DEFAULT 0, created_at TEXT DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS sms_codes (id INTEGER PRIMARY KEY AUTOINCREMENT, phone TEXT, code TEXT, purpose TEXT, expires_at TEXT, used INTEGER DEFAULT 0, created_at TEXT DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS login_logs (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, phone TEXT, role TEXT, org_id INTEGER, ip TEXT, ua TEXT, result TEXT, reason TEXT, created_at TEXT DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS handoffs (id INTEGER PRIMARY KEY AUTOINCREMENT, token TEXT UNIQUE, user_id INTEGER, meeting_id INTEGER, expires_at TEXT, used INTEGER DEFAULT 0, created_at TEXT DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS account_policies (org_id INTEGER PRIMARY KEY, unified_activation INTEGER DEFAULT 0, updated_at TEXT);
+CREATE TABLE IF NOT EXISTS classes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, org_id INTEGER, name TEXT NOT NULL, teacher_id INTEGER,
+  mode TEXT DEFAULT 'live', status TEXT DEFAULT 'active', package_id INTEGER, schedule_mode TEXT DEFAULT 'custom',
+  schedule_json TEXT DEFAULT '[]', note TEXT, revision INTEGER DEFAULT 1, created_at TEXT DEFAULT (datetime('now')), updated_at TEXT, archived_at TEXT
+);
+CREATE TABLE IF NOT EXISTS class_members (id INTEGER PRIMARY KEY AUTOINCREMENT, class_id INTEGER, user_id INTEGER, joined_at TEXT DEFAULT (datetime('now')), UNIQUE(class_id,user_id));
+CREATE TABLE IF NOT EXISTS course_series (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, org_id INTEGER, source TEXT DEFAULT 'school' CHECK(source IN ('official','school','plaza')),
+  origin_series_id INTEGER, title TEXT NOT NULL, description TEXT, grade TEXT, difficulty INTEGER DEFAULT 3, cover TEXT,
+  status TEXT DEFAULT 'published', plaza_status TEXT, plaza_note TEXT, version INTEGER DEFAULT 1, tags TEXT DEFAULT '[]', created_by INTEGER,
+  created_at TEXT DEFAULT (datetime('now')), updated_at TEXT
+);
+CREATE TABLE IF NOT EXISTS lessons (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, series_id INTEGER, position INTEGER DEFAULT 0, title TEXT NOT NULL, summary TEXT,
+  minutes INTEGER DEFAULT 40, points_estimate INTEGER DEFAULT 100, status TEXT DEFAULT 'published', created_at TEXT DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS lesson_assets (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, lesson_id INTEGER, "group" TEXT DEFAULT '课件', title TEXT, kind TEXT, file_path TEXT, url TEXT, content TEXT, meta_json TEXT DEFAULT '{}', sort INTEGER DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS prompt_templates (id INTEGER PRIMARY KEY AUTOINCREMENT, lesson_id INTEGER, title TEXT, body TEXT, summary TEXT, category TEXT, sort INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS prompt_overrides (lesson_id INTEGER, teacher_id INTEGER, title TEXT, body TEXT, summary TEXT, updated_at TEXT, PRIMARY KEY(lesson_id,teacher_id));
+CREATE TABLE IF NOT EXISTS lesson_notes (lesson_id INTEGER, teacher_id INTEGER, body TEXT, updated_at TEXT, PRIMARY KEY(lesson_id,teacher_id));
+CREATE TABLE IF NOT EXISTS lesson_examples (id INTEGER PRIMARY KEY AUTOINCREMENT, lesson_id INTEGER, work_id INTEGER, title TEXT, cover TEXT, sort INTEGER DEFAULT 0, created_at TEXT DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS meetings (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, org_id INTEGER, class_id INTEGER, lesson_id INTEGER, opened_by INTEGER, title TEXT,
+  state TEXT DEFAULT 'live', join_code TEXT, cap_per_student INTEGER DEFAULT 5, revision INTEGER DEFAULT 1, started_at TEXT DEFAULT (datetime('now')), ended_at TEXT
+);
+CREATE TABLE IF NOT EXISTS meeting_members (meeting_id INTEGER, user_id INTEGER, joined_at TEXT DEFAULT (datetime('now')), PRIMARY KEY(meeting_id,user_id));
+CREATE TABLE IF NOT EXISTS meeting_prompts (id INTEGER PRIMARY KEY AUTOINCREMENT, meeting_id INTEGER, user_id INTEGER, content TEXT, created_at TEXT DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS usage_records (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, org_id INTEGER, user_id INTEGER, meeting_id INTEGER, model TEXT, modality TEXT DEFAULT 'chat',
+  input_tokens INTEGER DEFAULT 0, output_tokens INTEGER DEFAULT 0, points INTEGER DEFAULT 0, upstream_cost REAL DEFAULT 0, source TEXT, detail TEXT, created_at TEXT DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS point_ledger (id INTEGER PRIMARY KEY AUTOINCREMENT, org_id INTEGER, user_id INTEGER, kind TEXT, points INTEGER, balance_after INTEGER, note TEXT, ref_type TEXT, ref_id INTEGER, created_at TEXT DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS billing_packages (id INTEGER PRIMARY KEY AUTOINCREMENT, org_id INTEGER, name TEXT, monthly_points INTEGER DEFAULT 0, monthly_price REAL DEFAULT 0, features_json TEXT DEFAULT '[]', sort INTEGER DEFAULT 0, active INTEGER DEFAULT 1, created_at TEXT DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS student_orders (id INTEGER PRIMARY KEY AUTOINCREMENT, org_id INTEGER, student_id INTEGER, package_id INTEGER, kind TEXT DEFAULT 'package', months INTEGER DEFAULT 1, amount REAL DEFAULT 0, status TEXT DEFAULT 'draft', scope_json TEXT DEFAULT '{}', note TEXT, created_at TEXT DEFAULT (datetime('now')), activated_at TEXT);
+CREATE TABLE IF NOT EXISTS recharge_orders (id INTEGER PRIMARY KEY AUTOINCREMENT, org_id INTEGER, user_id INTEGER, amount REAL DEFAULT 0, points INTEGER DEFAULT 0, status TEXT DEFAULT 'pending', pay_method TEXT DEFAULT 'wechat', channel TEXT DEFAULT 'mock', out_trade_no TEXT, created_at TEXT DEFAULT (datetime('now')), paid_at TEXT);
+CREATE TABLE IF NOT EXISTS works (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, org_id INTEGER, user_id INTEGER, class_id INTEGER, project_id TEXT, title TEXT NOT NULL, kind TEXT DEFAULT 'web', description TEXT, cover TEXT,
+  status TEXT DEFAULT 'draft', current_revision_id INTEGER, published_revision_id INTEGER, views INTEGER DEFAULT 0,
+  created_at TEXT DEFAULT (datetime('now')), updated_at TEXT, published_at TEXT, takedown_reason TEXT
+);
+CREATE TABLE IF NOT EXISTS work_revisions (id INTEGER PRIMARY KEY AUTOINCREMENT, work_id INTEGER, number INTEGER, manifest_json TEXT DEFAULT '[]', note TEXT, storage_dir TEXT, size_bytes INTEGER DEFAULT 0, created_at TEXT DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS cloud_kv (work_id INTEGER, key TEXT, value_json TEXT, updated_at TEXT, PRIMARY KEY(work_id,key));
+CREATE TABLE IF NOT EXISTS hackathon_settings (org_id INTEGER PRIMARY KEY, season TEXT, reward_points INTEGER DEFAULT 100, student_entry_enabled INTEGER DEFAULT 1, status TEXT DEFAULT 'active', updated_at TEXT);
+CREATE TABLE IF NOT EXISTS hackathon_submissions (id INTEGER PRIMARY KEY AUTOINCREMENT, org_id INTEGER, user_id INTEGER, work_id INTEGER, title TEXT, status TEXT DEFAULT 'pending', review_note TEXT, points_awarded INTEGER DEFAULT 0, created_at TEXT DEFAULT (datetime('now')), reviewed_at TEXT);
+CREATE TABLE IF NOT EXISTS teacher_trainings (id INTEGER PRIMARY KEY AUTOINCREMENT, org_id INTEGER, title TEXT, description TEXT, cover TEXT, minutes INTEGER DEFAULT 0, status TEXT DEFAULT 'published', created_by INTEGER, created_at TEXT DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS training_lessons (id INTEGER PRIMARY KEY AUTOINCREMENT, training_id INTEGER, position INTEGER DEFAULT 0, title TEXT, summary TEXT, minutes INTEGER DEFAULT 10, resource_url TEXT, created_at TEXT DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS training_progress (user_id INTEGER, lesson_id INTEGER, status TEXT DEFAULT 'completed', updated_at TEXT, PRIMARY KEY(user_id,lesson_id));
+CREATE TABLE IF NOT EXISTS material_categories (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, sort INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS creative_materials (id INTEGER PRIMARY KEY AUTOINCREMENT, org_id INTEGER, category_id INTEGER, title TEXT, type TEXT, url TEXT, cover TEXT, tags TEXT DEFAULT '[]', status TEXT DEFAULT 'published', downloads INTEGER DEFAULT 0, created_at TEXT DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS promo_materials (id INTEGER PRIMARY KEY AUTOINCREMENT, org_id INTEGER, title TEXT, usage TEXT, cover TEXT, description TEXT, url TEXT, sort INTEGER DEFAULT 0, downloads INTEGER DEFAULT 0, status TEXT DEFAULT 'published', created_at TEXT DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS knowledge_bases (id INTEGER PRIMARY KEY AUTOINCREMENT, org_id INTEGER, name TEXT, description TEXT, doc_count INTEGER DEFAULT 0, status TEXT DEFAULT 'published', created_at TEXT DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS knowledge_docs (id INTEGER PRIMARY KEY AUTOINCREMENT, kb_id INTEGER, title TEXT, content TEXT, created_at TEXT DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS inbox_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, org_id INTEGER, title TEXT, body TEXT, kind TEXT DEFAULT 'system', read_at TEXT, created_at TEXT DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS ai_models (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE, provider TEXT DEFAULT 'mock', base_url TEXT, modality TEXT DEFAULT 'chat', input_price REAL DEFAULT 0, output_price REAL DEFAULT 0, price_per_call REAL DEFAULT 0, currency TEXT DEFAULT 'CNY', enabled INTEGER DEFAULT 1, is_default INTEGER DEFAULT 0, created_at TEXT DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS platform_settings (key TEXT PRIMARY KEY, value_json TEXT, updated_at TEXT);
+CREATE TABLE IF NOT EXISTS mcp_connectors (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, description TEXT, category TEXT, transport TEXT, endpoint TEXT, enabled INTEGER DEFAULT 0, created_at TEXT DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS access_events (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, org_id INTEGER, course_id INTEGER, kind TEXT, detail TEXT, ip TEXT, region TEXT, created_at TEXT DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS rate_limits (id INTEGER PRIMARY KEY AUTOINCREMENT, org_id INTEGER, scope TEXT, max_per_minute INTEGER DEFAULT 60, enabled INTEGER DEFAULT 1, updated_at TEXT);
+CREATE TABLE IF NOT EXISTS mp_visitors (id INTEGER PRIMARY KEY AUTOINCREMENT, openid TEXT, nickname TEXT, city TEXT, visited_at TEXT, created_at TEXT DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS org_notify_settings (org_id INTEGER PRIMARY KEY, master_enabled INTEGER DEFAULT 0, bound INTEGER DEFAULT 0, schedule_time TEXT DEFAULT '18:00', updated_at TEXT);
+CREATE INDEX IF NOT EXISTS idx_users_org ON users(org_id, role);
+CREATE INDEX IF NOT EXISTS idx_lessons_series ON lessons(series_id, position);
+CREATE INDEX IF NOT EXISTS idx_assets_lesson ON lesson_assets(lesson_id);
+CREATE INDEX IF NOT EXISTS idx_prompts_lesson ON prompt_templates(lesson_id);
+CREATE INDEX IF NOT EXISTS idx_meetings_class ON meetings(class_id, state);
+CREATE INDEX IF NOT EXISTS idx_usage_org ON usage_records(org_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_works_org ON works(org_id, status);
+CREATE INDEX IF NOT EXISTS idx_revisions_work ON work_revisions(work_id, number);
+CREATE INDEX IF NOT EXISTS idx_inbox_org ON inbox_messages(org_id);

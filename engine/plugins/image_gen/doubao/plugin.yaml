@@ -1,0 +1,5 @@
+name: doubao
+version: 1.0.0
+description: "Volcengine Ark Seedream image generation (豆包). Supports platform proxy via vibe-org-runtime.json."
+author: VibeCoding
+kind: backend

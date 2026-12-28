@@ -1,0 +1,8 @@
+name: doubao_podcast
+version: 1.0.0
+description: "Doubao podcast TTS via Vibe platform proxy (async generations + poll)."
+author: VibeCoding
+kind: backend
+provides_tools:
+  - podcast_draft
+  - podcast_generate

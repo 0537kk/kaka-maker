@@ -1,0 +1,38 @@
+
+> kaka-maker-replica@1.0.0 test:cloud
+> npm --prefix cloud-api test
+
+
+> kaka-cloud@1.0.0 test
+> node --test test/*.test.js
+
+TAP version 13
+# (node:82368) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: scrypt 密码哈希：带盐、可验证、拒绝错误密码
+ok 1 - scrypt 密码哈希：带盐、可验证、拒绝错误密码
+  ---
+  duration_ms: 147.566333
+  type: 'test'
+  ...
+# Subtest: HMAC 会话令牌可签发/校验并携带角色、机构与版本号
+ok 2 - HMAC 会话令牌可签发/校验并携带角色、机构与版本号
+  ---
+  duration_ms: 0.411542
+  type: 'test'
+  ...
+# Subtest: 积分台账：充值、扣减、余额与流水一致
+ok 3 - 积分台账：充值、扣减、余额与流水一致
+  ---
+  duration_ms: 43.176209
+  type: 'test'
+  ...
+1..3
+# tests 3
+# suites 0
+# pass 3
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 237.834167

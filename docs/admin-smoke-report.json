@@ -1,0 +1,409 @@
+{
+  "base": "http://127.0.0.1:8787",
+  "started_at": "2026-12-28T15:03:36.577Z",
+  "accounts": [
+    {
+      "role": "org_admin",
+      "url": "http://127.0.0.1:8787/org",
+      "title": "晚上好，林晓（机构管理员） 👋"
+    },
+    {
+      "role": "platform_admin",
+      "url": "http://127.0.0.1:8787/admin",
+      "title": "平台概览"
+    }
+  ],
+  "problems": [],
+  "routes": [
+    {
+      "role": "org_admin",
+      "route": "/org",
+      "ok": true,
+      "status": 200,
+      "title": "晚上好，林晓（机构管理员） 👋",
+      "errors": []
+    },
+    {
+      "role": "org_admin",
+      "route": "/org/accounts",
+      "ok": true,
+      "status": 200,
+      "title": "账号管理",
+      "errors": []
+    },
+    {
+      "role": "org_admin",
+      "route": "/org/classes",
+      "ok": true,
+      "status": 200,
+      "title": "班级管理",
+      "errors": []
+    },
+    {
+      "role": "org_admin",
+      "route": "/org/classes/1",
+      "ok": true,
+      "status": 200,
+      "title": "创客启蒙 A 班",
+      "errors": []
+    },
+    {
+      "role": "org_admin",
+      "route": "/org/courses",
+      "ok": true,
+      "status": 200,
+      "title": "课程中心",
+      "errors": []
+    },
+    {
+      "role": "org_admin",
+      "route": "/org/courses/1",
+      "ok": true,
+      "status": 200,
+      "title": "AI 创意启蒙 · 会发光的小作品",
+      "errors": []
+    },
+    {
+      "role": "org_admin",
+      "route": "/org/courses/1/learn",
+      "ok": true,
+      "status": 200,
+      "title": "第 1 课 · 点亮第一盏灯",
+      "errors": []
+    },
+    {
+      "role": "org_admin",
+      "route": "/org/library/3",
+      "ok": true,
+      "status": 200,
+      "title": "第 1 课 · 好问题长什么样",
+      "errors": []
+    },
+    {
+      "role": "org_admin",
+      "route": "/org/billing-packages",
+      "ok": true,
+      "status": 200,
+      "title": "积分套餐",
+      "errors": []
+    },
+    {
+      "role": "org_admin",
+      "route": "/org/student-orders",
+      "ok": true,
+      "status": 200,
+      "title": "学员开通",
+      "errors": []
+    },
+    {
+      "role": "org_admin",
+      "route": "/org/recharge",
+      "ok": true,
+      "status": 200,
+      "title": "积分充值",
+      "errors": []
+    },
+    {
+      "role": "org_admin",
+      "route": "/org/teacher-training",
+      "ok": true,
+      "status": 200,
+      "title": "师资培训",
+      "errors": []
+    },
+    {
+      "role": "org_admin",
+      "route": "/org/teacher-training/1",
+      "ok": true,
+      "status": 200,
+      "title": "AI 创意教学法 · 入门",
+      "errors": []
+    },
+    {
+      "role": "org_admin",
+      "route": "/org/promo-materials",
+      "ok": true,
+      "status": 200,
+      "title": "宣传物料",
+      "errors": []
+    },
+    {
+      "role": "org_admin",
+      "route": "/org/works",
+      "ok": true,
+      "status": 200,
+      "title": "作品社区",
+      "errors": []
+    },
+    {
+      "role": "org_admin",
+      "route": "/org/works/data",
+      "ok": true,
+      "status": 200,
+      "title": "作品数据",
+      "errors": []
+    },
+    {
+      "role": "org_admin",
+      "route": "/org/hackathon",
+      "ok": true,
+      "status": 200,
+      "title": "黑客松",
+      "errors": []
+    },
+    {
+      "role": "org_admin",
+      "route": "/org/inbox",
+      "ok": true,
+      "status": 200,
+      "title": "阿飞提醒",
+      "errors": []
+    },
+    {
+      "role": "org_admin",
+      "route": "/org/mp-notify",
+      "ok": true,
+      "status": 200,
+      "title": "小程序通知",
+      "errors": []
+    },
+    {
+      "role": "platform_admin",
+      "route": "/admin",
+      "ok": true,
+      "status": 200,
+      "title": "平台概览",
+      "errors": []
+    },
+    {
+      "role": "platform_admin",
+      "route": "/admin/orgs",
+      "ok": true,
+      "status": 200,
+      "title": "机构管理",
+      "errors": []
+    },
+    {
+      "role": "platform_admin",
+      "route": "/admin/orgs/1",
+      "ok": true,
+      "status": 200,
+      "title": "咔咔创客演示机构",
+      "errors": []
+    },
+    {
+      "role": "platform_admin",
+      "route": "/admin/org-region-accounts",
+      "ok": true,
+      "status": 200,
+      "title": "机构区域账号",
+      "errors": []
+    },
+    {
+      "role": "platform_admin",
+      "route": "/admin/users",
+      "ok": true,
+      "status": 200,
+      "title": "平台用户",
+      "errors": []
+    },
+    {
+      "role": "platform_admin",
+      "route": "/admin/platform-admins",
+      "ok": true,
+      "status": 200,
+      "title": "平台管理员",
+      "errors": []
+    },
+    {
+      "role": "platform_admin",
+      "route": "/admin/courses",
+      "ok": true,
+      "status": 200,
+      "title": "课程管理",
+      "errors": []
+    },
+    {
+      "role": "platform_admin",
+      "route": "/admin/courses/1",
+      "ok": true,
+      "status": 200,
+      "title": "AI 创意启蒙 · 会发光的小作品",
+      "errors": []
+    },
+    {
+      "role": "platform_admin",
+      "route": "/admin/plaza",
+      "ok": true,
+      "status": 200,
+      "title": "课程广场审核",
+      "errors": []
+    },
+    {
+      "role": "platform_admin",
+      "route": "/admin/teacher-trainings",
+      "ok": true,
+      "status": 200,
+      "title": "师资培训",
+      "errors": []
+    },
+    {
+      "role": "platform_admin",
+      "route": "/admin/teacher-trainings/1",
+      "ok": true,
+      "status": 200,
+      "title": "AI 创意教学法 · 入门",
+      "errors": []
+    },
+    {
+      "role": "platform_admin",
+      "route": "/admin/knowledge-bases",
+      "ok": true,
+      "status": 200,
+      "title": "知识库",
+      "errors": []
+    },
+    {
+      "role": "platform_admin",
+      "route": "/admin/creative-materials",
+      "ok": true,
+      "status": 200,
+      "title": "素材中心",
+      "errors": []
+    },
+    {
+      "role": "platform_admin",
+      "route": "/admin/promo-materials",
+      "ok": true,
+      "status": 200,
+      "title": "宣传物料",
+      "errors": []
+    },
+    {
+      "role": "platform_admin",
+      "route": "/admin/works",
+      "ok": true,
+      "status": 200,
+      "title": "平台作品库",
+      "errors": []
+    },
+    {
+      "role": "platform_admin",
+      "route": "/admin/hackathon",
+      "ok": true,
+      "status": 200,
+      "title": "黑客松审核",
+      "errors": []
+    },
+    {
+      "role": "platform_admin",
+      "route": "/admin/inbox",
+      "ok": true,
+      "status": 200,
+      "title": "站内信",
+      "errors": []
+    },
+    {
+      "role": "platform_admin",
+      "route": "/admin/mcp-connectors",
+      "ok": true,
+      "status": 200,
+      "title": "官方连接器",
+      "errors": []
+    },
+    {
+      "role": "platform_admin",
+      "route": "/admin/usage-records",
+      "ok": true,
+      "status": 200,
+      "title": "积分用量",
+      "errors": []
+    },
+    {
+      "role": "platform_admin",
+      "route": "/admin/recharge",
+      "ok": true,
+      "status": 200,
+      "title": "在线充值",
+      "errors": []
+    },
+    {
+      "role": "platform_admin",
+      "route": "/admin/billing",
+      "ok": true,
+      "status": 200,
+      "title": "计费与模型",
+      "errors": []
+    },
+    {
+      "role": "platform_admin",
+      "route": "/admin/login-logs",
+      "ok": true,
+      "status": 200,
+      "title": "登录日志",
+      "errors": []
+    },
+    {
+      "role": "platform_admin",
+      "route": "/admin/mp-visitors",
+      "ok": true,
+      "status": 200,
+      "title": "微信访客",
+      "errors": []
+    },
+    {
+      "role": "platform_admin",
+      "route": "/admin/wechat-mini",
+      "ok": true,
+      "status": 200,
+      "title": "微信访客",
+      "errors": []
+    },
+    {
+      "role": "platform_admin",
+      "route": "/admin/region-watch",
+      "ok": true,
+      "status": 200,
+      "title": "区域预警",
+      "errors": []
+    },
+    {
+      "role": "platform_admin",
+      "route": "/admin/course-access-anomalies",
+      "ok": true,
+      "status": 200,
+      "title": "访问异常",
+      "errors": []
+    },
+    {
+      "role": "platform_admin",
+      "route": "/admin/risk-disabled-users",
+      "ok": true,
+      "status": 200,
+      "title": "风控禁用",
+      "errors": []
+    },
+    {
+      "role": "platform_admin",
+      "route": "/admin/course-access-rate-limits",
+      "ok": true,
+      "status": 200,
+      "title": "访问限流",
+      "errors": []
+    },
+    {
+      "role": "platform_admin",
+      "route": "/admin/shared-ip",
+      "ok": true,
+      "status": 200,
+      "title": "共享 IP",
+      "errors": []
+    }
+  ],
+  "finished_at": "2026-12-28T15:04:10.349Z",
+  "summary": {
+    "total": 48,
+    "passed": 48,
+    "failed": 0
+  }
+}

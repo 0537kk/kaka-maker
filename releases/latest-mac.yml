@@ -1,0 +1,13 @@
+version: 1.0.0
+files:
+  - url: KakaMaker-1.0.0-mac-arm64.zip
+    sha512: Mq5o7/vtbSUsmn054dusDZbekIYAkGnI39Ab/C08J7TgHCqsLBcoDIT4LTrQyi4gGn1sBIzp+XAcQg5vrffb1g==
+    size: 97800694
+path: KakaMaker-1.0.0-mac-arm64.zip
+sha512: Mq5o7/vtbSUsmn054dusDZbekIYAkGnI39Ab/C08J7TgHCqsLBcoDIT4LTrQyi4gGn1sBIzp+XAcQg5vrffb1g==
+releaseDate: '2026-12-28T15:00:25.990Z'
+releaseNotes: |-
+  咔咔创客 1.0.0：本机真实 Hermes Agent（hermes-agent 0.18.21，fork commit 73ebbb3）+ 本地演示模型 + 创意工坊 + 机构作品社区 + 课程中心。
+  安装包不内置 Python / Hermes：每次启动自动检查本机运行环境，缺失或损坏时从咔咔自营运行时镜像下载、SHA-256 校验、原子补全；对话、工具调用、文件写入与流式事件均由上游 Hermes Agent 进程执行。
+  支持保存作品、代码编辑、云同步、发布/撤回发布、平台下架与恢复；不提供公开分享站或站外分享链接。
+  默认模型侧为离线规则演示模型（kaka-local），不代表真实大模型能力；更新源仅做离线版本检查，不包含自动下载与安装。

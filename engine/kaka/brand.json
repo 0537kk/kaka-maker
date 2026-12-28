@@ -1,0 +1,16 @@
+{
+  "brand": "咔咔创客",
+  "brand_en": "KAKA MAKER",
+  "engine_version": "0.18.21-kaka.2",
+  "upstream_engine": "hermes-agent 0.18.21",
+  "fork_branch": "kaka/stable",
+  "base_branch": "vibe/stable",
+  "fork_commit": "73ebbb3",
+  "fork_commit_full": "73ebbb3ff1c1ec22ca1d8951a09d2d93c092b541",
+  "persona": "阿飞",
+  "soul_path": "home/SOUL.md",
+  "ui_language": "zh-CN",
+  "default_theme": "kaka-purple",
+  "share_site": false,
+  "homepage": "https://example.invalid/kaka"
+}

@@ -1,0 +1,46 @@
+// 咔咔创客 · 预加载桥：只暴露白名单 IPC，不向页面泄露 Node / token
+const { contextBridge, ipcRenderer } = require('electron');
+
+const invoke = (channel) => (...args) => ipcRenderer.invoke(channel, ...args);
+
+contextBridge.exposeInMainWorld('kaka', {
+  app: {
+    info: invoke('app:info'),
+    updateInfo: invoke('app:update-info'),
+    openProjectsDir: invoke('app:open-projects-dir'),
+  },
+  auth: {
+    login: invoke('auth:login'),
+    me: invoke('auth:me'),
+    logout: invoke('auth:logout'),
+  },
+  cloud: {
+    request: invoke('cloud:request'),
+  },
+  projects: {
+    list: invoke('projects:list'),
+    create: invoke('projects:create'),
+    get: invoke('projects:get'),
+    rename: invoke('projects:rename'),
+    delete: invoke('projects:delete'),
+    files: invoke('projects:files'),
+    read: invoke('projects:read'),
+    write: invoke('projects:write'),
+    mkdir: invoke('projects:mkdir'),
+    saveMessages: invoke('projects:saveMessages'),
+    setCloud: invoke('projects:setCloud'),
+    readSnapshot: invoke('projects:read-snapshot'),
+  },
+  engine: {
+    status: invoke('engine:status'),
+    start: invoke('engine:start'),
+    cancel: invoke('engine:cancel'),
+    restart: invoke('engine:restart'),
+    onEvent(handler) {
+      if (typeof handler !== 'function') return () => {};
+      const listener = (_event, payload) => { try { handler(payload); } catch (e) { console.error('engine event handler error', e); } };
+      ipcRenderer.on('engine:event', listener);
+      return () => ipcRenderer.removeListener('engine:event', listener);
+    },
+  },
+});

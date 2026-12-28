@@ -1,0 +1,24 @@
+# 咔咔创客 · 本机引擎配置（fork overlay）
+model:
+  default: kaka-local-demo
+  provider: custom
+  base_url: http://127.0.0.1:8787/v1
+  context_length: 32768
+terminal:
+  backend: local
+  cwd: ~/.kaka-creator/workspace
+display:
+  interface: cli
+  personality: kawaii
+  show_cost: false
+  show_reasoning: false
+memory:
+  memory_enabled: true
+  user_profile_enabled: true
+browser:
+  allow_private_urls: false
+kaka:
+  brand: 咔咔创客
+  persona: 阿飞
+  ui: desktop
+  share_site: false

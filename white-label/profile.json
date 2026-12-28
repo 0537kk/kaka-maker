@@ -1,0 +1,10 @@
+{
+  "slug": "kaka",
+  "productName": "咔咔创客",
+  "productNameEn": "KAKA MAKER",
+  "brandShort": "咔咔",
+  "persona": "阿飞",
+  "asciiName": "KakaMaker",
+  "bundleId": "cn.kakamaker.desktop",
+  "note": "默认配置即咔咔创客本身；复制为另一份 JSON 并修改字段后运行 node scripts/rebrand.mjs <profile.json> 生成独立品牌的源码副本。"
+}

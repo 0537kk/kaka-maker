@@ -1,0 +1,7 @@
+name: minimax_music
+version: 1.0.0
+description: "MiniMax music generation via Vibe platform proxy or direct API."
+author: VibeCoding
+kind: backend
+provides_tools:
+  - music_generate
