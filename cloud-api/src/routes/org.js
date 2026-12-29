@@ -4,7 +4,7 @@ import { rows, row, run, tx, now, insertRow, updateRow, parseJson, pick, addPoin
 import { guard, hashPassword, publicUser } from '../auth.js';
 import { HttpError, registerCrud } from '../crud.js';
 import { auditAction } from '../permissions.js';
-import { payRechargeOrder, activateStudentOrder, validateOrderScope } from '../billing.js';
+import { activateStudentOrder, validateOrderScope } from '../billing.js';
 
 const COURSE_KINDS = ['web', 'game', 'python', 'cpp', 'arduino', 'microbit', 'image', 'video', 'audio', 'doc'];
 
@@ -217,36 +217,6 @@ export default async function orgRoutes(app, { db }) {
     tx(db,()=>{run(db, `INSERT INTO account_policies (org_id, unified_activation, updated_at) VALUES (?,?,?)
       ON CONFLICT(org_id) DO UPDATE SET unified_activation=excluded.unified_activation, updated_at=excluded.updated_at`, [orgId, unified, now()]);audit(req,'account.policy','org',orgId);});
     return { data: row(db, 'SELECT * FROM account_policies WHERE org_id = ?', [orgId]) };
-  }));
-
-  // ======================= 在线充值（模拟支付回调，幂等） =======================
-  app.get('/api/org/recharge-orders', { preHandler: guard(db,['org_admin'],'billing.read') }, staffWrap(async (req) => {
-    const orgId = requireOrg(req);
-    return { data: rows(db, 'SELECT * FROM recharge_orders WHERE org_id = ? ORDER BY id DESC LIMIT 200', [orgId]) };
-  }));
-  app.post('/api/org/recharge-orders', { preHandler: guard(db,['org_admin'],'billing.manage') }, staffWrap(async (req, reply) => {
-    const orgId = requireOrg(req); const b = req.body || {};
-    const amount = Number(b.amount);
-    if (!Number.isFinite(amount) || amount <= 0) throw new HttpError(400, '充值金额必须大于 0', 'invalid_amount');
-    if (!['wechat', 'alipay'].includes(b.pay_method || 'wechat')) throw new HttpError(400, '支付方式仅支持微信或支付宝（演示）', 'invalid_pay_method');
-    const points = Math.round(amount * Number(parseJson(row(db, "SELECT value_json FROM platform_settings WHERE key = 'billing.points_per_yuan'")?.value_json, 100)));
-    const out = `KK${Date.now()}${crypto.randomInt(1000, 9999)}`;
-    const id = insertRow(db, 'recharge_orders', { org_id: orgId, user_id: req.user.id, amount, points, status: 'pending', pay_method: b.pay_method || 'wechat', channel: 'mock', out_trade_no: out, created_at: now() });
-    return reply.code(201).send({ data: row(db, 'SELECT * FROM recharge_orders WHERE id = ?', [id]) });
-  }));
-  const loadRecharge = (req) => {
-    const o = row(db, 'SELECT * FROM recharge_orders WHERE id = ?', [req.params.id]);
-    if (!o || Number(o.org_id) !== requireOrg(req)) throw new HttpError(404, '充值订单不存在', 'not_found');
-    return o;
-  };
-  app.post('/api/org/recharge-orders/:id/pay-simulate', { preHandler: guard(db,['org_admin'],'billing.manage') }, staffWrap(async (req) => {
-    const o = loadRecharge(req);
-    const result=payRechargeOrder(db,o.id);if(!result.idempotent) audit(req,'billing.recharge','recharge_order',o.id);return {data:result};
-  }));
-  app.post('/api/org/recharge-orders/:id/close', { preHandler: guard(db,['org_admin'],'billing.manage') }, staffWrap(async (req) => {
-    const o = loadRecharge(req);
-    if (o.status === 'pending') run(db, "UPDATE recharge_orders SET status = 'closed' WHERE id = ?", [o.id]);
-    return { data: row(db, 'SELECT * FROM recharge_orders WHERE id = ?', [o.id]) };
   }));
 
   // ======================= 积分用量 =======================

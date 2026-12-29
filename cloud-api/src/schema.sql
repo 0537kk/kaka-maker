@@ -255,3 +255,12 @@ CREATE TABLE IF NOT EXISTS sms_verify_events (
 CREATE INDEX IF NOT EXISTS idx_sms_verify_phone ON sms_verify_events(phone_digest,created_ms);
 CREATE INDEX IF NOT EXISTS idx_sms_verify_ip ON sms_verify_events(ip_digest,created_ms);
 CREATE INDEX IF NOT EXISTS idx_sms_verify_global ON sms_verify_events(created_ms);
+
+-- v9 payment receipts/notification IDs: metadata only, never raw callbacks.
+CREATE TABLE IF NOT EXISTS recharge_payment_receipts (
+ order_id INTEGER PRIMARY KEY, channel TEXT NOT NULL CHECK(channel IN ('mock','wechat')),
+ transaction_id TEXT UNIQUE, points INTEGER NOT NULL CHECK(points>0), created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS wechat_payment_notifications (
+ event_id TEXT PRIMARY KEY, order_id INTEGER NOT NULL, transaction_id TEXT NOT NULL, received_at TEXT NOT NULL
+);

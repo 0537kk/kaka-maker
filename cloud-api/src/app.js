@@ -17,6 +17,7 @@ import publicWorkShareRoutes from './routes/public-work-shares.js';
 import aiRoutes from './routes/ai.js';
 import { runtimeConfigForClient } from './ai-provider.js';
 import { HttpError } from './crud.js';
+import { registerPaymentRoutes } from './routes/payments.js';
 import { registerCourseRoutes } from './routes/courses.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -36,7 +37,8 @@ export function stripSecrets(value) {
   return value;
 }
 
-export async function buildApp({ db, cloudDir = CLOUD_DIR, logger = false } = {}) {
+export async function buildApp({ db, cloudDir = CLOUD_DIR, logger = false, paymentFetchImpl } = {}) {
+  if(paymentFetchImpl!==undefined&&(process.env.NODE_ENV!=='test'||typeof paymentFetchImpl!=='function'))throw new Error('Payment transport injection is test-only');
   assertAuthConfig();
   const database = db || openDb();
   const app = Fastify({ logger, bodyLimit: 32 * 1024 * 1024, trustProxy: process.env.KAKA_TRUST_PROXY === 'true' });
@@ -81,6 +83,7 @@ export async function buildApp({ db, cloudDir = CLOUD_DIR, logger = false } = {}
     registerCourseRoutes(instance, database, { base: '/api/admin', preHandler: guard(database, ['platform_admin'], 'course.read'), scope: 'platform' });
     await adminRoutes(instance, { db: database });
     await orgRoutes(instance, { db: database });
+    await registerPaymentRoutes(instance,{db:database,paymentFetchImpl});
     await worksRoutes(instance, { db: database, cloudDir });
     await assignmentRoutes(instance, { db: database, cloudDir });
     await knowledgeRoutes(instance,{db:database});

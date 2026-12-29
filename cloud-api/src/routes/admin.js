@@ -3,7 +3,6 @@ import { rows, row, run, tx, now, insertRow, updateRow, parseJson, addPoints } f
 import { guard, hashPassword, publicUser, validNewPassword } from '../auth.js';
 import { ROLE_PERMISSIONS, ACCOUNT_STATUSES, ORG_STATUSES, auditAction } from '../permissions.js';
 import { HttpError, registerCrud, boolInt } from '../crud.js';
-import { payRechargeOrder } from '../billing.js';
 import { publicProviderConfig, saveProviderConfig, saveModelBinding, testProviderConnection, discoverProviderModels, ensureProvider, validateCodePrice } from '../ai-provider.js';
 
 import {publicAsrConfig,saveAsrConfig} from '../asr-service.js';
@@ -260,6 +259,7 @@ export default async function adminRoutes(app, { db }) {
   app.put('/api/admin/settings', { preHandler: admin }, async (req) => {
     const body = req.body || {};
     const data = body.settings && typeof body.settings === 'object' ? body.settings : body;
+    if(Object.hasOwn(data,'billing.points_per_yuan')&&(!Number.isSafeInteger(data['billing.points_per_yuan'])||data['billing.points_per_yuan']<1||data['billing.points_per_yuan']>1000000))throw new HttpError(400,'每元兑换积分须为1–1000000整数','invalid_exchange_rate');
     for (const [k, v] of Object.entries(data)) {
       // ai.mode 由供应商配置（API Key / 启用状态）决定，禁止从通用设置绕过；密钥类字段也不能落明文。
       if (k === 'ai.mode' || /^sms[._-]/i.test(k) || /(api[_-]?key|secret|token)/i.test(k)) continue;
@@ -373,14 +373,6 @@ export default async function adminRoutes(app, { db }) {
       b.student_entry_enabled === undefined ? s.student_entry_enabled : boolInt(b.student_entry_enabled), b.status ?? s.status, now(), orgId,
     ]);
     return { data: row(db, 'SELECT * FROM hackathon_settings WHERE org_id = ?', [orgId]) };
-  });
-
-  registerCrud(app, db, {
-    base: '/api/admin/recharge-orders', table: 'recharge_orders', preHandler: admin, readOnly: true,
-    filters: ['status', 'org_id', 'pay_method'], searchFields: ['out_trade_no'], order: 'id DESC',
-  });
-  app.post('/api/admin/recharge-orders/:id/pay-simulate', { preHandler: admin }, async (req) => {
-    return { data: payRechargeOrder(db, req.params.id) };
   });
 
   // ---------- 站内信（平台广播） ----------

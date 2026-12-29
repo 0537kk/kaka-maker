@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
+import { randomUUID } from 'node:crypto';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -14,7 +15,7 @@ const CLOUD_DIR = path.join(ROOT, 'cloud-api');
 const PORT = Number(process.env.KAKA_FLOW_PORT || 8798);
 const BASE = `http://127.0.0.1:${PORT}`;
 const tmpData = fs.mkdtempSync(path.join(os.tmpdir(), 'kaka-api-flow-'));
-const server = spawn(process.execPath, ['src/server.js'], { cwd: CLOUD_DIR, env: { ...process.env, PORT: String(PORT), HOST: '127.0.0.1', KAKA_DATA_DIR: tmpData, KAKA_DB: path.join(tmpData, 'kaka.sqlite') }, stdio: ['ignore', 'pipe', 'pipe'] });
+const server = spawn(process.execPath, ['src/server.js'], { cwd: CLOUD_DIR, env: { ...process.env, NODE_ENV: 'test', KAKA_PAYMENT_MODE: 'dev', PORT: String(PORT), HOST: '127.0.0.1', KAKA_DATA_DIR: tmpData, KAKA_DB: path.join(tmpData, 'kaka.sqlite') }, stdio: ['ignore', 'pipe', 'pipe'] });
 let serverLog = '';
 server.stdout.on('data', (d) => { serverLog += String(d); });
 server.stderr.on('data', (d) => { serverLog += String(d); });
@@ -44,7 +45,7 @@ try {
 
   // ---------- 1. 充值幂等 ----------
   const home0 = await call('GET', '/api/org/home', org); const bal0 = home0.json?.data?.org?.balance_points;
-  const rc = await call('POST', '/api/org/recharge-orders', org, { amount: 10, pay_method: 'wechat' });
+  const rc = await call('POST', '/api/org/recharge-orders', org, { amount: 10, pay_method: 'wechat', idempotency_key: randomUUID() });
   state.rechargeId = rc.json?.data?.id;
   assert('创建充值订单（10 元 → 1000 积分）', rc.status === 201 && state.rechargeId && rc.json?.data?.points === 1000, `HTTP ${rc.status} ${rc.text.slice(0, 120)}`);
   const pay1 = await call('POST', `/api/org/recharge-orders/${state.rechargeId}/pay-simulate`, org, {});

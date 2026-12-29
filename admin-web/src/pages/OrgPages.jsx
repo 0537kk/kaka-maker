@@ -1,6 +1,8 @@
 import { canAccessRoute, can } from '../permissions.js';
+import {PaymentStatus,OrderStatus,RechargeOrderModal} from './RechargeShared.jsx';
+import {parsePaymentStatus,amountFen,pointsEstimate,parseRechargeOrder,listRechargeOrders,channelLabel,canMockSimulate,verifiedCredit,requestForAttempt,requestPayload,loadAttempt,saveAttempt,clearAttempt,noOrderCreated,paymentError} from './recharge-policy.js';
 // 机构工作台页面（原创）
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import {
   LayoutDashboard, Users, BookOpen, FolderKanban, Wallet, Trophy, Inbox as InboxIcon, Megaphone, BellRing, GraduationCap,
@@ -792,116 +794,100 @@ export function OrgStudentOrders() {
    积分充值
 ============================================================ */
 export function OrgRecharge() {
-  const toast = useToast(); const confirm = useConfirm();
-  const [amount, setAmount] = useState('199'); const [method, setMethod] = useState('wechat'); const [busy, setBusy] = useState(false);
-  const [payOrder, setPayOrder] = useState(null); const [payBusy, setPayBusy] = useState(false);
-  const home = useAsync(() => api('/org/home'), []);
-  const orders = useAsync(() => api('/org/recharge-orders'), []);
-  const list = orders.data || [];
-  const bal = Number(home.data?.org?.balance_points || 0);
-  const rate = list.length && list[0].amount ? Math.round(Number(list[0].points) / Number(list[0].amount)) : 100;
-  const preview = Math.round((Number(amount) || 0) * rate);
-  const create = async () => {
-    const amt = Number(amount);
-    if (!Number.isFinite(amt) || amt <= 0) { toast.error('请输入大于 0 的充值金额'); return; }
-    setBusy(true);
-    try { const r = await api('/org/recharge-orders', { method: 'POST', body: { amount: amt, pay_method: method } }); setPayOrder(r.data); await orders.reload(); }
-    catch (e) { toast.error(e); } finally { setBusy(false); }
-  };
-  const pay = async () => {
-    if (!payOrder) return; setPayBusy(true);
-    try {
-      const r = await api(`/org/recharge-orders/${payOrder.id}/pay-simulate`, { method: 'POST' });
-      toast.success(r.data?.idempotent ? '订单此前已支付，余额未重复增加' : `支付成功，已到账 ${fmtNum(payOrder.points)} 积分`);
-      setPayOrder(null); await orders.reload(); await home.reload(true).catch(() => {});
-    } catch (e) { toast.error(e); } finally { setPayBusy(false); }
-  };
-  const closeOrder = async (o) => {
-    const ok = await confirm({ title: '关闭充值订单', danger: true, okText: '关闭订单', message: `关闭订单 ${o.out_trade_no} 后无法再支付，确定继续吗？` });
-    if (!ok) return;
-    try { await api(`/org/recharge-orders/${o.id}/close`, { method: 'POST' }); toast.success('订单已关闭'); await orders.reload(); } catch (e) { toast.error(e); }
-  };
-  return (
-    <>
-      <PageHeader title="积分充值" icon={Wallet} sub="通过在线充值为机构积分账户加款。当前为本地演示环境，支付通道使用「模拟支付回调」，不会产生真实扣款。" />
-      <div className="grid g4 mb16">
-        <StatCard label="机构当前余额" value={fmtNum(bal)} icon={Wallet} tone="purple" hint={home.data?.org?.name} />
-        <StatCard label="累计充值" value={fmtMoney(list.filter((o) => o.status === 'paid').reduce((s, o) => s + Number(o.amount || 0), 0))} icon={CreditCard} tone="green" hint={`${list.filter((o) => o.status === 'paid').length} 笔已支付`} />
-        <StatCard label="待支付订单" value={fmtNum(list.filter((o) => o.status === 'pending').length)} icon={Clock} tone="amber" hint="可继续支付或关闭" />
-        <StatCard label="演示兑换比例" value={`1 : ${rate}`} icon={Receipt} tone="blue" hint="1 元 = 多少积分（来自计费设置）" />
-      </div>
-      <div className="split-2 mb16">
-        <div className="card">
-          <div className="card-head"><h3><Wallet size={16} color="var(--primary)" />新建充值</h3></div>
-          <div className="field-label mb8">充值金额</div>
-          <div className="row wrap mb12">
-            {[99, 199, 499, 999, 1999].map((v) => (<button key={v} type="button" className="btn outline sm" style={Number(amount) === v ? { borderColor: 'var(--primary)', color: 'var(--primary-d)', background: 'var(--primary-l)' } : undefined} onClick={() => setAmount(String(v))}>¥{v}</button>))}
-          </div>
-          <Field label="自定义金额（元）" hint="支持两位小数">
-            <Input type="number" min={0.01} step="0.01" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="输入充值金额" />
-          </Field>
-          <div className="field-label mt16 mb8">支付方式（演示）</div>
-          <div className="row">
-            {[{ v: 'wechat', label: '微信支付', icon: QrCode }, { v: 'alipay', label: '支付宝', icon: CreditCard }].map((m) => (
-              <button key={m.v} type="button" className="btn outline" style={method === m.v ? { borderColor: 'var(--primary)', color: 'var(--primary-d)', background: 'var(--primary-l)' } : undefined} onClick={() => setMethod(m.v)}><m.icon size={16} />{m.label}</button>
-            ))}
-          </div>
-          <div className="pay-order-box mt16">
-            <div><div className="po-k">到账积分（预计）</div><div className="po-v" style={{ color: 'var(--primary-d)', fontSize: 18 }}>{fmtNum(preview)} 积分</div></div>
-            <div><div className="po-k">支付通道</div><div className="po-v">模拟支付（channel: mock）</div></div>
-          </div>
-          <Button className="block mt16" size="lg" icon={CreditCard} loading={busy} onClick={create}>生成充值订单</Button>
-          <div className="notice warn mt12"><AlertTriangle size={15} /><span>演示说明：点击「我已完成支付」只会调用本地模拟回调接口使订单生效并增加积分，不会连接微信或支付宝，也不会产生任何真实扣费。</span></div>
-        </div>
-        <div className="balance-card">
-          <div className="bl">当前可用积分</div>
-          <div className="bv">{fmtNum(bal)}<small>积分</small></div>
-          <div className="bl">可用于学员套餐发放与 AI 创作消耗；充值成功后实时到账。</div>
-          <div className="divider" style={{ background: 'rgba(255,255,255,.12)' }} />
-          <div className="small" style={{ color: '#c8cef5', lineHeight: 1.9 }}>
-            · 充值订单支付回调是幂等的：同一订单重复回调只会入账一次。<br />
-            · 待支付订单可以关闭，已关闭订单不能再次支付。<br />
-            · 积分流水可在机构首页与平台「积分用量」中查看。
-          </div>
-        </div>
-      </div>
-      <div className="card pad-0">
-        <div className="row between" style={{ padding: '14px 16px' }}><h3 style={{ fontSize: 15 }}>充值订单</h3><button type="button" className="icon-btn" title="刷新" onClick={() => { orders.reload().catch(() => {}); home.reload(true).catch(() => {}); }}><RefreshCw size={15} /></button></div>
-        <DataTable loading={orders.loading} rows={list} emptyText="还没有充值订单" emptyDesc="在上方输入金额生成你的第一笔充值订单。"
-          columns={[
-            { key: 'out_trade_no', title: '商户订单号', render: (o) => <span className="mono small">{o.out_trade_no}</span> },
-            { key: 'amount', title: '金额', render: (o) => <b className="mono">{fmtMoney(o.amount)}</b> },
-            { key: 'points', title: '到账积分', render: (o) => <b className="mono" style={{ color: 'var(--green)' }}>+{fmtNum(o.points)}</b> },
-            { key: 'pay_method', title: '支付方式', render: (o) => <Badge tone={o.pay_method === 'alipay' ? 'blue' : 'green'}>{o.pay_method === 'alipay' ? '支付宝' : '微信支付'} · 模拟</Badge> },
-            { key: 'status', title: '状态', render: (o) => <StatusBadge status={o.status} /> },
-            { key: 'created_at', title: '创建时间', render: (o) => <span className="small muted">{fmtTime(o.created_at)}</span> },
-            { key: 'paid_at', title: '支付时间', render: (o) => <span className="small muted">{o.paid_at ? fmtTime(o.paid_at) : '—'}</span> },
-            { key: 'ops', title: '操作', render: (o) => o.status === 'pending' ? <div className="actions"><Button variant="soft" size="sm" icon={CreditCard} onClick={() => setPayOrder(o)}>去支付</Button><Button variant="ghost" size="sm" onClick={() => closeOrder(o)}>关闭</Button></div> : <span className="small muted">{o.status === 'paid' ? '已到账' : '已结束'}</span> },
-          ]} />
-      </div>
-
-      <Modal open={!!payOrder} title="扫码支付（演示）" onClose={() => setPayOrder(null)} width={440}
-        footer={<><Button variant="outline" onClick={() => setPayOrder(null)}>稍后支付</Button><Button loading={payBusy} icon={CheckCircle2} onClick={pay}>我已完成支付（模拟回调）</Button></>}>
-        {payOrder ? (
-          <>
-            <div style={{ textAlign: 'center' }}>
-              <div className="checkout-qr"><QrCode size={108} color="#2a2f6b" strokeWidth={1.2} /></div>
-              <div className="small muted">演示二维码 · 非真实收款码</div>
-              <div style={{ fontSize: 26, fontWeight: 800, marginTop: 10 }}>{fmtMoney(payOrder.amount)}</div>
-              <div className="small muted">到账 <b style={{ color: 'var(--primary-d)' }}>{fmtNum(payOrder.points)}</b> 积分 · {payOrder.status === 'paid' ? '已支付' : payOrder.status === 'pending' ? '等待支付' : '订单已关闭'}</div>
-            </div>
-            <div className="pay-order-box mt12">
-              <div><div className="po-k">商户订单号</div><div className="po-v mono">{payOrder.out_trade_no}</div></div>
-              <div><div className="po-k">支付方式</div><div className="po-v">{payOrder.pay_method === 'alipay' ? '支付宝' : '微信支付'}（模拟）</div></div>
-              <div><div className="po-k">订单状态</div><div className="po-v">{STATUS_LABEL[payOrder.status] || payOrder.status}</div></div>
-              <div><div className="po-k">创建时间</div><div className="po-v">{fmtTime(payOrder.created_at)}</div></div>
-            </div>
-            {payOrder.status === 'pending' ? <div className="notice info mt12"><Info size={15} /><span>这是演示环境。点击下方按钮等同于第三方支付成功后的异步回调，系统会把订单标记为已支付并幂等入账。</span></div> : <div className="notice warn mt12"><AlertTriangle size={15} /><span>该订单当前状态为「{STATUS_LABEL[payOrder.status] || payOrder.status}」，无法继续支付，请关闭此窗口。</span></div>}
-          </>
-        ) : null}
-      </Modal>
-    </>
-  );
+  const toast=useToast(),confirm=useConfirm(),{user}=useAuth()||{};
+  const owner=Number.isSafeInteger(Number(user?.id))&&Number(user.id)>0&&Number.isSafeInteger(Number(user?.org_id))&&Number(user.org_id)>0?`${Number(user.org_id)}:${Number(user.id)}`:null;
+  const [attempt,setAttempt]=useState(()=>loadAttempt(owner)),[amount,setAmount]=useState(()=>loadAttempt(owner)?.amount||'199'),[method,setMethod]=useState(()=>loadAttempt(owner)?.pay_method||'wechat');
+  const [busy,setBusy]=useState(''),[payOrder,setPayOrder]=useState(null),[problem,setProblem]=useState('');
+  const active=useRef(true),ownerRef=useRef(owner),actionRef=useRef(false),attemptRef=useRef(attempt);ownerRef.current=owner;attemptRef.current=attempt;
+  const home=useAsync(()=>api('/org/home'),[]),orders=useAsync(()=>api('/org/recharge-orders'),[]),paymentQ=useAsync(async()=>parsePaymentStatus(await api('/org/payment/status')),[]);
+  const payment=!paymentQ.loading&&!paymentQ.error?paymentQ.data:null;
+  const {orders:list,invalidCount}=listRechargeOrders(orders.data||[]);
+  const bal=Number(home.data?.org?.balance_points),rate=payment?.points_per_yuan??null;
+  let fen=null,preview=null;try{if(payment){fen=amountFen(amount,payment);preview=pointsEstimate(fen,payment);}}catch{}
+  const modeMatch=Boolean(attempt&&payment&&(payment.mode==='disabled'||attempt.mode===payment.mode));
+  const newAllowed=Boolean(!attempt&&owner&&payment?.available&&payment.methods.includes(method)&&(payment.mode==='wechat'||payment.mode==='dev'&&payment.simulation_allowed)&&fen!==null&&preview!==null&&preview>0);
+  const retryAllowed=Boolean(attempt&&owner&&payment&&modeMatch);
+  const createAllowed=!busy&&(newAllowed||retryAllowed);
+  useEffect(()=>{active.current=true;return()=>{active.current=false;};},[]);
+  useEffect(()=>{const recovered=loadAttempt(owner);attemptRef.current=recovered;setAttempt(recovered);setAmount(recovered?.amount||'199');setMethod(recovered?.pay_method||'wechat');setPayOrder(null);setProblem('');},[owner]);
+  useEffect(()=>{if(!attempt&&payment?.available&&!payment.methods.includes(method))setMethod(payment.methods[0]||'wechat');},[payment,attempt,method]);
+  const context=()=>{const captured=owner;return()=>active.current&&ownerRef.current===captured;};
+  const acquire=(kind)=>{if(actionRef.current)return false;actionRef.current=true;setBusy(kind);setProblem('');return true;};
+  const release=()=>{actionRef.current=false;if(active.current)setBusy('');};
+  function storePending(a){saveAttempt(owner,a);attemptRef.current=a;setAttempt(a);setAmount(a.amount);setMethod(a.pay_method);}
+  function forgetPending(a){clearAttempt(owner,undefined,a.idempotency_key);if(attemptRef.current?.idempotency_key===a.idempotency_key){attemptRef.current=null;setAttempt(null);}}
+  function verifiedOrder(raw,previous){const o=parseRechargeOrder(raw);if(owner&&(`${o.org_id}:${o.user_id}`!==owner)&&!previous)throw Error('服务器订单归属未确认。');if(previous&&(o.id!==previous.id||o.org_id!==previous.org_id||o.user_id!==previous.user_id||o.amount_fen!==previous.amount_fen||o.pay_method!==previous.pay_method||o.channel!==previous.channel||o.out_trade_no!==previous.out_trade_no))throw Error('返回的不是同一笔充值订单。');return o;}
+  const updateOrder=o=>{setPayOrder(o);orders.setData(list.map(item=>item.id===o.id?o:item).some(item=>item.id===o.id)?list.map(item=>item.id===o.id?o:item):[o,...list]);};
+  async function reloadAfter(o,live){await orders.reload(true).catch(()=>{});if(live()&&o?.status==='paid'&&o.payment_state==='paid')await home.reload(true).catch(()=>{});}
+  async function create(){
+    if(!createAllowed||!acquire('create'))return;const live=context();let a=attemptRef.current;
+    try{
+      const saved=loadAttempt(owner);
+      if(saved&&(!a||saved.idempotency_key!==a.idempotency_key)){storePending(saved);setProblem('发现尚未确认的原请求标识，请先确认并重试该请求。');return;}
+      if(a){const accepted=await confirm({title:'确认重试原充值请求',okText:'确认重试',message:`本次将以原金额 ¥${a.amount} 与原请求标识核对/重试，不创建第二笔相同请求订单。若原订单尚未创建且通道可用，仅会创建原金额订单。请勿重复支付。`});if(!accepted||!live())return;}
+      else {
+        if(!newAllowed||fen===null)throw Error('支付通道或金额未确认。');const isReal=payment.mode==='wechat';
+        const accepted=await confirm({title:isReal?'确认创建微信支付订单':'确认创建演示订单',okText:'确认创建',message:`确认${isReal?'创建真实微信 Native':'创建本地模拟'}充值订单，金额 ¥${(fen/100).toFixed(2)}，预计 ${fmtNum(preview)} 积分（以订单锁定快照为准）。${isReal?'创建订单不会扣款，只有你随后在微信确认扫码支付才可能扣款。':'开发演示不会连接外部支付或真实扣款。'}`});if(!accepted||!live())return;
+        const other=loadAttempt(owner);if(other){storePending(other);setProblem('检测到未确认的原请求，已保留该标识；请先核对再继续。');return;}
+        a=requestForAttempt(fen,method,payment.mode);storePending(a);
+      }
+      const response=await api('/org/recharge-orders',{method:'POST',body:requestPayload(a)});if(!live())return;
+      const o=verifiedOrder(response?.data);if(o.amount_fen!==amountFen(a.amount)||o.pay_method!==a.pay_method||(o.idempotency_key&&o.idempotency_key!==a.idempotency_key))throw Error('订单未能与原请求核对，请重试原请求。');
+      forgetPending(a);updateOrder(o);await reloadAfter(o,live);
+    }catch(e){if(!live())return;if(a&&noOrderCreated(e))forgetPending(a);setProblem(paymentError(e,true));toast.error(paymentError(e,true));}
+    finally{release();}
+  }
+  async function reconcile(o,retry=false){
+    if(o.channel!=='wechat'||(retry?!o.can_retry:!o.can_reconcile)||!acquire(retry?'retry':'reconcile'))return;const live=context();
+    try{
+      if(retry){const accepted=await confirm({title:'确认恢复原订单支付二维码',okText:'确认恢复',message:`只恢复原商户订单 ${o.out_trade_no}（${fmtMoney(o.amount)}）。服务端仅在可信查询允许时请求原单号支付，不重复创建新订单。`});if(!accepted||!live())return;}
+      const r=await api(`/org/recharge-orders/${o.id}/reconcile`,{method:'POST',body:retry?{retry_create:true}:{}});if(!live())return;
+      const next=verifiedOrder(r?.data?.order,o);updateOrder(next);await reloadAfter(next,live);
+      if(verifiedCredit(next))toast.success(r.data.idempotent?'服务端核验：订单此前已支付，不重复入账。':'服务端核验：已支付，到账积分以订单为准。');else toast.info('已读取服务端订单状态。');
+    }catch(e){if(live()){setProblem(paymentError(e));toast.error(paymentError(e));await orders.reload(true).catch(()=>{});}}finally{release();}
+  }
+  async function simulate(o){
+    if(!canMockSimulate(o,payment)||!acquire('simulate'))return;const live=context();
+    try{const accepted=await confirm({title:'确认本地模拟支付',okText:'确认模拟支付',message:`仅开发演示：模拟订单 ${o.out_trade_no} 的支付入账（${fmtMoney(o.amount)}），不会向任何真实支付服务发送请求或扣款。`});if(!accepted||!live())return;
+      const r=await api(`/org/recharge-orders/${o.id}/pay-simulate`,{method:'POST',body:{}});if(!live())return;const next=verifiedOrder(r?.data?.order,o);updateOrder(next);await reloadAfter(next,live);if(verifiedCredit(next))toast.success(r.data.idempotent?'模拟订单此前已入账，不重复增加积分。':'本地模拟已入账，不发生真实扣款。');else toast.info('已读取模拟订单状态。');
+    }catch(e){if(live()){setProblem(paymentError(e));toast.error(paymentError(e));}}finally{release();}
+  }
+  async function closeOrder(o){
+    if(!o.can_close||!acquire('close'))return;const live=context();
+    try{const accepted=await confirm({title:'请求关闭充值订单',danger:true,okText:'确认请求关闭',message:`请求关闭订单 ${o.out_trade_no}（${fmtMoney(o.amount)}）。关闭结果以服务端核验为准，若已支付不会强行标记关闭。继续？`});if(!accepted||!live())return;
+      const r=await api(`/org/recharge-orders/${o.id}/close`,{method:'POST',body:{}});if(!live())return;const next=verifiedOrder(r?.data,o);updateOrder(next);await reloadAfter(next,live);if(next.status==='closed'&&next.payment_state==='closed')toast.success('服务端已确认订单关闭。');else toast.info('已核对服务端结果，订单未确认关闭。');
+    }catch(e){if(live()){setProblem(paymentError(e));toast.error(paymentError(e));await orders.reload(true).catch(()=>{});}}finally{release();}
+  }
+  const refreshOrders=()=>{void paymentQ.reload().catch(()=>{});void orders.reload().catch(()=>{});void home.reload(true).catch(()=>{});};
+  const notify=(message,tone)=>tone==='success'?toast.success(message):toast.error(message);
+  return <>
+    <PageHeader title="积分充值" icon={Wallet} sub="为机构积分账户充值。支付通道和兑换比例均由服务器确认；创建订单不会直接扣款。"/>
+    <PaymentStatus status={payment} loading={paymentQ.loading} error={paymentQ.error} onRefresh={()=>paymentQ.reload().catch(()=>{})}/>
+    <div className="grid g4 mb16">
+      <StatCard label="机构当前余额" value={Number.isFinite(bal)&&home.data&&!home.error?fmtNum(bal):'待核对'} icon={Wallet} tone="purple" hint={home.data?.org?.name}/>
+      <StatCard label="累计充值记录" value={fmtMoney(list.filter(o=>o.status==='paid').reduce((sum,o)=>sum+o.amount,0))} icon={CreditCard} tone="green" hint={`${list.filter(o=>o.status==='paid').length} 笔已支付记录（含历史/演示）`}/>
+      <StatCard label="待支付订单" value={fmtNum(list.filter(o=>o.status==='pending').length)} icon={Clock} tone="amber" hint="支付以服务端核验为准"/>
+      <StatCard label="当前积分兑换比例" value={rate?`1 : ${fmtNum(rate)}`:'待核对'} icon={Receipt} tone="blue" hint="服务器当前比例，以实际下单锁定为准"/>
+    </div>
+    <div className="split-2 mb16"><div className="card"><div className="card-head"><h3><Wallet size={16} color="var(--primary)"/>新建充值</h3></div>
+      {attempt&&<div className="notice warn" role="status"><AlertTriangle size={15}/><span>先前提交结果尚未确认，已保留原请求标识及金额。请重试同一请求核对，不会重复创建相同请求订单。{!modeMatch&&payment?'当前支付模式已变化，请先查看历史订单或联系平台，不自动跨模式重试。':''}</span></div>}
+      {problem&&<div className="login-err" role="alert">{problem}</div>}
+      <div className="field-label mb8">充值金额</div><div className="row wrap mb12">{[99,199,499,999,1999].map(v=><button key={v} type="button" className="btn outline sm" disabled={Boolean(attempt||busy)} style={Number(amount)===v?{borderColor:'var(--primary)',color:'var(--primary-d)',background:'var(--primary-l)'}:undefined} onClick={()=>setAmount(String(v))}>¥{v}</button>)}</div>
+      <Field label="自定义金额（元）" hint="支持两位小数；以创建时的订单金额为准。"><Input data-testid="recharge-amount" aria-label="充值金额" type="number" min={payment?(payment.min_amount_fen/100):0.01} max={payment?(payment.max_amount_fen/100):100000} step="0.01" value={amount} disabled={Boolean(attempt||busy)} onChange={e=>setAmount(e.target.value)} placeholder="输入充值金额"/></Field>
+      <div className="field-label mt16 mb8">支付方式</div><div className="row wrap">{(attempt?[attempt.pay_method]:payment?.methods||[]).map(v=><button key={v} type="button" className="btn outline" disabled={Boolean(attempt||busy)} style={method===v?{borderColor:'var(--primary)',color:'var(--primary-d)',background:'var(--primary-l)'}:undefined} onClick={()=>setMethod(v)}>{v==='wechat'?<QrCode size={16}/>:<CreditCard size={16}/>} {v==='wechat'?'微信支付':'支付宝'}{payment?.mode==='dev'?'（模拟）':''}</button>)}{!attempt&&!payment?.methods?.length&&<span className="small muted">暂未开放支付方式</span>}</div>
+      <div className="pay-order-box mt16"><div><div className="po-k">到账积分（预计）</div><div className="po-v" style={{color:'var(--primary-d)',fontSize:18}}>{preview!=null&&preview>0?`${fmtNum(preview)} 积分`:'待核对'}</div></div><div><div className="po-k">支付通道</div><div className="po-v">{payment?.mode==='wechat'&&payment.available?'微信 Native':payment?.mode==='dev'&&payment.available?'本地模拟支付':'暂不可用'}</div></div></div>
+      <Button data-testid="recharge-create" className="block mt16" size="lg" icon={CreditCard} loading={busy==='create'} disabled={!createAllowed} onClick={create}>{attempt?'重试原充值请求':'生成充值订单'}</Button>
+      <div className="notice info mt12"><Info size={15}/><span>积分以服务端订单锁定及支付核验为准。请勿因页面暂未到账而重复新建或支付订单。</span></div>
+    </div><div className="balance-card"><div className="bl">当前可用积分</div><div className="bv">{Number.isFinite(bal)&&home.data&&!home.error?fmtNum(bal):'—'}<small>积分</small></div><div className="bl">可用于学员套餐发放与 AI 创作消耗；到账以服务端核验为准。</div><div className="divider" style={{background:'rgba(255,255,255,.12)'}}/><div className="small" style={{color:'#c8cef5',lineHeight:1.9}}>· 同一充值请求使用稳定的请求标识，避免重复生成订单。<br/>· 支付查询不会模拟成功或再次扣款。<br/>· 订单关闭与积分入账均依据服务端核验。</div></div></div>
+    <div className="card pad-0"><div className="row between" style={{padding:'14px 16px'}}><h3 style={{fontSize:15}}>充值订单</h3><Button size="sm" variant="outline" icon={RefreshCw} disabled={Boolean(busy)} onClick={refreshOrders}>刷新订单</Button></div>
+      {orders.error&&<div className="notice warn">订单列表未确认，请刷新核对。</div>}{invalidCount>0&&<div className="notice warn">{invalidCount} 条订单记录未能核对，暂不显示其支付操作，请联系平台。</div>}
+      <DataTable loading={orders.loading} rows={list} emptyText="还没有充值订单" emptyDesc="请在已开放的支付通道中创建订单。" columns={[
+        {key:'out_trade_no',title:'商户订单号',render:o=><span className="mono small">{o.out_trade_no}</span>},{key:'amount',title:'金额',render:o=><b className="mono">{fmtMoney(o.amount)}</b>},{key:'points',title:'订单锁定积分',render:o=><b className="mono">{fmtNum(o.points)}</b>},{key:'channel',title:'支付来源',render:o=><span className="small">{channelLabel(o)}</span>},{key:'status',title:'核验状态',render:o=><OrderStatus order={o}/>},{key:'created_at',title:'创建 / 支付时间',render:o=><div className="small muted">{fmtTime(o.created_at)}<br/>{o.paid_at?fmtTime(o.paid_at):'—'}</div>},
+        {key:'ops',title:'操作',render:o=><div className="actions"><Button variant="outline" type="button" size="sm" aria-label={`查看订单 ${o.out_trade_no}`} disabled={Boolean(busy)} onClick={()=>setPayOrder(o)}>查看订单</Button>{o.can_close&&<Button size="sm" variant="ghost" disabled={Boolean(busy)} onClick={()=>closeOrder(o)}>请求关闭</Button>}</div>},
+      ]}/>
+    </div>
+    <RechargeOrderModal order={payOrder} paymentStatus={payment} busy={busy} onClose={()=>{if(!actionRef.current)setPayOrder(null);}} onReconcile={o=>reconcile(o)} onRetry={o=>reconcile(o,true)} onSimulate={simulate} notify={notify}/>
+  </>;
 }
 
 /* ============================================================

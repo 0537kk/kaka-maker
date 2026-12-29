@@ -2,18 +2,7 @@
 import { row, run, tx, now, addPoints, parseJson } from './db.js';
 import { HttpError } from './crud.js';
 
-export function payRechargeOrder(db, orderId) {
-  return tx(db, () => {
-    const o = row(db, 'SELECT * FROM recharge_orders WHERE id = ?', [orderId]);
-    if (!o) throw new HttpError(404, '充值订单不存在', 'not_found');
-    if (o.status === 'paid') return { order: o, idempotent: true };
-    if (o.user_id != null && !row(db,'SELECT id FROM users WHERE id=? AND org_id=?',[o.user_id,o.org_id])) throw new HttpError(409,'订单账号归属不符','invalid_state');
-    if (o.status !== 'pending') throw new HttpError(409, `订单状态为 ${o.status}，不能支付`, 'invalid_state');
-    run(db, "UPDATE recharge_orders SET status = 'paid', paid_at = ? WHERE id = ? AND status = 'pending'", [now(), o.id]);
-    addPoints(db, o.org_id, { userId: o.user_id, kind: 'recharge', points: o.points, note: `在线充值 ¥${o.amount}`, refType: 'recharge_order', refId: o.id });
-    return { order: row(db, 'SELECT * FROM recharge_orders WHERE id = ?', [o.id]), idempotent: false };
-  });
-}
+export { payRechargeOrder } from './payment-orders.js';
 
 export function validateOrderScope(db, orgId, scope) {
   if (!scope || typeof scope !== 'object' || Array.isArray(scope)) throw new HttpError(400,'订单范围不合法','invalid_scope');

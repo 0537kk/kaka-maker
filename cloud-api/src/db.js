@@ -61,7 +61,7 @@ function migrateRbac(db) {
   db.exec('BEGIN IMMEDIATE');
   try {
     const version = Number(db.prepare('PRAGMA user_version').get().user_version);
-    if (version > 8) throw new Error('数据库版本超出当前服务端支持范围');
+    if (version > 9) throw new Error('数据库版本超出当前服务端支持范围');
     db.exec(fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8'));
     if (version === 0) {
       const columns = new Set(db.prepare('PRAGMA table_info(handoffs)').all().map(c => c.name));
@@ -158,6 +158,20 @@ function migrateRbac(db) {
       db.exec("UPDATE sms_codes SET code=NULL,used=1 WHERE code IS NOT NULL OR used IS NOT 1");
       db.exec("UPDATE sms_challenges SET status='superseded',code_digest=NULL WHERE status IN ('pending','sent')");
       db.exec('PRAGMA user_version = 8');
+    }
+    if(version<9){
+      const cols=new Set(db.prepare('PRAGMA table_info(recharge_orders)').all().map(c=>c.name));
+      for(const [name,type] of [
+        ['checkout_version','INTEGER NOT NULL DEFAULT 0'],['amount_fen','INTEGER'],['points_per_yuan','INTEGER'],
+        ['idempotency_digest','TEXT'],['app_id','TEXT'],['merchant_id','TEXT'],['transaction_id','TEXT'],
+        ['payment_state',"TEXT NOT NULL DEFAULT 'legacy_unverified'"],['provider_trade_state','TEXT'],['code_url','TEXT'],
+        ['operation_token','TEXT'],['operation_until_ms','INTEGER'],['updated_at','TEXT'],['closed_at','TEXT']
+      ])if(!cols.has(name))db.exec('ALTER TABLE recharge_orders ADD COLUMN '+name+' '+type);
+      // Historical orders retain status/amount/points and the actual ledger.
+      // Pre-v9 pending rows have no trusted checkout or signed provider proof.
+      db.exec("UPDATE recharge_orders SET checkout_version=0,payment_state='legacy_unverified',idempotency_digest=NULL,code_url=NULL,operation_token=NULL,operation_until_ms=NULL");
+      db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_recharge_v9_out ON recharge_orders(out_trade_no) WHERE checkout_version=1; CREATE UNIQUE INDEX IF NOT EXISTS idx_recharge_v9_request ON recharge_orders(org_id,user_id,idempotency_digest) WHERE checkout_version=1; CREATE UNIQUE INDEX IF NOT EXISTS idx_recharge_v9_transaction ON recharge_orders(transaction_id) WHERE checkout_version=1 AND transaction_id IS NOT NULL;");
+      db.exec('PRAGMA user_version = 9');
     }
     db.exec('COMMIT');
   } catch (err) {
