@@ -8,6 +8,8 @@ import { activateStudentOrder, validateOrderScope } from '../billing.js';
 import { assertAccountSeatChange, orgEntitlements } from '../seat-entitlements.js';
 import { normalizeAccountExpiry, persistedAccountExpiryMs, accountExpiryError } from '../account-expiry.js';
 import { retireAccountExpiryCredentials } from '../account-expiry-records.js';
+import { validatePackageMetadata, packageModelOptions, presentPackage, assertPackageNotReferenced, validatePackageAccountFields } from '../package-rules.js';
+import { normalizeOrderIntent, loadOrderRequest, saveOrderRequest, loadSalePackage, orderAmount, decorateStudentOrders } from '../student-order-intent.js';
 
 const COURSE_KINDS = ['web', 'game', 'python', 'cpp', 'arduino', 'microbit', 'image', 'video', 'audio', 'doc'];
 
@@ -29,18 +31,19 @@ export default async function orgRoutes(app, { db }) {
   const anyWrap = (h) => async (req, reply) => { requireOrg(req); return h(req, reply); };
 
   // ======================= 积分套餐 =======================
+  app.get('/api/org/billing-packages/model-options',{preHandler:guard(db,['org_admin'],'billing.manage')},staffWrap(async()=>({data:packageModelOptions(db)})));
   registerCrud(app, db, {
     base: '/api/org/billing-packages', table: 'billing_packages', preHandler: guard(db,['org_admin'],['billing.manage']), scope: 'org', atomic:true,
-    allowed: ['name', 'monthly_points', 'monthly_price', 'features_json', 'sort', 'active'], filters: ['active'], searchFields: ['name'], order: 'sort ASC, id ASC',
+    allowed: ['name', 'monthly_points', 'monthly_price', 'features_json','allowed_models', 'sort', 'active'], filters: ['active'], searchFields: ['name'], order: 'sort ASC, id ASC',
     hooks: {
+      present:p=>presentPackage(db,p),
       validate(data, req, existing) {
-        const name = data.name ?? existing?.name;
-        if (!name) throw new HttpError(400, '请填写套餐名称', 'invalid_name');
-        if (data.monthly_points !== undefined && Number(data.monthly_points) < 0) throw new HttpError(400, '月积分不能为负', 'invalid_points');
-        if (data.monthly_price !== undefined && Number(data.monthly_price) < 0) throw new HttpError(400, '月价不能为负', 'invalid_price');
+        const raw=req.body||{},orgId=Number(req.user.org_id);
+        if(Object.hasOwn(raw,'org_id')&&raw.org_id!==orgId)throw new HttpError(403,'不能指定其他机构','forbidden');
+        validatePackageMetadata(db,raw,data,existing,orgId);
       },
       beforeCreate(data) { data.created_at = now(); return data; },
-      beforeDelete(existing) { if(row(db,'SELECT id FROM users WHERE package_id=? LIMIT 1',[existing.id]) || row(db,'SELECT id FROM classes WHERE package_id=? LIMIT 1',[existing.id]) || row(db,'SELECT id FROM student_orders WHERE package_id=? LIMIT 1',[existing.id])) throw new HttpError(409,'套餐已有账号、班级或订单关联，请停用而非删除','package_in_use'); },
+      beforeDelete(existing) { assertPackageNotReferenced(db,existing.id); },
       afterCreate(v,req) { audit(req,'billing.package.create','billing_package',v.id); },
       afterUpdate(v,req) { audit(req,'billing.package.update','billing_package',v.id); },
       afterDelete(v,req) { audit(req,'billing.package.delete','billing_package',v.id); },
@@ -66,7 +69,7 @@ export default async function orgRoutes(app, { db }) {
         if (!['teacher', 'student'].includes(b.role)) throw new HttpError(400, '只能开通老师或学员账号', 'invalid_role');
         if (row(db, 'SELECT id FROM users WHERE phone = ?', [b.phone])) throw new HttpError(409, '该手机号已存在', 'phone_taken');
         if(b.org_id!==undefined && Number(b.org_id)!==Number(req.user.org_id)) throw new HttpError(403,'不能指定其他机构','forbidden');
-        validAccountStatus(b.status); checkAccountPackage(req,b.package_id);
+        validAccountStatus(b.status); validatePackageAccountFields(db,b,data,null,Number(req.user.org_id));
         data.account_expires_at=Object.hasOwn(b,'account_expires_at')?normalizeAccountExpiry(b.account_expires_at):null;
         data.password_hash = hashPassword(String(b.password || '123456'));
         data.role = b.role; data.status = b.status && b.status !== 'deleted' ? b.status : 'active'; data.created_at = now();
@@ -83,7 +86,7 @@ export default async function orgRoutes(app, { db }) {
           if (!/^1\d{10}$/.test(String(data.phone))) throw new HttpError(400, '手机号格式不正确', 'invalid_phone');
           if (row(db, 'SELECT id FROM users WHERE phone = ? AND id <> ?', [data.phone, existing.id])) throw new HttpError(409, '该手机号已存在', 'phone_taken');
         }
-        checkAccountPackage(req,data.package_id); validAccountStatus(data.status); checkRoleChange(existing,data.role);
+        validatePackageAccountFields(db,b,data,existing,Number(req.user.org_id)); validAccountStatus(data.status); checkRoleChange(existing,data.role);
         if(Object.hasOwn(b,'account_expires_at'))data.account_expires_at=normalizeAccountExpiry(b.account_expires_at);
         assertAccountSeatChange(db,existing,{...existing,...data});
         if (b.password) data.password_hash = hashPassword(String(b.password));
@@ -97,7 +100,7 @@ export default async function orgRoutes(app, { db }) {
         run(db, 'UPDATE users SET token_version = token_version + 1 WHERE id = ?', [existing.id]);
       },
       afterCreate(u, req) { audit(req,'account.create','user',u.id,{role:u.role}); },
-      afterUpdate(u, req, previous) { const retired=retireAccountExpiryCredentials(db,previous,u,req.user.id);audit(req,'account.update','user',u.id,{role:u.role,status:u.status,...retired}); },
+      afterUpdate(u, req, previous) { const retired=retireAccountExpiryCredentials(db,previous,u,req.user.id);audit(req,'account.update','user',u.id,{role:u.role,status:u.status,package_changed:u.package_id!==previous.package_id||u.package_expire_at!==previous.package_expire_at,...retired}); },
       afterDelete(u, req) { audit(req,'account.delete','user',u.id); },
     },
   });
@@ -120,24 +123,23 @@ export default async function orgRoutes(app, { db }) {
 
   // 开通 / 续期（老师或学员）
   app.post('/api/org/accounts/:id/activate', { preHandler: guard(db,['org_admin'],'account.manage') }, staffWrap(async (req) => {
-    const orgId = requireOrg(req);
-    const stu = row(db, 'SELECT * FROM users WHERE id = ? AND org_id = ?', [req.params.id, orgId]);
-    if (!stu) throw new HttpError(404, '账号不存在', 'not_found');
-    accountTarget(req,stu);
-    if (stu.status === 'deleted') throw new HttpError(409,'已删除账号不能开通','invalid_state');
-    const b = req.body || {};
-    const pkg = b.package_id ? row(db, 'SELECT * FROM billing_packages WHERE id = ? AND org_id = ?', [b.package_id, orgId]) : null;
-    if (b.package_id && !pkg) throw new HttpError(400, '积分套餐不存在', 'invalid_package');
-    const months = Math.max(1, Math.min(36, Number(b.months) || 1));
-    const amount = b.amount !== undefined ? Number(b.amount) : (pkg ? Number(pkg.monthly_price) * months : 0);
-    if(!Number.isFinite(amount)||amount<0) throw new HttpError(400,'金额不合法','invalid_amount');
-    const scope = validateOrderScope(db,orgId,b.scope || {});
-    let orderId, res;
-    tx(db, () => {
-      orderId = insertRow(db, 'student_orders', { org_id: orgId, student_id: stu.id, package_id: pkg?.id ?? null, kind: b.kind === 'booster' ? 'booster' : 'package', months, amount, status: 'draft', scope_json: JSON.stringify(scope), note: b.note || '账号开通', created_at: now() });
-      res=activateStudentOrder(db,orderId,{withinTransaction:true}); audit(req,'account.activate','user',stu.id,{order_id:orderId});
-    });
-    return { data: { order: res.order, granted_points: res.granted_points || 0, account: publicUser(row(db, 'SELECT * FROM users WHERE id = ?', [stu.id])) } };
+    const orgId=requireOrg(req),actorId=req.user.id,intent=normalizeOrderIntent(req.body,{operation:'direct',directId:Number(req.params.id)});
+    const result=tx(db,()=>{
+      const replay=loadOrderRequest(db,orgId,actorId,'direct',intent);
+      const stu=row(db,'SELECT * FROM users WHERE id=? AND org_id=?',[intent.targets[0],orgId]);
+      if(!stu)throw new HttpError(404,'账号不存在','not_found');accountTarget(req,stu);
+      if(replay){
+        const order=replay.orders[0];if(order.status!=='activated')throw new HttpError(409,'历史开通订单不可重放','student_order_receipt_unavailable');
+        return {order,granted_points:order.granted_points??null,account:publicUser(stu),idempotent:true};
+      }
+      if(stu.status==='deleted')throw new HttpError(409,'已删除账号不能开通','invalid_state');
+      const pkg=loadSalePackage(db,orgId,intent.package_id),scope=validateOrderScope(db,orgId,intent.scope);
+      const orderId=insertRow(db,'student_orders',{org_id:orgId,student_id:stu.id,package_id:pkg?.id??null,kind:intent.kind,months:intent.months,amount:orderAmount(pkg,intent),status:'draft',scope_json:JSON.stringify(scope),note:intent.note||'账号开通',created_at:now()});
+      const res=activateStudentOrder(db,orderId,{withinTransaction:true});
+      saveOrderRequest(db,orgId,actorId,'direct',intent,[orderId],true);
+      audit(req,'account.activate','user',stu.id,{order_id:orderId});
+      return {...res,account:publicUser(row(db,'SELECT * FROM users WHERE id=? AND org_id=?',[stu.id,orgId]))};
+    });return {data:result};
   }));
 
   // ======================= 学员开通订单 =======================
@@ -155,39 +157,32 @@ export default async function orgRoutes(app, { db }) {
   }));
 
   app.post('/api/org/student-orders', { preHandler: guard(db,['org_admin'],'billing.manage') }, staffWrap(async (req, reply) => {
-    const orgId = requireOrg(req); const b = req.body || {};
-    const firstStudent=b.student_id ?? (Array.isArray(b.student_ids)?b.student_ids[0]:null);
-    const stu = row(db, 'SELECT * FROM users WHERE id = ? AND org_id = ?', [firstStudent, orgId]);
-    if (!stu || stu.role !== 'student' || stu.status==='deleted') throw new HttpError(400, '请选择本机构的学员', 'invalid_student');
-    const pkg = row(db, 'SELECT * FROM billing_packages WHERE id = ? AND org_id = ?', [b.package_id, orgId]);
-    if (!pkg) throw new HttpError(400, '请选择积分套餐', 'invalid_package');
-    const months = Math.max(1, Math.min(36, Number(b.months) || 1));
-    const kind = ['package', 'booster', 'combo'].includes(b.kind) ? b.kind : 'package';
-    const amount = b.amount !== undefined ? Number(b.amount) : Number(pkg.monthly_price) * months;
-    if(!Number.isFinite(amount)||amount<0) throw new HttpError(400,'金额不合法','invalid_amount');
-    const policy = row(db, 'SELECT * FROM account_policies WHERE org_id = ?', [orgId]);
-    const unified = Number(policy?.unified_activation || 0) === 1;
-    const note = b.note || '';
-    // 所选范围：兼容 scope 为 {class_id} 或 {class_ids:[]}；统一开通开启时并入班级（若指定）
-    const scope = validateOrderScope(db,orgId,b.scope || {});
-    const ids_inserted = tx(db, () => {
-      const targets = [...new Set(Array.isArray(b.student_ids) && b.student_ids.length ? b.student_ids.map(Number) : [stu.id])];
-      const out = [];
-      for (const sid of targets) {
-        const s = row(db, 'SELECT * FROM users WHERE id = ? AND org_id = ?', [sid, orgId]);
-        if (!s || s.role !== 'student' || s.status === 'deleted') throw new HttpError(400, '所选学员不合法', 'invalid_student');
-        if (unified && s.status !== 'active') throw new HttpError(409,'仅启用学员可加入班级','invalid_state');
-        if (unified) for(const classId of (scope.class_ids || (scope.class_id ? [scope.class_id] : []))) { run(db, 'INSERT OR IGNORE INTO class_members (class_id, user_id, joined_at) VALUES (?,?,?)', [classId, sid, now()]); run(db, 'UPDATE classes SET revision=revision+1,updated_at=? WHERE id=?',[now(),classId]); }
-        const oid = insertRow(db, 'student_orders', { org_id: orgId, student_id: sid, package_id: pkg.id, kind, months, amount, status: unified ? 'paid' : 'draft', scope_json: JSON.stringify(scope), note: note || (unified ? '统一开通' : ''), created_at: now() });
-        if (unified) activateStudentOrder(db, oid,{withinTransaction:true});
-        audit(req,'student_order.create','student_order',oid,{student_id:sid,unified});
-        out.push(oid);
+    const orgId=requireOrg(req),actorId=req.user.id,intent=normalizeOrderIntent(req.body,{operation:'batch'});
+    const result=tx(db,()=>{
+      const replay=loadOrderRequest(db,orgId,actorId,'batch',intent);
+      if(replay){const list=decorateStudentOrders(db,orgId,replay.orders.map(o=>o.id));return {data:list[0],orders:list,unified_activation:replay.unified_activation,idempotent:true};}
+      const pkg=loadSalePackage(db,orgId,intent.package_id),scope=validateOrderScope(db,orgId,intent.scope);
+      const unified=row(db,'SELECT unified_activation FROM account_policies WHERE org_id=?',[orgId])?.unified_activation===1;
+      const out=[];
+      for(const sid of intent.targets){
+        const s=row(db,'SELECT * FROM users WHERE id=? AND org_id=?',[sid,orgId]);
+        if(!s||s.role!=='student'||s.status==='deleted')throw new HttpError(400,'所选学员不合法','invalid_student');
+        if(unified&&intent.kind!=='booster'){
+          if(s.status!=='active')throw new HttpError(409,'仅启用学员可加入班级','invalid_state');
+          for(const classId of (scope.class_ids||(scope.class_id?[scope.class_id]:[]))){
+            run(db,'INSERT OR IGNORE INTO class_members(class_id,user_id,joined_at) VALUES (?,?,?)',[classId,sid,now()]);
+            run(db,'UPDATE classes SET revision=revision+1,updated_at=? WHERE id=?',[now(),classId]);
+          }
+        }
+        const id=insertRow(db,'student_orders',{org_id:orgId,student_id:sid,package_id:pkg.id,kind:intent.kind,months:intent.months,amount:orderAmount(pkg,intent),status:unified?'paid':'draft',scope_json:JSON.stringify(scope),note:intent.note||(unified?'统一开通':''),created_at:now()});
+        if(unified)activateStudentOrder(db,id,{withinTransaction:true});
+        audit(req,'student_order.create','student_order',id,{student_id:sid,unified});out.push(id);
       }
-      return out;
+      saveOrderRequest(db,orgId,actorId,'batch',intent,out,unified);
+      const list=decorateStudentOrders(db,orgId,out);
+      return {data:list[0],orders:list,unified_activation:unified,idempotent:false};
     });
-    if (!ids_inserted.length) throw new HttpError(400, '没有有效的学员', 'invalid_student');
-    const list = rows(db, `SELECT o.*, u.name AS student_name, p.name AS package_name FROM student_orders o LEFT JOIN users u ON u.id=o.student_id AND u.org_id=o.org_id LEFT JOIN billing_packages p ON p.id=o.package_id AND p.org_id=o.org_id WHERE o.id IN (${ids_inserted.map(() => '?').join(',')}) ORDER BY o.id`, ids_inserted);
-    return reply.code(201).send({ data: list[0], orders: list, unified_activation: unified });
+    return reply.code(201).send(result);
   }));
 
   const loadOrgOrder = (req, id) => {
@@ -197,21 +192,16 @@ export default async function orgRoutes(app, { db }) {
     return o;
   };
   app.post('/api/org/student-orders/:id/activate', { preHandler: guard(db,['org_admin'],'billing.manage') }, staffWrap(async (req) => {
-    const o = loadOrgOrder(req, req.params.id);
-    return { data: tx(db,()=>{const out=activateStudentOrder(db,o.id,{withinTransaction:true}); if(!out.idempotent) audit(req,'student_order.activate','student_order',o.id); return out;}) };
+    return {data:tx(db,()=>{const o=loadOrgOrder(req,req.params.id),out=activateStudentOrder(db,o.id,{withinTransaction:true});if(!out.idempotent)audit(req,'student_order.activate','student_order',o.id);return out;})};
   }));
-  app.post('/api/org/student-orders/:id/cancel', { preHandler: guard(db,['org_admin'],'billing.manage') }, staffWrap(async (req) => {
-    const o = loadOrgOrder(req, req.params.id);
-    if (o.status === 'activated') throw new HttpError(409, '已开通的订单不能取消', 'invalid_state');
-    if (o.status === 'void') return { data: o };
-    tx(db,()=>{run(db, "UPDATE student_orders SET status = 'void' WHERE id = ?", [o.id]);audit(req,'student_order.cancel','student_order',o.id);});
-    return { data: row(db, 'SELECT * FROM student_orders WHERE id = ?', [o.id]) };
+  app.post('/api/org/student-orders/:id/cancel', { preHandler: guard(db,['org_admin'],'billing.manage') }, staffWrap(async(req)=>{
+    return {data:tx(db,()=>{const o=loadOrgOrder(req,req.params.id);if(o.status==='activated')throw new HttpError(409,'已开通的订单不能取消','invalid_state');if(o.status==='void')return o;
+      run(db,"UPDATE student_orders SET status='void' WHERE id=?",[o.id]);audit(req,'student_order.cancel','student_order',o.id);return row(db,'SELECT * FROM student_orders WHERE id=?',[o.id]);})};
   }));
-  app.delete('/api/org/student-orders/:id', { preHandler: guard(db,['org_admin'],'billing.manage') }, staffWrap(async (req) => {
-    const o = loadOrgOrder(req, req.params.id);
-    if (!['draft', 'void'].includes(o.status)) throw new HttpError(409, '仅草稿或已作废订单可删除', 'invalid_state');
-    tx(db,()=>{run(db, 'DELETE FROM student_orders WHERE id = ?', [o.id]);audit(req,'student_order.delete','student_order',o.id);});
-    return { ok: true };
+  app.delete('/api/org/student-orders/:id', { preHandler: guard(db,['org_admin'],'billing.manage') }, staffWrap(async(req)=>{
+    tx(db,()=>{const o=loadOrgOrder(req,req.params.id);if(!['draft','void'].includes(o.status))throw new HttpError(409,'仅草稿或已作废订单可删除','invalid_state');
+      run(db,'DELETE FROM student_orders WHERE id=?',[o.id]);audit(req,'student_order.delete','student_order',o.id);});
+    return {ok:true};
   }));
   app.get('/api/org/student-orders/export.csv', { preHandler: guard(db,['org_admin'],'billing.read') }, staffWrap(async (req, reply) => {
     const orgId = requireOrg(req);

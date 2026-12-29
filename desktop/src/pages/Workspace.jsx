@@ -1,5 +1,6 @@
 import {brand,brandText} from '../brand.mjs';
 import {protectedContentMessage} from '../safety-reports.mjs';
+import {packageBlock,packageNotice,packageErrorMessage} from '../package-entitlement.mjs';
 import {protectionAccess,CONSENT_MESSAGE} from '../student-protection.mjs';
 import React, { useEffect, useRef, useState } from 'react';
 import { Icon } from '../components/Icons.jsx';
@@ -146,10 +147,11 @@ export default function Workspace({ user, session, access, notify, engine, onMod
   const protectedAccess=protectionAccess(session),externalAllowed=protectedAccess.external_ai,mediaUploadAllowed=externalAllowed&&protectedAccess.media_upload;
   const projectFiles = project?.files || [];
   const modelOptions = Array.isArray(engine?.models) && engine.models.length ? engine.models : [{ id: 'kaka-local', label: 'kaka-local · 本地离线演示', provider: 'local', demo: true, description: '本地离线规则演示模型：不联网、不调用 DeepSeek、不消耗外部 API' }];
-  const activeModelId = engine?.model || 'kaka-local';
-  const matchedActive=modelOptions.find(m=>m.id===activeModelId);
-  const activeModelUnavailable=engine?.modelUnavailable===true||activeModelId==='kaka-code'&&!matchedActive||activeModelId!=='kaka-local'&&!externalAllowed;
-  const unavailableMessage=!externalAllowed&&activeModelId!=='kaka-local'?CONSENT_MESSAGE:engine?.modelError||'所选模型当前不可用，请刷新或主动重新选择模型。';
+  const activeModelId=engine?.model||'kaka-local',entitlement=engine?.packageEntitlement;
+  const paidBlock=id=>packageBlock(entitlement,id),entitlementNotice=packageNotice(entitlement);
+  const matchedActive=modelOptions.find(m=>m.id===activeModelId),activePackageBlock=paidBlock(activeModelId);
+  const activeModelUnavailable=engine?.modelUnavailable===true||Boolean(activePackageBlock)||activeModelId!=='kaka-local'&&(!matchedActive||!externalAllowed);
+  const unavailableMessage=activePackageBlock||(!externalAllowed&&activeModelId!=='kaka-local'?CONSENT_MESSAGE:engine?.modelError||'所选模型当前不可用，请刷新或主动重新选择模型。');
   const activeModel=matchedActive||(activeModelUnavailable?{id:activeModelId,provider:engine?.provider,upstream_model:engine?.upstreamModel,named:true}:modelOptions[0]);
   const activeIsDemo = !activeModelUnavailable&&(activeModel.demo || activeModel.provider === 'local');
   const knowledgeAllowed=knowledgeAccess(session);
@@ -159,12 +161,12 @@ export default function Workspace({ user, session, access, notify, engine, onMod
   const conversationAllowed=Boolean(access.workManage&&checkpointAccess(session)&&k?.chats);
   const pythonAllowed=Boolean(access.workManage&&checkpointAccess(session));
   const nativeAllowed=Boolean(pythonAllowed&&nativePythonAllowed(session,project?.meta,platform));
-  const knowledgeModel=access.ai&&externalAllowed?knowledgeModelFor(engine,activeModelId,activeModel):null;
+  const knowledgeModel=access.ai&&externalAllowed&&!activeModelUnavailable?knowledgeModelFor(engine,activeModelId,activeModel):null;
   const knowledgeModelKey=knowledgeModel?[knowledgeModel.id,knowledgeModel.provider,knowledgeModel.upstream_model,knowledgeModel.binding_version].join(':'):'readonly:'+activeModelId+':'+String(engine?.upstreamModel||'');
   const modelShort = activeModelUnavailable?(activeModelId+'（不可用）'):activeIsDemo?'kaka-local':activeModelId==='kaka-code'?`kaka-code · ${activeModel.upstream_model||'编程模型'}`:(activeModel.upstream_model||activeModelId);
   const activeProviderLabel = activeIsDemo ? '本地演示' : (PROVIDER_LABELS[activeModel.provider || engine?.provider] || '云端');
   const modelFooter = activeModelUnavailable?`${unavailableMessage} 不会自动切换模型。`:activeIsDemo ? 'kaka-local 本地演示模型 · 不联网，不调用外部 API' : `${modelShort} · 经${brand.short_name}云端网关调用 ${activeProviderLabel}，按${activeModel.provider === 'doubao' ? '用量' : 'token'}结算机构积分`;
-  const mediaReady = Boolean(access.ai && externalAllowed && mediaModel && Number(mediaModel.enabled)===1 && mediaModel.provider === 'doubao' && mediaModel.upstream_model);
+  const mediaReady = Boolean(access.ai && externalAllowed && mediaTool&&!paidBlock(mediaTool.slot) && mediaModel && Number(mediaModel.enabled)===1 && mediaModel.provider === 'doubao' && mediaModel.upstream_model);
   // 只有 DeepSeek 的思考控制会下发到模型；豆包等其他供应商固定关闭思考选项。
   const activeSupportsReasoning = !activeModelUnavailable&&!activeIsDemo && activeModel.provider === 'deepseek' && activeModel.supportsReasoning === true;
   const offeredEfforts = activeSupportsReasoning
@@ -598,6 +600,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
   }
 
   async function switchModel(modelId) {
+    if(paidBlock(modelId)){notify(paidBlock(modelId),'error');return;}
     if(modelId!=='kaka-local'&&!externalAllowed){notify(CONSENT_MESSAGE,'error');return;}
     if(!access.ai){notify('当前账号没有 AI 创作权限，请联系机构管理员。','error');return;}
     if ((modelId === activeModelId&&!activeModelUnavailable) || switchingModel) { setModelOpen(false); return; }
@@ -678,7 +681,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
     setAsrTool(null);
     setSharingTool(null);setKnowledgeTool(null);setTeachingTool(null);
     const cur=projectRef.current?.meta;
-    if(!access.ai||!mediaUploadAllowed||!engine?.visionModel||!cur||opening||loading||cur.id!==currentIdRef.current||!Number.isSafeInteger(session?.epoch))return;
+    if(!access.ai||!mediaUploadAllowed||paidBlock('kaka-vision')||!engine?.visionModel||!cur||opening||loading||cur.id!==currentIdRef.current||!Number.isSafeInteger(session?.epoch))return;
     if(mediaBusy)return;
     mediaSeqRef.current++;setMediaTool(null);setPlusOpen(false);setModelOpen(false);setMaterialsOpen(false);
     setVisionTool({projectId:cur.id,projectTitle:cur.title,epoch:session.epoch,generation:projectRef.current.fileGeneration??0});
@@ -686,7 +689,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
 
   function openAsrTool(){
     const cur=projectRef.current,c=chatContext(cur);
-    if(!access.ai||!mediaUploadAllowed||!engine?.asrModel||!k.asr?.config||!k.asr?.transcribe||!contextCurrent(c)||workspaceFileBusy()||checkpointRef.current||conversationRef.current)return;
+    if(!access.ai||!mediaUploadAllowed||paidBlock('kaka-asr')||!engine?.asrModel||!k.asr?.config||!k.asr?.transcribe||!contextCurrent(c)||workspaceFileBusy()||checkpointRef.current||conversationRef.current)return;
     mediaSeqRef.current++;setMediaTool(null);setVisionTool(null);setKnowledgeTool(null);setTeachingTool(null);setSharingTool(null);setMaterialsOpen(false);setPlusOpen(false);setModelOpen(false);
     setAsrTool({...c,projectTitle:cur.meta.title});
   }
@@ -705,6 +708,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
     if(!access.ai){notify('当前账号没有 AI 创作权限，请联系机构管理员。','error');return;}
     const seq = ++mediaSeqRef.current;
     const slot = kind === 'audio' ? 'kaka-voice' : `kaka-${kind}`;
+    if(paidBlock(slot)){notify(paidBlock(slot),'error');return;}
     const placeholder = kind === 'image' ? '描述你想画的画面，例如：一只戴着宇航头盔的橘猫，柔和晨光，插画风' : kind === 'video' ? '描述你想要的镜头，例如：海边的灯塔，海浪轻拍礁石，镜头缓慢推近' : noun === '播客' ? '输入本期播客的主题或文稿，例如：用三分钟讲讲为什么星星会眨眼' : '输入要配音的文字，并描述声音风格，例如：用温柔清晰的语气说“欢迎来到我的创作空间”';
     setMediaTool({ kind, slot, label, noun, placeholder });
     setMediaPrompt(''); setMediaModel(null); setMediaResult(null); setMediaError(''); setMediaStatus(''); setMediaBusy(false);
@@ -734,7 +738,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
     const seq = mediaSeqRef.current;
     const prompt = mediaPrompt.trim();
     const pid = projectRef.current?.meta?.id;const generation=projectRef.current?.fileGeneration??0;
-    if (!mediaReady) { setMediaError(`管理员尚未给 ${mediaTool.slot} 绑定豆包真实模型，请先在模型配置中启用`); return; }
+    if(!mediaReady){setMediaError(paidBlock(mediaTool.slot)||`管理员尚未给 ${mediaTool.slot} 绑定豆包真实模型，请先在模型配置中启用`);return;}
     if (!prompt) { setMediaError('请先填写生成内容'); return; }
     if (!pid) { setMediaError('请先打开一个作品'); return; }
     setMediaBusy(true); setMediaError(''); setMediaResult(null); setMediaStatus(mediaTool.kind === 'video' ? '正在提交视频生成任务…' : '正在请求豆包真实模型…');
@@ -905,10 +909,10 @@ export default function Workspace({ user, session, access, notify, engine, onMod
       return;
     }
     if (evt.type === 'error') {
-      const partial = liveRef.current.trim(); const blocked=protectedContentMessage(evt.code,evt.message);const msg = blocked||evt.message || '刚才卡了一下，再试一次吧。';
+      const partial=liveRef.current.trim();const packageDenied=packageErrorMessage(evt.code),blocked=packageDenied||protectedContentMessage(evt.code,evt.message);const msg=blocked||evt.message||'刚才卡了一下，再试一次吧。';
       runningRef.current = null; setRunning(null); setStatusText(''); setToolInfo(null); setLiveAssistantText('');
       commitAssistant(run, partial ? `${partial}\n\n⚠️ ${msg}` : `⚠️ ${msg}`, { error: true, modelLabel: run.modelLabel || modelShort });
-      if(blocked){setDraft(old=>old.trim()?old:run.instruction);notify(blocked,'info');}else notify(brandText('这次没有完成，看看阿飞说了什么'), 'error');
+      if(blocked){setDraft(old=>old.trim()?old:run.instruction);notify(blocked,'info');if(packageDenied)setModelOpen(true);}else notify(brandText('这次没有完成，看看阿飞说了什么'), 'error');
       refreshAfterEngineFile(run.projectId, 'index.html',false,run.generation).catch(() => {});
       return;
     }
@@ -950,7 +954,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
     if(res?.ok&&(res.projectId!==run.projectId||res.epoch!==run.epoch||res.generation!==run.generation||res.requestId!==run.requestId||run.taskId&&run.taskId!==res.taskId||run.sessionId&&run.sessionId!==res.sessionId)){
       k.engine.cancel(engineCancelPayload({...run,taskId:res.taskId})).catch(()=>{});res={ok:false,error:'创作回执与当前会话不一致，已请求停止。'};
     }
-    if(!res?.ok){const raw=typeof res?.error==='string'?res.error:res?.error?.message||'Hermes 引擎暂时不可用，请稍后再试。';const blocked=protectedContentMessage(res?.code||res?.error?.code,raw);const msg=blocked||raw;runningRef.current=null;setRunning(null);setStatusText('');setToolInfo(null);commitAssistant(run,`⚠️ 哎呀，${brand.persona}现在开不了工：${msg}`,{error:true,modelLabel:run.modelLabel||modelShort});if(res?.code==='student_consent_required'||blocked)setDraft(old=>old.trim()?old:text);if(res?.code==='model_unavailable'){if(res.status?.models)onModelChange?.(res.status);setDraft(text);setModelOpen(true);}if(cur.meta.classroom&&['meeting_unavailable','meeting_ended','meeting_cap_reached','meeting_usage_unknown','not_in_class','not_joined','invalid_classroom'].includes(res?.code))setDraft(text);notify(msg,'error');return;}
+    if(!res?.ok){const raw=typeof res?.error==='string'?res.error:res?.error?.message||'Hermes 引擎暂时不可用，请稍后再试。';const packageDenied=packageErrorMessage(res?.code||res?.error?.code),blocked=packageDenied||protectedContentMessage(res?.code||res?.error?.code,raw);const msg=blocked||raw;runningRef.current=null;setRunning(null);setStatusText('');setToolInfo(null);commitAssistant(run,`⚠️ 哎呀，${brand.persona}现在开不了工：${msg}`,{error:true,modelLabel:run.modelLabel||modelShort});if(res?.code==='student_consent_required'||blocked)setDraft(old=>old.trim()?old:text);if(res?.code==='model_unavailable'||packageDenied){if(res.status?.models)onModelChange?.(res.status);setDraft(old=>old.trim()?old:text);setModelOpen(true);}if(cur.meta.classroom&&['meeting_unavailable','meeting_ended','meeting_cap_reached','meeting_usage_unknown','not_in_class','not_joined','invalid_classroom'].includes(res?.code))setDraft(text);notify(msg,'error');return;}
     run.taskId=res.taskId;run.sessionId=res.sessionId||null;run.modelLabel=res.modelLabel||modelShort;setRunning({projectId:c.projectId,taskId:res.taskId,sessionId:run.sessionId});
   }
 
@@ -1210,12 +1214,13 @@ export default function Workspace({ user, session, access, notify, engine, onMod
               {chatRecordView?.error&&<div className="conversation-save-alert" role="alert"><span>对话尚未完整保存：{chatRecordView.error}。未保存内容仍在当前界面；请重新保存后再发送或开启新对话。</span><button type="button" className="km-ghost-btn" disabled={Boolean(chatRecordView.pending||runningHere)} onClick={retryCurrentConversation}>重新保存当前对话</button></div>}
               {messages.length>=199&&<div className="conversation-save-alert">当前对话已接近200条保存上限，请先新建对话并保留历史。</div>}
               {access.ai?<div className="km-composer-wrap">
+                {entitlementNotice?<div className="km-input-hint" role="status" data-testid="package-entitlement-status" style={{padding:'5px 8px',lineHeight:1.5}}><span>{entitlementNotice}</span></div>:null}
                 <div className="km-quick-row" aria-label="创作工具">
                   {[['image', '生成图片', '图片', 'image'], ['video', '生成视频', '视频', 'video'], ['mic', '生成播客', '播客', 'audio'], ['audio', '生成配音', '配音', 'audio']].map(([icon, label, noun, kind]) => (
-                    <button type="button" key={label} className="km-tool-btn" disabled={!externalAllowed} title={!externalAllowed?CONSENT_MESSAGE:undefined} onClick={() => openMediaTool(kind, label, noun)}><Icon name={icon} size={15} />{label}</button>
+                    <button type="button" key={label} className="km-tool-btn" disabled={!externalAllowed||Boolean(paidBlock(kind==='audio'?'kaka-voice':`kaka-${kind}`))} title={!externalAllowed?CONSENT_MESSAGE:paidBlock(kind==='audio'?'kaka-voice':`kaka-${kind}`)||undefined} onClick={() => openMediaTool(kind, label, noun)}><Icon name={icon} size={15} />{label}</button>
                   ))}
-                  <button type="button" className="km-tool-btn" aria-label="图片理解" disabled={!mediaUploadAllowed||!engine?.visionModel||!project?.meta?.id||opening||loading||!Number.isSafeInteger(session?.epoch)} title={!mediaUploadAllowed?CONSENT_MESSAGE:engine?.visionModel?'只理解明确选择的一张图片':'图片理解尚未配置，请刷新模型目录或联系老师'} onClick={openVisionTool}><Icon name="eye" size={15}/>图片理解{!engine?.visionModel?'（未开通）':''}</button>
-                  <button type="button" className="km-tool-btn" aria-label="语音转文字" disabled={!mediaUploadAllowed||!engine?.asrModel||!k.asr?.config||!k.asr?.transcribe||!project?.meta?.id||opening||loading||runningHere||runBusy||syncing||publishing||mediaBusy||!Number.isSafeInteger(session?.epoch)} title={!mediaUploadAllowed?CONSENT_MESSAGE:engine?.asrModel?'仅转写明确选择的本地 WAV 语音':'语音转写尚未配置，请刷新模型目录或联系老师'} onClick={openAsrTool}><Icon name="audio" size={15}/>语音转文字{!engine?.asrModel?'（未开通）':''}</button>
+                  <button type="button" className="km-tool-btn" aria-label="图片理解" disabled={!mediaUploadAllowed||Boolean(paidBlock('kaka-vision'))||!engine?.visionModel||!project?.meta?.id||opening||loading||!Number.isSafeInteger(session?.epoch)} title={!mediaUploadAllowed?CONSENT_MESSAGE:paidBlock('kaka-vision')||(engine?.visionModel?'只理解明确选择的一张图片':'图片理解尚未配置，请刷新模型目录或联系老师')} onClick={openVisionTool}><Icon name="eye" size={15}/>图片理解{!engine?.visionModel?'（未开通）':''}</button>
+                  <button type="button" className="km-tool-btn" aria-label="语音转文字" disabled={!mediaUploadAllowed||Boolean(paidBlock('kaka-asr'))||!engine?.asrModel||!k.asr?.config||!k.asr?.transcribe||!project?.meta?.id||opening||loading||runningHere||runBusy||syncing||publishing||mediaBusy||!Number.isSafeInteger(session?.epoch)} title={!mediaUploadAllowed?CONSENT_MESSAGE:paidBlock('kaka-asr')||(engine?.asrModel?'仅转写明确选择的本地 WAV 语音':'语音转写尚未配置，请刷新模型目录或联系老师')} onClick={openAsrTool}><Icon name="audio" size={15}/>语音转文字{!engine?.asrModel?'（未开通）':''}</button>
                   {knowledgeAllowed&&<button type="button" className="km-tool-btn" aria-label="知识库" disabled={!project?.meta?.id||opening||loading||!Number.isSafeInteger(session?.epoch)} title="检索授权知识、明确选择引用片段" onClick={openKnowledgeTool}><Icon name="book" size={15}/>知识库</button>}
                   {teachingAllowed&&<button type="button" className="km-tool-btn" aria-label="教学工具" disabled={!project?.meta?.id||opening||loading||!Number.isSafeInteger(session?.epoch)} title="官方只读课时概要、课堂计时及文本技能" onClick={openTeachingTool}><Icon name="clock" size={15}/>教学工具</button>}
                 </div>
@@ -1241,7 +1246,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
                                 const selected=m.id===activeModelId&&!activeModelUnavailable;
                                 const rowName=m.id==='kaka-code'?`kaka-code · ${m.upstream_model||'编程模型'}`:(m.upstream_model||m.id);
                                 return <button type="button" key={m.id} role="option" aria-selected={selected} title={m.description||m.label}
-                                  className={`km-model-option ${selected?'active':''}`} disabled={!externalAllowed||runningHere||modelBusy} onClick={()=>switchModel(m.id)}>
+                                  className={`km-model-option ${selected?'active':''}`} disabled={!externalAllowed||Boolean(paidBlock(m.id))||runningHere||modelBusy} onClick={()=>switchModel(m.id)}>
                                   <b>{rowName}</b>
                                   {selected&&thinkingEnabled&&<span className="km-model-effort">· {REASONING_LABEL[currentEffort]}</span>}
                                 </button>;

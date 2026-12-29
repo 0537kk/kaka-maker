@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const DATA_DIR = process.env.KAKA_DATA_DIR || path.resolve(__dirname, '..', 'data');
 export const CLOUD_DIR = path.join(DATA_DIR, 'cloud');
-export const CURRENT_SCHEMA_VERSION = 17;
+export const CURRENT_SCHEMA_VERSION = 18;
 
 export function openDb(dbPath = process.env.KAKA_DB || path.join(DATA_DIR, 'kaka.sqlite')) {
   fs.mkdirSync(path.dirname(dbPath), { recursive: true });
@@ -237,6 +237,16 @@ function migrateRbac(db) {
       const columns=new Set(db.prepare('PRAGMA table_info(users)').all().map(c=>c.name));
       if(!columns.has('account_expires_at')) db.exec('ALTER TABLE users ADD COLUMN account_expires_at TEXT DEFAULT NULL');
       db.exec('PRAGMA user_version = 17');
+    }
+    if(version<18){
+      if(Number(db.prepare('SELECT COUNT(*) n FROM student_order_requests').get().n)>0)throw new Error('套餐订单迁移发现未核对的历史请求凭证，请先人工核查备份');
+      // Explicit model restrictions never inferred from marketing feature text.
+      // Historical order grants/deadlines remain unknown, not guessed.
+      for(const [table,fields] of [['billing_packages',[['allowed_models','TEXT DEFAULT NULL']]],['student_orders',[['granted_points','INTEGER'],['package_expire_before','TEXT'],['package_expire_after','TEXT']]]]){
+        const columns=new Set(db.prepare('PRAGMA table_info('+table+')').all().map(c=>c.name));
+        for(const [name,type] of fields)if(!columns.has(name))db.exec('ALTER TABLE '+table+' ADD COLUMN '+name+' '+type);
+      }
+      db.exec('PRAGMA user_version = 18');
     }
     db.exec('COMMIT');
   } catch (err) {

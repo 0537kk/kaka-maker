@@ -1,3 +1,4 @@
+import {syntheticSharedPackage} from './fixtures/package-entitlement.mjs';
 import {syntheticGrant} from './fixtures/student-grant.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -42,7 +43,7 @@ test('真实主进程 agent:send：先核模型及refs，再严格课堂一次�
    if(p==='/api/org/student-protection/me')return Response.json({data:syntheticGrant(deniedScopes)});
    if(p==='/api/auth/me')return Response.json({user:user(),org:{id:9,status:'active'},capabilities:user().capabilities});
    if(p==='/api/auth/logout')return Response.json({ok:true});
-   if(p==='/api/org/ai/runtime-config')return Response.json({data:raw});
+   if(p==='/api/org/ai/runtime-config')return Response.json({data:{...raw,package_entitlement:syntheticSharedPackage()}});
    if(p==='/api/org/meetings/current')return Response.json({data:meetingLive?context:null});
    if(p===ROOT+'/resolve'){if(defer){const d=defer;defer=null;d.enter();await d.ready;}if(resolveStale)return Response.json({error:{code:'knowledge_reference_stale',message:'资料已变化'}},{status:409});return Response.json({data:{method:'keyword-bigram',results:[row]}});}
    if(p.startsWith(ANSWER))return Response.json({data:{text:'一次性知识回答',model:pin.id,provider:pin.provider,upstream_model:pin.upstream_model,references:[row],usage:{points:2,input_tokens:3,output_tokens:5}}});

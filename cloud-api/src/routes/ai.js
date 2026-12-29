@@ -16,6 +16,7 @@ import { validateVisionImage } from '../vision-input.js';
 import {assertStudentAiRequest,studentConsentGranted} from '../student-protection.js';
 import { resolveKnowledgeReferences } from './knowledge.js';
 import { auditAction,identityError,hasPermission } from '../permissions.js';
+import {assertPackageModel,assertPackageState,getPackageEntitlement,packageModelError,entitledCatalog} from '../package-entitlements.js';
 import {ASR_ID,ASR_PATH,ASR_BODY_LIMIT,asrModelForClient,getAsrRuntime,validateAsrRequest,validateAsrAudio,assertAsrBinding,asrPoints,rejectDuplicateAsr,claimAsr,failAsr,settleAsr,transcribeAsr} from '../asr-service.js';
 
 const estimateTokens = (s) => Math.max(1, Math.ceil([...String(s ?? '')].length / 2));
@@ -42,6 +43,21 @@ function mockChatReply(prompt, opts = {}) {
   return body;
 }
 
+// A provider alias is accepted only when it identifies exactly one global
+// logical slot. Filter-after-resolution prevents an entitlement list or a
+// client-supplied alias from selecting a different billable row.
+function resolveChatBinding(rt,options,requested,{defaulted=false}={}){
+ const candidates=rt.models.flatMap(modelRow=>{
+  const actual=options.find(x=>x.id===modelRow.name&&!x.demo)?.upstream_model;
+  return typeof actual==='string'&&actual?[{modelRow,actual}]:[];
+ });
+ const matches=defaulted?candidates.filter(x=>x.modelRow.name===rt.defaultModel):
+  candidates.filter(x=>x.modelRow.name===requested||x.actual===requested);
+ if(matches.length>1)throw new HttpError(409,'实际模型名称对应多个逻辑模型，请联系平台管理员核对绑定','model_alias_ambiguous');
+ if(!matches.length)return null;
+ return {modelRow:matches[0].modelRow,rt:{...rt,upstreamModel:matches[0].actual}};
+}
+
 export default async function aiRoutes(app, { db }) {
   const orgAny = guard(db, ['org_admin', 'teacher', 'student'], 'ai.use');
   const orgOf = (req) => { if (!req.user.org_id) throw new HttpError(403, '账号未归属机构', 'no_org'); return Number(req.user.org_id); };
@@ -63,7 +79,9 @@ export default async function aiRoutes(app, { db }) {
   // 单进程服务器为并行请求预留预算和课堂次数，防止并发绕过限额。
   const pendingOrg=new Map(), pendingMeeting=new Map();
   const meetingKey=(id,user)=>id+':'+user;
-  const reserve=(req,orgId,meeting,points)=>{
+  const reserve=(req,orgId,meeting,points,logicalId)=>{
+    // All newly metered work passes this single guard after authoritative resolution.
+    assertPackageModel(db,req.user.id,logicalId);
     const old=pendingOrg.get(orgId)||0;
     const bal=Number(row(db,'SELECT balance_points FROM orgs WHERE id=?',[orgId])?.balance_points||0);
     points=Math.max(1,Math.ceil(Number(points)||1));
@@ -79,8 +97,8 @@ export default async function aiRoutes(app, { db }) {
       if(key){const n=(pendingMeeting.get(key)||0)-1;if(n>0)pendingMeeting.set(key,n);else pendingMeeting.delete(key);}
     };
   };
-  const withBudget=async(req,org,meeting,points,fn)=>{
-    const release=reserve(req,org,meeting,points);
+  const withBudget=async(req,org,meeting,points,logicalId,fn)=>{
+    const release=reserve(req,org,meeting,points,logicalId);
     try{return await fn();}finally{release();}
   };
   const maxOutput=body=>{
@@ -142,24 +160,28 @@ export default async function aiRoutes(app, { db }) {
   app.get('/api/org/ai/models', { preHandler: orgAny }, async (req) => {
     orgOf(req);
     const list = rows(db, 'SELECT name, provider, modality, upstream_model, input_price, output_price, price_per_call, currency, enabled, is_default FROM ai_models WHERE enabled = 1 ORDER BY id');
-    const cfg = runtimeConfigForClient(db);
-    return { data: list.filter(m=>m.name==='kaka-asr'?false:m.name==='kaka-code'?cfg.named_models.some(x=>x.id===m.name):m.name==='kaka-vision'?Boolean(cfg.vision_model):true), mode: cfg.mode, default_model: cfg.default_model, models: cfg.models, named_models:cfg.named_models,vision_model:cfg.vision_model,asr_model:asrModelForClient(db) };
+    const access=getPackageEntitlement(db,req.user.id);
+    const cfg=entitledCatalog(runtimeConfigForClient(db),access,asrModelForClient(db));
+    return {data:list.filter(m=>!packageModelError(access,m.name)&&(m.name==='kaka-asr'?false:m.name==='kaka-code'?cfg.named_models.some(x=>x.id===m.name):m.name==='kaka-vision'?Boolean(cfg.vision_model):true)),
+      mode:cfg.mode,default_model:cfg.default_model,configured_default_model:cfg.configured_default_model,models:cfg.models,named_models:cfg.named_models,vision_model:cfg.vision_model,
+      asr_model:cfg.asr_model,knowledge_models:cfg.knowledge_models,package_entitlement:access};
   });
 
   // 桌面端拿到的是“能用哪些模型”和本地代理路径，得到的不是 API Key，也不暴露上游 Base URL。
   app.get('/api/org/ai/runtime-config', { preHandler: orgAny }, async (req) => {
     orgOf(req);
-    return { data: {...runtimeConfigForClient(db),asr_model:asrModelForClient(db)} };
+    return {data:entitledCatalog(runtimeConfigForClient(db),getPackageEntitlement(db,req.user.id),asrModelForClient(db))};
   });
 
   const codeGateway='/api/org/ai/hermes/models/kaka-code';
   const hermesModels=async (req,named=false)=>{
     orgOf(req);
     if(req.params?.meetingId!==undefined)contextMeeting(req,classroomRouteBody(req));
-    const cfg=runtimeConfigForClient(db);
-    const options=named?cfg.named_models:cfg.models;
+    if(named)assertPackageModel(db,req.user.id,'kaka-code');
+    const access=getPackageEntitlement(db,req.user.id),cfg=entitledCatalog(runtimeConfigForClient(db),access,asrModelForClient(db));
+    const options=(named?cfg.named_models:cfg.models).filter(m=>!m.demo||access.server_demo_allowed);
     if(named&&!options.length)throw new HttpError(503,'编程创作入口尚未配置或已停用，请联系平台管理员','model_not_configured');
-    return {object:'list',data:options.map(m=>({id:m.id,object:'model',owned_by:m.demo?'kaka-local':m.provider}))};
+    return {object:'list',data:options.map(m=>({id:m.id,object:'model',owned_by:m.demo?'kaka-local':m.provider})),package_entitlement:access};
   };
   app.get('/api/org/ai/hermes/v1/models',{preHandler:orgAny},req=>hermesModels(req));
   app.get('/api/org/ai/hermes/meetings/:meetingId/v1/models',{preHandler:orgAny},req=>hermesModels(req));
@@ -174,10 +196,16 @@ export default async function aiRoutes(app, { db }) {
     if (messages.length > 60) throw new HttpError(400, '对话消息过多', 'too_many_messages');
     const lastUser = [...messages].reverse().find(m => m.role === 'user');
     if (!lastUser) throw new HttpError(400, '缺少用户消息', 'invalid_messages');
+    assertPackageState(db,req.user.id);
     const cfg = runtimeConfigForClient(db);
     const requested = String(b.model || cfg.default_model || LOCAL_MODEL_ID);
+    // A local template returned by this *server* is still metered. The free
+    // desktop local rule engine is a distinct method, never this endpoint.
+    if(requested===LOCAL_MODEL_ID)assertPackageModel(db,req.user.id,LOCAL_MODEL_ID);
     const realMode = cfg.mode === 'deepseek' || cfg.mode === 'doubao';
-    const useReal = realMode && cfg.models.some(m => m.id === requested && !m.demo);
+    const baseRt=realMode&&requested!==LOCAL_MODEL_ID?getActiveRuntime(db):null;
+    const binding=baseRt?.active?resolveChatBinding(baseRt,cfg.models,requested,{defaulted:!b.model}):null;
+    const useReal=Boolean(binding);
     // Explicit offline demo remains available to a protected student even
     // if the platform disables ordinary fallback. Never silently switch a
     // requested real model to demo.
@@ -195,14 +223,12 @@ export default async function aiRoutes(app, { db }) {
       const outboundMessages=messages.map(m=>({role:m.role,content:m.content}));
       assertStudentAiRequest(db,req,{text:outboundMessages});
       // 兼容直接调用 /ai/chat 的客户端：以非流式方式请求当前真实供应商，并由云端统一扣积分台账。
-      const rt = getActiveRuntime(db);
-      const modelRow = rt.active ? rt.models.find(m => m.name === requested) : null;
-      if (!rt.active || !modelRow) throw new HttpError(503, '真实模型尚未就绪，请联系平台管理员检查配置', 'provider_not_configured');
+      const {rt,modelRow}=binding;
       const messagesText = messages.map(m => String(m.content || '')).join('\n');
       const estimatedIn = roughTokens(messagesText);
       const maxOut=maxOutput(b);
       const maxCost=Math.ceil((Math.max(estimatedIn*2,Buffer.byteLength(JSON.stringify(messages),'utf8'))/1000)*Number(modelRow.input_price)+(maxOut/1000)*Number(modelRow.output_price));
-      const release=reserve(req,orgId,meeting,maxCost);
+      const release=reserve(req,orgId,meeting,maxCost,modelRow.name);
       try {
       assertStudentAiRequest(db,req,{text:outboundMessages});
       let resp;
@@ -220,9 +246,9 @@ export default async function aiRoutes(app, { db }) {
       const input_tokens = Number(payload?.usage?.prompt_tokens || payload?.usage?.input_tokens) || roughTokens(messagesText);
       const output_tokens = Number(payload?.usage?.completion_tokens || payload?.usage?.output_tokens) || roughTokens(content);
       let billed;
-      try { billed = chargeChatUsage(db, { orgId, userId: req.user.id, meetingId: meeting?.id ?? null, modelRow, inputTokens: input_tokens, outputTokens: output_tokens, source: rt.provider, detail: { messages: messages.length, real_provider: rt.provider, provider_label: rt.label, model: requested, upstream_model: rt.upstreamModel } }); }
+      try { billed = chargeChatUsage(db, { orgId, userId: req.user.id, meetingId: meeting?.id ?? null, modelRow, inputTokens: input_tokens, outputTokens: output_tokens, source: rt.provider, detail: { messages: messages.length, real_provider: rt.provider, provider_label: rt.label, model: modelRow.name, upstream_model: rt.upstreamModel } }); }
       catch (e) { if (e?.code === 'insufficient_points' || e?.statusCode === 402) throw new HttpError(402, '机构积分余额不足，无法完成本次 AI 结算，请联系机构管理员充值', 'insufficient_points'); throw e; }
-      return { data: { reply: { role: 'assistant', content }, model: requested, upstream_model: rt.upstreamModel, usage: { input_tokens, output_tokens, points: billed.points }, balance_points: billed.balance_points, meeting: meeting ? { id: meeting.id, cap_per_student: meeting.cap_per_student } : null, real_provider: rt.provider, demo_notice: null } };
+      return { data: { reply: { role: 'assistant', content }, model: modelRow.name, upstream_model: rt.upstreamModel, usage: { input_tokens, output_tokens, points: billed.points }, balance_points: billed.balance_points, meeting: meeting ? { id: meeting.id, cap_per_student: meeting.cap_per_student } : null, real_provider: rt.provider, demo_notice: null } };
       } finally { release(); }
     }
     // 离线演示：kaka-local 是随桌面端运行的本地 mock 模型，不要求存在于云端 ai_models 表。
@@ -237,7 +263,7 @@ export default async function aiRoutes(app, { db }) {
     const points = Math.max(1, Math.ceil(raw));
     const nowStr = now();
     let balance = 0;
-    const release=reserve(req,orgId,meeting,points);
+    const release=reserve(req,orgId,meeting,points,model.name);
     try {
     tx(db, () => {
       balance = addPoints(db, orgId, { userId: req.user.id, kind: 'ai_usage', points: -points, note: `AI 对话 · ${model.name}`, refType: 'ai_chat', refId: null });
@@ -266,17 +292,18 @@ export default async function aiRoutes(app, { db }) {
     // 在查供应商或请求上游之前就确认严格课堂；旧接口保持兼容。
     const boundMeeting=req.params?.meetingId!==undefined?contextMeeting(req,body):null;
     if(!named&&['kaka-code','kaka-vision','kaka-asr'].includes(body.model))throw new HttpError(400,'此模型必须使用独立入口','named_gateway_required');
-    const rt=named?getNamedRuntime(db,'kaka-code'):getActiveRuntime(db);
-    if(named&&!rt.active)throw new HttpError(503,'编程创作入口尚未配置或已停用，请联系平台管理员','model_not_configured');
-    if (!rt.active) {
-      return reply.code(503).send({ error: { message: rt.reason === 'not_configured' ? '真实模型尚未配置：请平台管理员在管理后台填写供应商 API Key 并启用。' : '真实模型当前不可用，请联系平台管理员检查供应商配置。', type: 'provider_unavailable', code: 'provider_not_configured' } });
+    if(named)assertPackageModel(db,req.user.id,'kaka-code');
+    else assertPackageState(db,req.user.id);
+    const baseRt=named?getNamedRuntime(db,'kaka-code'):getActiveRuntime(db);
+    if(named&&!baseRt.active)throw new HttpError(503,'编程创作入口尚未配置或已停用，请联系平台管理员','model_not_configured');
+    if (!baseRt.active) {
+      return reply.code(503).send({ error: { message: baseRt.reason === 'not_configured' ? '真实模型尚未配置：请平台管理员在管理后台填写供应商 API Key 并启用。' : '真实模型当前不可用，请联系平台管理员检查供应商配置。', type: 'provider_unavailable', code: 'provider_not_configured' } });
     }
-    const requested = String(body.model || rt.defaultModel);
-    // Hermes 配置使用实际供应商模型名（例如 deepseek-flash），这样 SDK 才会启用该模型的
-    // thinking 协议；网关控制台仍以 kaka-chat 为计费/别名模型。也兼容直接传别名调用。
-    const modelRow = rt.models.find(m => m.name === requested)
-      || (requested === rt.upstreamModel ? (rt.models.find(m => m.name === rt.defaultModel) || rt.models[0]) : null);
-    if (!modelRow) return reply.code(400).send({ error: { message: '模型不存在或未启用', type: 'invalid_request_error', code: 'model_not_found' } });
+    const requested = String(body.model || baseRt.defaultModel);
+    const options=named?[{id:baseRt.defaultModel,upstream_model:baseRt.upstreamModel}]:runtimeConfigForClient(db).models;
+    const binding=resolveChatBinding(baseRt,options,requested,{defaulted:!body.model});
+    if(!binding)return reply.code(400).send({error:{message:'模型不存在或未启用',type:'invalid_request_error',code:'model_not_found'}});
+    const {rt,modelRow}=binding;
     const messages=Array.isArray(body.messages)?body.messages:null;
     if(!messages||!messages.length||messages.length>60)return reply.code(400).send({error:{message:'messages 不能为空或超过60条',type:'invalid_request_error',code:'invalid_messages'}});
     const meeting=boundMeeting||contextMeeting(req,body);
@@ -285,7 +312,7 @@ export default async function aiRoutes(app, { db }) {
     const inputHint=roughTokens(JSON.stringify(messages));
     const toolHint=body.tools?roughTokens(JSON.stringify(body.tools)):0;
     const maxCostCheck=Math.max(1,Math.ceil((Math.max((inputHint+toolHint)*2,Buffer.byteLength(JSON.stringify({messages,tools:body.tools}),'utf8'))/1000)*Number(modelRow.input_price)+(maxOut/1000)*Number(modelRow.output_price)));
-    const release=reserve(req,orgId,meeting,maxCostCheck);
+    const release=reserve(req,orgId,meeting,maxCostCheck,modelRow.name);
     try {
 
     const controller = new AbortController();
@@ -395,6 +422,7 @@ export default async function aiRoutes(app, { db }) {
       throw new HttpError(400,'请重新获取并确认当前视觉模型','invalid_vision_binding');
     const scoped=classroomRouteBody(req,b);
     const meeting=contextMeeting(req,scoped);
+    assertPackageModel(db,req.user.id,'kaka-vision');
     const rt=getVisionRuntime(db);
     if(!rt.active)throw new HttpError(503,'图像理解入口尚未配置或已停用，请联系平台管理员','model_not_configured');
     if(b.expected_provider!==rt.provider||b.expected_upstream_model!==rt.upstreamModel||b.expected_binding_version!==rt.bindingVersion)
@@ -406,7 +434,7 @@ export default async function aiRoutes(app, { db }) {
     // estimate before the upstream request and settle only reported real usage.
     const estimatedInput=roughTokens(question)+Math.ceil(image.width*image.height/64)+128;
     const maxCost=Math.max(1,Math.ceil((estimatedInput/1000)*Number(modelRow.input_price)+(outputLimit/1000)*Number(modelRow.output_price)));
-    const release=reserve(req,orgId,meeting,maxCost);
+    const release=reserve(req,orgId,meeting,maxCost,modelRow.name);
     try{
       assertStudentAiRequest(db,req,{media:true,text:b.question});
       let upstream;
@@ -445,12 +473,13 @@ export default async function aiRoutes(app, { db }) {
   const asrTranscribe=async req=>{
     const orgId=orgOf(req),userId=req.user.id,b=req.body;
     validateAsrRequest(b);
+    assertPackageModel(db,userId,ASR_ID);
     assertStudentAiRequest(db,req,{media:true});
     rejectDuplicateAsr(db,orgId,userId,b.request_id);
     const scoped=classroomRouteBody(req,b),meeting=contextMeeting(req,scoped),meetingId=meeting?.id??null;
     const rt=getAsrRuntime(db);assertAsrBinding(rt,b);
     const audio=validateAsrAudio(b.audio_data_uri),points=asrPoints(rt,audio);
-    const release=reserve(req,orgId,meeting,points);
+    const release=reserve(req,orgId,meeting,points,ASR_ID);
     let id;
     const validateContext=()=>{
       const current=row(db,'SELECT * FROM users WHERE id=?',[userId]);
@@ -464,7 +493,7 @@ export default async function aiRoutes(app, { db }) {
       let text;
       try{
         text=await transcribeAsr(rt,audio,()=>{
-          validateContext();assertStudentAiRequest(db,req,{media:true});assertAsrBinding(getAsrRuntime(db),b);
+          validateContext();assertPackageModel(db,userId,ASR_ID);assertStudentAiRequest(db,req,{media:true});assertAsrBinding(getAsrRuntime(db),b);
           const balance=Number(row(db,'SELECT balance_points FROM orgs WHERE id=?',[orgId])?.balance_points||0);
           if(balance<(pendingOrg.get(orgId)||0))throw new HttpError(402,'机构积分余额不足','insufficient_points');
         });
@@ -504,6 +533,7 @@ export default async function aiRoutes(app, { db }) {
     // Capture a current authorized snapshot, model and budget before any async
     // network call. No client-supplied document text or tool parameters are accepted.
     assertStudentAiRequest(db,req);
+    assertPackageModel(db,req.user.id,b.model);
     const references=resolveKnowledgeReferences(db,req,b.references);
     const rt=getKnowledgeAnswerRuntime(db,b.model);
     if(!rt.active)throw new HttpError(503,'知识回答需要已配置的真实对话或编程模型，演示模式不发送资料','model_not_configured');
@@ -516,7 +546,7 @@ export default async function aiRoutes(app, { db }) {
     assertStudentAiRequest(db,req,{text:messages});
     const modelRow=rt.modelRow,limit=1024,estimatedInput=Math.max(roughTokens(JSON.stringify(messages))*2,Buffer.byteLength(JSON.stringify(messages),'utf8'));
     const reservePoints=Math.max(1,Math.ceil(estimatedInput/1000*Number(modelRow.input_price)+limit/1000*Number(modelRow.output_price)));
-    const release=reserve(req,orgId,meeting,reservePoints);
+    const release=reserve(req,orgId,meeting,reservePoints,modelRow.name);
     try{
       assertStudentAiRequest(db,req,{text:messages});
       let upstream;
@@ -551,7 +581,7 @@ export default async function aiRoutes(app, { db }) {
     const model = resolveModel(b.model, 'image');
     const meeting = contextMeeting(req,b);
     assertStudentAiRequest(db,req,{text:prompt});
-    return { data: await withBudget(req,orgId,meeting,model.price_per_call,()=>generateImage(db, { req, orgId, userId: req.user.id, prompt, model, meetingId: meeting?.id ?? null })) };
+    return { data: await withBudget(req,orgId,meeting,model.price_per_call,model.name,()=>generateImage(db, { req, orgId, userId: req.user.id, prompt, model, meetingId: meeting?.id ?? null })) };
   });
 
   app.post('/api/org/ai/video-generate', { preHandler: orgAny }, async (req) => {
@@ -561,7 +591,7 @@ export default async function aiRoutes(app, { db }) {
     const model = resolveModel(b.model, 'video');
     const meeting = contextMeeting(req,b);
     assertStudentAiRequest(db,req,{text:prompt});
-    return { data: await withBudget(req,orgId,meeting,model.price_per_call,()=>submitVideo(db, { req, orgId, userId: req.user.id, prompt, model, meetingId: meeting?.id ?? null })) };
+    return { data: await withBudget(req,orgId,meeting,model.price_per_call,model.name,()=>submitVideo(db, { req, orgId, userId: req.user.id, prompt, model, meetingId: meeting?.id ?? null })) };
   });
 
   app.get('/api/org/ai/video-generate/:taskId', { preHandler: orgAny }, async (req) => {
@@ -577,6 +607,6 @@ export default async function aiRoutes(app, { db }) {
     const model = resolveModel(b.model, 'audio');
     const meeting = contextMeeting(req,b);
     assertStudentAiRequest(db,req,{text:prompt});
-    return { data: await withBudget(req,orgId,meeting,model.price_per_call,()=>generateAudio(db, { req, orgId, userId: req.user.id, prompt, model, meetingId: meeting?.id ?? null })) };
+    return { data: await withBudget(req,orgId,meeting,model.price_per_call,model.name,()=>generateAudio(db, { req, orgId, userId: req.user.id, prompt, model, meetingId: meeting?.id ?? null })) };
   });
 }

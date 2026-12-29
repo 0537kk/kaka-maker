@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { buildApp } from '../src/app.js';
-import { openDb, insertRow, row, run } from '../src/db.js';
+import { openDb, insertRow, row, run, CURRENT_SCHEMA_VERSION } from '../src/db.js';
 import { signToken } from '../src/auth.js';
 
 const FUTURE='2099-04-05T06:07:08.123Z', LATER='2099-05-06T00:00:00.000Z', PAST='2001-04-05T06:07:08.123Z';
@@ -34,11 +34,11 @@ test('v16 migration adds nullable expiry only; no valid_until/package reinterpre
  if(db.prepare('PRAGMA table_info(users)').all().some(c=>c.name==='account_expires_at'))db.exec('ALTER TABLE users DROP COLUMN account_expires_at');
  db.exec('PRAGMA user_version=16');db.close();
  db=new DatabaseSync(file);assert.ok(!db.prepare('PRAGMA table_info(users)').all().some(c=>c.name==='account_expires_at'));db.close();
- db=openDb(file);assert.equal(row(db,'PRAGMA user_version').user_version,17);
+ db=openDb(file);assert.equal(row(db,'PRAGMA user_version').user_version,CURRENT_SCHEMA_VERSION);
  assert.equal(row(db,'SELECT account_expires_at FROM users WHERE id=?',[uid]).account_expires_at,null);
  assert.deepEqual(row(db,'SELECT valid_until,package_expire_at,password_hash,status,token_version FROM users WHERE id=?',[uid]),prior);
  run(db,'UPDATE users SET account_expires_at=? WHERE id=?',[FUTURE,uid]);db.close();
- db=openDb(file);assert.equal(row(db,'PRAGMA user_version').user_version,17);assert.equal(row(db,'SELECT account_expires_at FROM users WHERE id=?',[uid]).account_expires_at,FUTURE);
+ db=openDb(file);assert.equal(row(db,'PRAGMA user_version').user_version,CURRENT_SCHEMA_VERSION);assert.equal(row(db,'SELECT account_expires_at FROM users WHERE id=?',[uid]).account_expires_at,FUTURE);
  assert.deepEqual(row(db,'SELECT valid_until,package_expire_at,password_hash,status,token_version FROM users WHERE id=?',[uid]),prior);db.close();
 });
 
@@ -47,7 +47,7 @@ test('preexisting malformed v16 partial expiry is preserved, not silently reset 
  const uid=insertRow(db,'users',{phone:'13990199992',name:'Legacy fixture admin',role:'platform_admin',status:'active',password_hash:'legacy synthetic'});
  if(!db.prepare('PRAGMA table_info(users)').all().some(c=>c.name==='account_expires_at'))db.exec('ALTER TABLE users ADD COLUMN account_expires_at TEXT DEFAULT NULL');
  run(db,'UPDATE users SET account_expires_at=? WHERE id=?',['not-an-instant',uid]);db.exec('PRAGMA user_version=16');db.close();
- db=openDb(file);assert.equal(row(db,'PRAGMA user_version').user_version,17);assert.equal(row(db,'SELECT account_expires_at FROM users WHERE id=?',[uid]).account_expires_at,'not-an-instant');db.close();
+ db=openDb(file);assert.equal(row(db,'PRAGMA user_version').user_version,CURRENT_SCHEMA_VERSION);assert.equal(row(db,'SELECT account_expires_at FROM users WHERE id=?',[uid]).account_expires_at,'not-an-instant');db.close();
 });
 
 test('all normal CRUD and dedicated platform admin creation paths store independent UTC expiry and do not change package or seat semantics',async t=>{

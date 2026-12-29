@@ -2,6 +2,8 @@ import {SERVICE_DATE_HINT,SEAT_HINT,changedServiceWindow,changedSeatCapacity,cap
 import {brand,brandText} from '../brand.js';
 import {ACCOUNT_EXPIRY_HINT,accountExpiryDraft,accountExpiryPayload} from './account-expiry.js';
 import {AccountExpiryField,AccountExpiryControls,AccountExpiryBadge} from './AccountExpiryField.jsx';
+import {packageAccountPatch} from './package-entitlements.js';
+import {PackageAccountFields,PackageDateBadge} from './PackageEntitlementFields.jsx';
 import { canAccessRoute } from '../permissions.js';
 // 平台管理端 · 总览 / 机构 / 用户 / 平台管理员（原创）
 import React, { useEffect,useMemo,useRef,useState } from 'react';
@@ -343,6 +345,8 @@ export function SuperUsers() {
   const [q, setQ] = useState(''); const [role, setRole] = useState(''); const [org, setOrg] = useState(''); const [status, setStatus] = useState('');
   const [modal, setModal] = useState(null); // {mode:'create'|'edit'|'reset', user}
   const [form, setForm] = useState({ name: '', phone: '', role: 'student', org_id: '', password: '', status: 'active' });
+  const packageQ=useAsync(()=>form.org_id&&['teacher','student','org_admin'].includes(form.role)?api('/admin/billing-packages?org_id='+encodeURIComponent(form.org_id)+'&page_size=200'):Promise.resolve({data:[]}),[form.org_id,form.role]);
+  const targetPackages=(packageQ.data||[]).filter(p=>Number(p.org_id)===Number(form.org_id));
   const [err, setErr] = useState(''); const [saving, setSaving] = useState(false);
   const all = usersQ.data || [];
   const rows = useMemo(() => all.filter((u) => {
@@ -355,8 +359,8 @@ export function SuperUsers() {
   }), [all, role, org, status, q]);
   const counts = useMemo(() => all.reduce((m, u) => { m.total += 1; m[u.role] = (m[u.role] || 0) + 1; if (u.status === 'disabled') m.disabled += 1; if (u.status === 'active') m.active += 1; return m; }, { total: 0, active: 0, disabled: 0 }), [all]);
   const refresh = async () => { try { await usersQ.reload(true); await reloadOrgs(true); } catch { /* toast handled below */ } };
-  const openCreate = () => { setErr(''); setForm({ name: '', phone: '', role: 'student', org_id: orgs.find((o) => o.status === 'active')?.id ? String(orgs.find((o) => o.status === 'active').id) : '', password: '', status: 'active',expiry:accountExpiryDraft(undefined,{creating:true}) }); setModal({ mode: 'create' }); };
-  const openEdit = (u) => { setErr(''); setForm({ name: u.name || '', phone: u.phone || '', role: u.role, org_id: u.org_id ? String(u.org_id) : '', password: '', status: u.status || 'active',expiry:accountExpiryDraft(u.account_expires_at) }); setModal({ mode: 'edit', user: u }); };
+  const openCreate = () => { setErr(''); setForm({ name: '', phone: '', role: 'student', org_id: orgs.find((o) => o.status === 'active')?.id ? String(orgs.find((o) => o.status === 'active').id) : '', password: '', status: 'active',package_id:'',package_expire_at:'',expiry:accountExpiryDraft(undefined,{creating:true}) }); setModal({ mode: 'create' }); };
+  const openEdit = (u) => { setErr(''); setForm({ name: u.name || '', phone: u.phone || '', role: u.role, org_id: u.org_id ? String(u.org_id) : '', password: '', status: u.status || 'active',package_id:u.package_id??'',package_expire_at:u.package_expire_at??'',expiry:accountExpiryDraft(u.account_expires_at) }); setModal({ mode: 'edit', user: u }); };
   const openReset = (u) => { setErr(''); setForm((f) => ({ ...f, password: '' })); setModal({ mode: 'reset', user: u }); };
   const closeModal = () => { setModal(null); setErr(''); };
 
@@ -376,8 +380,16 @@ export function SuperUsers() {
     if (modal.mode === 'edit' && form.password && form.password.length < 6) { setErr('新密码至少 6 位'); return; }
     const payload = { name, phone, role: form.role, org_id: form.role === 'platform_admin' ? null : Number(form.org_id), status: modal.mode === 'edit' ? form.status : 'active' };
     if (form.role === 'platform_admin') payload.status = modal.mode === 'edit' ? form.status : 'active';
-    try{Object.assign(payload,accountExpiryPayload(form.expiry));}catch(e){setErr(e.message);return;}
-    if (form.password) payload.password = form.password;
+    let packagePatch={};
+    try{Object.assign(payload,accountExpiryPayload(form.expiry));
+      if(['teacher','student'].includes(form.role)||modal.user?.package_id!=null||modal.user?.package_expire_at!=null)packagePatch=packageAccountPatch(form,modal.mode==='edit'?modal.user:null);
+      if(payload.role==='platform_admin'&&form.package_id){setErr('平台管理员不得绑定机构套餐，请明确取消原套餐关联。');return;}
+      Object.assign(payload,packagePatch);
+    }catch(e){setErr(e.message);return;}
+    if(form.password)payload.password=form.password;
+    if(Object.keys(packagePatch).length&&(modal.mode==='edit'||packagePatch.package_id!==null||packagePatch.package_expire_at!==null)){
+      const ok=await confirm({title:'直接校正套餐档案',okText:'确认校正',message:'仅校正套餐关联或期限，可能改变付费 AI 权益；不会创建订单、发放积分或修改独立账号有效期。确定继续吗？'});if(!ok)return;
+    }
     setSaving(true);
     try {
       if (modal.mode === 'create') { await api('/admin/users', { method: 'POST', body: payload }); toast.success('账号已创建'); }
@@ -424,7 +436,7 @@ export function SuperUsers() {
           { key: 'org', title: '所属机构', render: (u) => u.role === 'platform_admin' ? <Badge tone="purple">平台直属</Badge> : <span>{orgMap?.[Number(u.org_id)]?.name || (u.org_id ? `机构 #${u.org_id}` : '—')}</span> },
           { key: 'status', title: '状态', render: (u) => <StatusBadge status={u.status || 'active'} label={USER_STATUS_LABEL[u.status] || u.status || '正常'} /> },
           {key:'account_expires_at',title:'账号有效期',render:u=><AccountExpiryBadge value={u.account_expires_at}/>},
-          {key:'package_expire_at',title:'套餐有效期',render:u=><span className="small muted">{u.package_expire_at?fmtDate(u.package_expire_at):'—'}</span>},
+          {key:'package_expire_at',title:'套餐有效期',render:u=><PackageDateBadge value={u.package_expire_at}/>},
           {key:'valid_until',title:'旧有效期（非登录限制）',render:u=><span className="small muted">{u.valid_until?fmtDate(u.valid_until):'—'}</span>},
           { key: 'last_login_at', title: '最近登录', render: (u) => <span className="small muted">{u.last_login_at ? fmtTime(u.last_login_at) : '从未登录'}</span> },
           { key: '__ops', title: '操作', width: 1, render: (u) => (
@@ -455,6 +467,7 @@ export function SuperUsers() {
               <Field label="所属机构" required className="span2"><Select value={form.org_id} onChange={(e) => setForm((f) => ({ ...f, org_id: e.target.value }))} placeholder="请选择所属机构" options={OrgSelectOptions(orgs)} /></Field>
             ) : <div className="notice purple span2" style={{ gridColumn: 'span 2' }}><ShieldCheck size={15} /><span>平台管理员不隶属任何机构，登录后进入平台管理端并拥有全部平台权限，请谨慎授予。</span></div>}
             <AccountExpiryField draft={form.expiry} onChange={expiry=>setForm(f=>({...f,expiry}))} className="span2"/>
+            {['teacher','student'].includes(form.role)||modal?.user?.package_id!=null||modal?.user?.package_expire_at!=null?<PackageAccountFields form={form} setForm={setForm} packages={targetPackages}/>:null}
             {form.role==='platform_admin'?<div className="notice info span2"><Info size={15}/><span>平台须至少保留一名启用的永久无限期平台管理员，由服务端实时核验。</span></div>:null}
             <Field label={modal?.mode === 'create' ? '初始密码' : '新密码（留空则不修改）'} className="span2" hint={modal?.mode === 'create' ? '请设置初始密码；正式环境至少 10 位且不能使用演示口令' : '只在需要修改密码时填写，至少 6 位'}>
               <Input value={form.password} onChange={(e) => setForm((f) => ({ ...f, password: e.target.value }))} placeholder={modal?.mode === 'create' ? '请输入初始密码' : '留空保持不变'} autoComplete="new-password" />

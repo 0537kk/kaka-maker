@@ -1,3 +1,4 @@
+import {syntheticSharedPackage} from './fixtures/package-entitlement.mjs';
 import {syntheticGrant} from './fixtures/student-grant.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -48,7 +49,7 @@ test('真实主进程 IPC：图片确认及project/epoch必填，严格课堂与
    if(p==='/api/org/student-protection/me')return Response.json({data:syntheticGrant(deniedScopes)});
    if(p==='/api/auth/me')return Response.json({user:user(),org:{id:9,status:'active'},capabilities:user().capabilities});
    if(p==='/api/auth/logout')return Response.json({ok:true});
-   if(p==='/api/org/ai/runtime-config'){if(defer){const d=defer;defer=null;d.enter();await d.ready;}return Response.json({data:{mode:'demo',models:[],vision_model:currentBinding}});}
+   if(p==='/api/org/ai/runtime-config'){if(defer){const d=defer;defer=null;d.enter();await d.ready;}return Response.json({data:{mode:'demo',models:[],package_entitlement:syntheticSharedPackage(),vision_model:currentBinding}});}
    if(p==='/api/org/meetings/current')return Response.json({data:meetingLive?context:null});
    if(p.startsWith(pathVision))return Response.json({data:{text:'fixture only',model:'kaka-vision',upstream_model:binding.upstream_model,provider:binding.provider,usage:{points:1,input_tokens:2,output_tokens:3}}});
    return Response.json({error:{code:'forbidden',message:'fixture拒绝'}},{status:403});

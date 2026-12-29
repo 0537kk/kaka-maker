@@ -8,8 +8,10 @@ import { fileURLToPath } from 'node:url';
 import { openDb, rows, row, run, tx, now, insertRow, addPoints, DATA_DIR, CLOUD_DIR } from './db.js';
 import { hashPassword, randomCode } from './auth.js';
 import { ensureProvider, DEEPSEEK, DEFAULT_BASE_URL } from './ai-provider.js';
+import { packageDateToday } from './package-rules.js';
 
 const daysFromNow = (d) => new Date(Date.now() + d * 86400000).toISOString().slice(0, 19).replace('T', ' ');
+const packageDaysFromNow = d => packageDateToday(Date.now()+d*86400000);
 const svgCover = (title, c1, c2, sub = '咔咔创客 · 示例作品') => {
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="${c1}"/><stop offset="1" stop-color="${c2}"/></linearGradient></defs><rect width="640" height="360" fill="url(#g)"/><circle cx="548" cy="66" r="88" fill="rgba(255,255,255,.16)"/><circle cx="72" cy="318" r="120" fill="rgba(255,255,255,.10)"/><text x="44" y="176" font-family="sans-serif" font-size="44" font-weight="800" fill="#fff">${title}</text><text x="46" y="226" font-family="sans-serif" font-size="20" fill="rgba(255,255,255,.88)">${sub}</text></svg>`;
   return `data:image/svg+xml;base64,${Buffer.from(svg, 'utf8').toString('base64')}`;
@@ -64,10 +66,10 @@ export function seedDatabase(db, cloudDir = CLOUD_DIR) {
     const pkg2 = insertRow(db, 'billing_packages', { org_id: org1, name: '成长套餐 · 5000 积分/月', monthly_points: 5000, monthly_price: 199, features_json: JSON.stringify(['每月 5000 机构积分', '课堂 AI 对话限额管理', '学生作品云端同步', '机构用量明细与台账']), sort: 2, active: 1, created_at: t });
     const pkg3 = insertRow(db, 'billing_packages', { org_id: org1, name: '旗舰套餐 · 20000 积分/月', monthly_points: 20000, monthly_price: 699, features_json: JSON.stringify(['每月 20000 机构积分', '不限班级数量（本校课程）', '课程广场优先审核', '专属服务群与教师培训']), sort: 3, active: 1, created_at: t });
     insertRow(db, 'billing_packages', { org_id: org2, name: '标准套餐 · 1000 积分/月', monthly_points: 1000, monthly_price: 99, features_json: JSON.stringify(['每月 1000 机构积分', '作品云端同步']), sort: 1, active: 1, created_at: t });
-    const teacher1 = insertRow(db, 'users', { phone: '13800000002', name: '阿哲老师', role: 'teacher', org_id: org1, status: 'active', package_id: pkg1, package_expire_at: daysFromNow(120), valid_until: daysFromNow(120), password_hash: hashPassword('teacher123'), created_at: t });
+    const teacher1 = insertRow(db, 'users', { phone: '13800000002', name: '阿哲老师', role: 'teacher', org_id: org1, status: 'active', package_id: pkg1, package_expire_at: packageDaysFromNow(120), valid_until: daysFromNow(120), password_hash: hashPassword('teacher123'), created_at: t });
     accounts.push({ role: '老师', phone: '13800000002', password: 'teacher123', org: '咔咔创客演示机构' });
-    const stu1 = insertRow(db, 'users', { phone: '13800000003', name: '小满', role: 'student', org_id: org1, status: 'active', package_id: pkg1, package_expire_at: daysFromNow(30), valid_until: daysFromNow(30), password_hash: hashPassword('student123'), created_at: t });
-    const stu2 = insertRow(db, 'users', { phone: '13800000004', name: '小星', role: 'student', org_id: org1, status: 'active', package_id: pkg2, package_expire_at: daysFromNow(45), valid_until: daysFromNow(45), password_hash: hashPassword('student123'), created_at: t });
+    const stu1 = insertRow(db, 'users', { phone: '13800000003', name: '小满', role: 'student', org_id: org1, status: 'active', package_id: pkg1, package_expire_at: packageDaysFromNow(30), valid_until: daysFromNow(30), password_hash: hashPassword('student123'), created_at: t });
+    const stu2 = insertRow(db, 'users', { phone: '13800000004', name: '小星', role: 'student', org_id: org1, status: 'active', package_id: pkg2, package_expire_at: packageDaysFromNow(45), valid_until: daysFromNow(45), password_hash: hashPassword('student123'), created_at: t });
     accounts.push({ role: '学员', phone: '13800000003', password: 'student123', org: '咔咔创客演示机构' }, { role: '学员', phone: '13800000004', password: 'student123', org: '咔咔创客演示机构' });
     insertRow(db, 'users', { phone: '13800000010', name: '周主任（机构管理员）', role: 'org_admin', org_id: org2, status: 'active', password_hash: hashPassword('org123456'), created_at: t });
     accounts.push({ role: '机构管理员', phone: '13800000010', password: 'org123456', org: '滨江少年创客中心' });

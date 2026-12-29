@@ -11,6 +11,7 @@ import { validateOrgServiceWindow, orgServiceError } from '../org-service-window
 import { assertAccountSeatChange, validateSeatCapacityChanges, orgEntitlements } from '../seat-entitlements.js';
 import { normalizeAccountExpiry, accountExpiryError } from '../account-expiry.js';
 import { assertPermanentPlatformAdmin, retireAccountExpiryCredentials } from '../account-expiry-records.js';
+import { validatePackageMetadata, packageModelOptions, presentPackage, assertPackageNotReferenced, validatePackageAccountFields } from '../package-rules.js';
 
 export default async function adminRoutes(app, { db }) {
   const admin = guard(db, ['platform_admin'], 'platform.manage');
@@ -185,6 +186,7 @@ export default async function adminRoutes(app, { db }) {
         data.status=data.status??'active'; data.org_id=data.org_id??null;
         data.account_expires_at=Object.hasOwn(b,'account_expires_at')?normalizeAccountExpiry(b.account_expires_at):null;
         if (data.org_id!=null) data.org_id=Number(data.org_id);
+        validatePackageAccountFields(db,b,data,null,data.org_id);
         validateAccount(data);
         assertAccountSeatChange(db,null,data);
         data.password_hash=passwordHash(b.password); data.created_at=now();
@@ -195,6 +197,7 @@ export default async function adminRoutes(app, { db }) {
         if (Object.hasOwn(data,'org_id') && data.org_id!=null) data.org_id=Number(data.org_id);
         if (Object.hasOwn(data,'phone')) validatePhone(data.phone,existing.id);
         if(Object.hasOwn(req.body||{},'account_expires_at'))data.account_expires_at=normalizeAccountExpiry(req.body.account_expires_at);
+        validatePackageAccountFields(db,req.body||{},data,existing,Object.hasOwn(data,'org_id')?data.org_id:existing.org_id);
         const next={...existing,...data};
         validateAccount(next);
         assertAdminPreserved(existing,next,req);
@@ -229,7 +232,7 @@ export default async function adminRoutes(app, { db }) {
       },
       afterUpdate(updated,req,previous) {
         const retired=retireAccountExpiryCredentials(db,previous,updated,req.user.id);
-        auditAction(db,req,{action:'account.update',target_type:'user',target_id:updated.id,org_id:updated.org_id,detail:{previous_role:previous.role,role:updated.role,previous_org:previous.org_id,org:updated.org_id,previous_status:previous.status,status:updated.status,credentials_changed:req.body?.password!==undefined,...retired}});
+        auditAction(db,req,{action:'account.update',target_type:'user',target_id:updated.id,org_id:updated.org_id,detail:{previous_role:previous.role,role:updated.role,previous_org:previous.org_id,org:updated.org_id,previous_status:previous.status,status:updated.status,credentials_changed:req.body?.password!==undefined,package_changed:updated.package_id!==previous.package_id||updated.package_expire_at!==previous.package_expire_at,...retired}});
       },
       afterDelete(existing,req) {
         auditAction(db,req,{action:'account.delete',target_type:'user',target_id:existing.id,org_id:existing.org_id,detail:{role:existing.role}});
@@ -407,7 +410,17 @@ export default async function adminRoutes(app, { db }) {
   registerCrud(app, db, { base: '/api/admin/rate-limits', table: 'rate_limits', preHandler: admin, allowed: ['org_id', 'scope', 'max_per_minute', 'enabled'], filters: ['org_id', 'enabled'], searchFields: ['scope'], touch: true });
   registerCrud(app, db, { base: '/api/admin/usage-records', table: 'usage_records', preHandler: admin, readOnly: true, filters: ['org_id', 'modality', 'model'], order: 'id DESC' });
   registerCrud(app, db, { base: '/api/admin/student-orders', table: 'student_orders', preHandler: admin, readOnly: true, filters: ['org_id', 'status', 'kind'], searchFields: ['note'], order: 'id DESC' });
-  registerCrud(app, db, { base: '/api/admin/billing-packages', table: 'billing_packages', preHandler: admin, allowed: ['org_id', 'name', 'monthly_points', 'monthly_price', 'features_json', 'sort', 'active'], filters: ['org_id', 'active'], searchFields: ['name'], order: 'sort ASC, id ASC' });
+  app.get('/api/admin/billing-packages/model-options',{preHandler:admin},async()=>({data:packageModelOptions(db)}));
+  registerCrud(app,db,{base:'/api/admin/billing-packages',table:'billing_packages',preHandler:admin,atomic:true,
+    allowed:['org_id','name','monthly_points','monthly_price','features_json','allowed_models','sort','active'],filters:['org_id','active'],searchFields:['name'],order:'sort ASC,id ASC',
+    hooks:{present:p=>presentPackage(db,p),validate(data,req,existing){
+      const raw=req.body||{},orgId=Object.hasOwn(raw,'org_id')?raw.org_id:existing?.org_id;
+      validatePackageMetadata(db,raw,data,existing,orgId);
+    },beforeDelete(p){assertPackageNotReferenced(db,p.id);},
+    afterCreate(p,req){auditAction(db,req,{action:'billing.package.create',target_type:'billing_package',target_id:p.id,org_id:p.org_id});},
+    afterUpdate(p,req){auditAction(db,req,{action:'billing.package.update',target_type:'billing_package',target_id:p.id,org_id:p.org_id});},
+    afterDelete(p,req){auditAction(db,req,{action:'billing.package.delete',target_type:'billing_package',target_id:p.id,org_id:p.org_id});}}
+  });
   // hackathon_settings 以 org_id 为主键（没有 id 列），不能用通用 CRUD 的 /:id 与 ORDER BY id
   app.get('/api/admin/hackathon-settings', { preHandler: admin }, async (req) => {
     const orgId = req.query?.org_id ? Number(req.query.org_id) : null;

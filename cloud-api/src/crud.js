@@ -17,6 +17,7 @@ export function registerCrud(app, db, opts) {
     readOnly = false, order = 'id DESC', hooks = {}, idColumn = 'id', jsonPassThrough = true,
   } = opts;
   const isOrg = scope === 'org';
+  const present = (row,req) => hooks.present ? hooks.present(row,req) : row;
 
   const loadScoped = (req, id) => {
     const where = [`${idColumn} = ?`]; const params = [id];
@@ -66,11 +67,11 @@ export function registerCrud(app, db, opts) {
     const pageSize = Math.min(200, Math.max(1, Number(q.page_size ?? q.pageSize ?? 50) || 50));
     const total = row(db, `SELECT COUNT(*) AS n FROM ${table} ${whereSql}`, params).n;
     const list = rows(db, `SELECT * FROM ${table} ${whereSql} ORDER BY ${order} LIMIT ? OFFSET ?`, [...params, pageSize, (page - 1) * pageSize]);
-    return { data: list, total, page, page_size: pageSize };
+    return { data: list.map(item=>present(item,req)), total, page, page_size: pageSize };
   });
 
   app.get(`${base}/:id`, { preHandler }, async (req) => {
-    return { data: loadScoped(req, req.params.id) };
+    return { data: present(loadScoped(req, req.params.id),req) };
   });
 
   if (!readOnly) {
@@ -102,7 +103,7 @@ export function registerCrud(app, db, opts) {
         if (hooks.afterCreate) yield hooks.afterCreate(created, req, data);
         return created;
       });
-      return reply.code(201).send({ data: created });
+      return reply.code(201).send({ data: present(created,req) });
     });
 
     const updateHandler = async (req) => {
@@ -117,7 +118,7 @@ export function registerCrud(app, db, opts) {
         if (hooks.afterUpdate) yield hooks.afterUpdate(updated, req, existing);
         return updated;
       });
-      return { data: updated };
+      return { data: present(updated,req) };
     };
     app.put(`${base}/:id`, { preHandler }, updateHandler);
     app.patch(`${base}/:id`, { preHandler }, updateHandler);

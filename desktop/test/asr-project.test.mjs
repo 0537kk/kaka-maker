@@ -1,3 +1,4 @@
+import {syntheticSharedPackage} from './fixtures/package-entitlement.mjs';
 import {syntheticGrant} from './fixtures/student-grant.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -30,7 +31,7 @@ test('真实main ASR：独立真实模型可用目录、固定IPC/音频pin/积�
    if(p==='/api/org/student-protection/me')return Response.json({data:syntheticGrant(deniedScopes)});
    if(p==='/api/auth/me')return Response.json({user:user(),org:{id:9,status:'active'},capabilities:user().capabilities});
    if(p==='/api/auth/logout')return Response.json({ok:true});
-   if(p==='/api/org/ai/runtime-config'){if(configHold){const h=configHold;configHold=null;h.enter();await h.ready;}return Response.json({data:{mode:'demo',allow_demo_fallback:true,models:[],asr_model:selectedBinding}});}
+   if(p==='/api/org/ai/runtime-config'){if(configHold){const h=configHold;configHold=null;h.enter();await h.ready;}return Response.json({data:{mode:'demo',allow_demo_fallback:true,models:[],package_entitlement:syntheticSharedPackage(),asr_model:selectedBinding}});}
    if(p==='/api/org/meetings/current')return Response.json({data:meetingLive?{meeting:{id:33,org_id:9,class_id:12,lesson_id:18,state:'live',title:'合成课堂'},class:{id:12,org_id:9,name:'班级'},lesson:{id:18,title:'课'},my_usage:{used:1,cap:4,remaining}}:null});
    if(p===pathAsr||p===pathAsr+'/meetings/33'){
      assert.equal(opts.redirect,'error');const id=b.request_id;

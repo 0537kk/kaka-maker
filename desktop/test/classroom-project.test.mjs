@@ -1,3 +1,4 @@
+import {syntheticSharedPackage} from './fixtures/package-entitlement.mjs';
 import {syntheticGrant} from './fixtures/student-grant.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -57,7 +58,7 @@ test('真实主进程IPC：课堂 create / metadata、严格 Hermes 路由、个
       if(p==='/api/org/student-protection/me')return Response.json({data:syntheticGrant(deniedScopes)});
       if(p==='/api/auth/me')return Response.json({user,org,capabilities:user.capabilities});
       if(p==='/api/auth/logout')return Response.json({ok:true});
-      if(p==='/api/org/ai/runtime-config')return Response.json({data:{mode:'deepseek',default_model:'fixture-chat',models:[{id:'fixture-chat',provider:'deepseek',upstream_model:'deepseek-chat',label:'fixture'}],gateway_path:'/api/org/ai/hermes/v1',allow_demo_fallback:false}});
+      if(p==='/api/org/ai/runtime-config')return Response.json({data:{mode:'deepseek',default_model:'fixture-chat',models:[{id:'fixture-chat',provider:'deepseek',upstream_model:'deepseek-chat',label:'fixture'}],gateway_path:'/api/org/ai/hermes/v1',allow_demo_fallback:false,package_entitlement:syntheticSharedPackage()}});
       if(p==='/api/org/meetings/current'){
         if(defer){const d=defer;defer=null;d.enter();await d.ready;return Response.json({data:current});}
         return Response.json({data:current});

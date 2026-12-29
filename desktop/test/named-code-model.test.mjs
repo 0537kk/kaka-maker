@@ -1,3 +1,4 @@
+import {syntheticSharedPackage} from './fixtures/package-entitlement.mjs';
 import {syntheticGrant} from './fixtures/student-grant.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -49,7 +50,7 @@ test('真实主进程VM: demo仍是默认，显式code独立provider和课堂rou
    if(p==='/api/org/student-protection/me')return Response.json({data:syntheticGrant()});
    if(p==='/api/auth/me')return Response.json({user:user(),org:{id:9,status:'active'},capabilities:user().capabilities});
    if(p==='/api/auth/logout')return Response.json({ok:true});
-   if(p==='/api/org/ai/runtime-config'){if(failConfig)throw Error('fixture offline');return Response.json({data:raw});}
+   if(p==='/api/org/ai/runtime-config'){if(failConfig)throw Error('fixture offline');return Response.json({data:{...raw,package_entitlement:syntheticSharedPackage()}});}
    if(p==='/api/org/meetings/current')return Response.json({data:{meeting:{id:33,org_id:9,class_id:12,lesson_id:18,state:'live',title:'测试'},class:{id:12,org_id:9,name:'班'},lesson:{id:18,title:'课程'},my_usage:{used:1,cap:3,remaining:2}}});
    return Response.json({error:{code:'forbidden',message:'fixture拒绝'}},{status:403});
  }});
@@ -76,7 +77,7 @@ test('真实主进程VM: demo仍是默认，显式code独立provider和课堂rou
  assert.equal((await call('engine:start',{projectId:personal.meta.id,instruction:'do not send'})).code,'model_unavailable');assert.equal(submits.length,beforeSubmits);
  raw=legacy;status=(await call('engine:refresh-models')).status;assert.equal(status.modelUnavailable,true,'restored requires explicit re-selection');
  assert.equal((await call('engine:set-model',{modelId:'kaka-code'})).ok,true);
- failConfig=true;assert.equal((await call('engine:start',{projectId:personal.meta.id,instruction:'offline reject'})).code,'model_unavailable');status=await call('engine:status');assert.equal(status.modelUnavailable,true);assert.equal(submits.length,beforeSubmits);
+ failConfig=true;assert.equal((await call('engine:start',{projectId:personal.meta.id,instruction:'offline reject'})).code,'package_entitlement_unverified');status=await call('engine:status');assert.equal(status.modelUnavailable,true);assert.equal(submits.length,beforeSubmits);
  failConfig=false;raw=demo;userId=8;assert.equal((await call('auth:login',{account:'B',password:'x'})).ok,true);assert.equal((await call('engine:status')).model,'kaka-local');assert.equal(runtimes.at(-1).opts.modelConfig.id,'kaka-local');
  // A's explicitly invalidated code selection survives relogin even if the slot returned meanwhile.
  raw=legacy;userId=7;assert.equal((await call('auth:login',{account:'A',password:'x'})).ok,true);assert.equal((await call('engine:status')).modelUnavailable,true);

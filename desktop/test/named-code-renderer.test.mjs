@@ -1,3 +1,4 @@
+import {syntheticSharedPackage} from './fixtures/package-entitlement.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -11,7 +12,7 @@ let chromium;try{({chromium}=req(path.join(desktop,'../admin-web/node_modules/pl
 const local={id:'kaka-local',label:'kaka-local',provider:'local',demo:true};
 const chat={id:'kaka-chat',label:'DeepSeek',provider:'deepseek',upstream_model:'deepseek-chat',demo:false};
 const code={id:'kaka-code',label:'独立编程模型',provider:'doubao',upstream_model:'namespace/code-v2',demo:false,named:true,modality:'code'};
-const base={state:'ready',ready:true,models:[local,chat,code],model:'kaka-local',mode:'hermes-local-demo',provider:'local',demo:true,modelUnavailable:false};
+const base={packageEntitlement:syntheticSharedPackage(),state:'ready',ready:true,models:[local,chat,code],model:'kaka-local',mode:'hermes-local-demo',provider:'local',demo:true,modelUnavailable:false};
 test('真实 Workspace DOM 明示编程模型供应商、停用不发送/保留草稿、恢复必须重新选、返回旧聊天',{skip:!chromium||!fs.existsSync(chrome)},async()=>{
  const bundle=await build({stdin:{contents:`import React,{useState} from 'react';import {createRoot} from 'react-dom/client';import Workspace from './src/pages/Workspace.jsx';
  function Fixture(){const [engine,setEngine]=useState(window.currentEngine);return React.createElement(Workspace,{user:{id:7,name:'测试'},session:{epoch:4,user:{id:7,org_id:9},org:{id:9}},access:{ai:true,workManage:true,workRead:true},notify:msg=>window.notices.push(msg),engine,onModelChange:setEngine});}

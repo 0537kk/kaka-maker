@@ -1,3 +1,4 @@
+import {syntheticSharedPackage} from './fixtures/package-entitlement.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -28,13 +29,13 @@ test('真实 Workspace/Chromium：选单张文件、本地 Canvas 去元数据�
    await page.evaluate(binding=>{
      window.currentBinding=binding;window.pending=[];window.apiCalls=[];window.aiCalls=[];window.projectWrites=[];window.notices=[];window.copied=null;
      Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async t=>{window.copied=t;}}});
-     window.currentEngine={model:'kaka-local',state:'ready',ready:true,demo:true,mode:'hermes-local-demo',models:[{id:'kaka-local',provider:'local',demo:true}],visionModel:null};
+     window.currentEngine={packageEntitlement:binding.fixtureEntitlement,model:'kaka-local',state:'ready',ready:true,demo:true,mode:'hermes-local-demo',models:[{id:'kaka-local',provider:'local',demo:true}],visionModel:null};
      const items=[{id:'p-fixture',title:'当前合成作品',cloudWorkId:null,cloudStatus:'local'},{id:'p-other',title:'另一个作品',cloudWorkId:null,cloudStatus:'local'}];
      window.kaka={cloud:{request:args=>{window.apiCalls.push(args);if(args.path==='/api/org/ai/runtime-config')return Promise.resolve({ok:true,status:200,data:{data:{vision_model:window.currentBinding}}});return new Promise(resolve=>window.pending.push({args,resolve}));}},
        engine:{onEvent:()=>()=>{},start:async args=>{window.aiCalls.push(args);return {ok:false,error:'fixture'};},cancel:async()=>({ok:true})},
        projects:{onRunEvent:()=>()=>{},list:async()=>items,get:async({id})=>({meta:items.find(x=>x.id===id),messages:[],files:[]}),saveMessages:async args=>{window.projectWrites.push(args);return {ok:true};},write:async args=>{window.projectWrites.push(args);return {ok:true};}}
      };
-   },binding);
+   },{...binding,fixtureEntitlement:syntheticSharedPackage()});
    await page.addScriptTag({content:bundle.outputFiles.find(x=>x.path.endsWith('.js')).text});
    const launch=page.getByRole('button',{name:'图片理解',exact:true});
    await launch.waitFor();assert.equal(await launch.isDisabled(),true);

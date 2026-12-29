@@ -1,6 +1,8 @@
 import {seatUsage,serviceWindowView,institutionOperationError,isSeatConflict} from './institution-entitlements.js';
 import {ACCOUNT_SEAT_EXPIRY_HINT,accountExpiryDraft,accountExpiryPayload} from './account-expiry.js';
 import {AccountExpiryField,AccountExpiryBadge} from './AccountExpiryField.jsx';
+import {PACKAGE_DATE_HINT,PACKAGE_GRANT_HINT,PACKAGE_RENEW_HINT,PACKAGE_BOOSTER_HINT,activePackage,normalizePackageModelOptions,initialModelPolicy,modelPolicyPayload,packageAccountPatch,stableOrderAttempt,validateOrderForm} from './package-entitlements.js';
+import {PackageModelPolicy,PackageModelPolicyBadge,PackageDateBadge,PackageAccountFields,RenewalPreview,OrderReceiptCell} from './PackageEntitlementFields.jsx';
 import {brand,brandText} from '../brand.js';
 import {OrgGuardianNotices} from './GuardianNoticePage.jsx';
 import { canAccessRoute, can } from '../permissions.js';
@@ -209,6 +211,7 @@ export function OrgAccounts() {
   const [err, setErr] = useState(''); const [saving, setSaving] = useState(false);
   const [act, setAct] = useState(null); const [actForm, setActForm] = useState({ package_id: '', months: 1, amount: '', note: '' });
   const [actErr, setActErr] = useState('');
+  const actRequest=useRef(null),actLock=useRef(false),accountLock=useRef(false);
   const packages = useAsync(() => api('/org/billing-packages'), []);
   const home = useAsync(() => api('/org/home'), []);
   const list = useAsync(async () => {
@@ -229,12 +232,12 @@ export function OrgAccounts() {
 
   const openAdd = () => {
     setErr('');
-    setForm({ name: '', phone: '', role: tab === 'teacher' ? 'teacher' : 'student', password: '', package_id: '', status: 'active',expiry:accountExpiryDraft(undefined,{creating:true}) });
+    setForm({ name: '', phone: '', role: tab === 'teacher' ? 'teacher' : 'student', password: '', package_id: '',package_expire_at:'', status: 'active',expiry:accountExpiryDraft(undefined,{creating:true}) });
     setModal({ mode: 'add' });
   };
   const openEdit = (row) => {
     setErr('');
-    setForm({ name: row.name, phone: row.phone, role: row.role, password: '', status: row.status, package_id: row.package_id || '',expiry:accountExpiryDraft(row.account_expires_at) });
+    setForm({ name: row.name, phone: row.phone, role: row.role, password: '', status: row.status, package_id: row.package_id??'',package_expire_at:row.package_expire_at??'',expiry:accountExpiryDraft(row.account_expires_at) });
     setModal({ mode: 'edit', row });
   };
   const save = async () => {
@@ -243,9 +246,14 @@ export function OrgAccounts() {
     if (!/^1\d{10}$/.test(String(form.phone))) { setErr('请输入 11 位手机号'); return; }
     if (modal?.mode === 'add' && String(form.password||'').length < 6) { setErr('请设置至少 6 位的初始密码；正式环境须至少 10 位且不能使用演示口令'); return; }
     if (modal?.mode === 'edit' && form.password && form.password.length < 6) { setErr('新密码至少 6 位'); return; }
-    const payload = { name: form.name.trim(), phone: form.phone, role: form.role, package_id: form.package_id ? Number(form.package_id) : null, status: form.status };
-    try{Object.assign(payload,accountExpiryPayload(form.expiry));}catch(e){setErr(e.message);return;}
+    if(accountLock.current||saving||!modal)return;
+    const payload = { name: form.name.trim(), phone: form.phone, role: form.role,status: form.status };
+    let packagePatch;try{packagePatch=packageAccountPatch(form,modal.mode==='edit'?modal.row:null);Object.assign(payload,accountExpiryPayload(form.expiry),packagePatch);}catch(e){setErr(e.message);return;}
     if (form.password) payload.password = form.password;
+    accountLock.current=true;
+    if(Object.keys(packagePatch).length&&(modal.mode==='edit'||packagePatch.package_id!==null||packagePatch.package_expire_at!==null)){
+      const ok=await confirm({title:'直接校正套餐档案',okText:'确认校正',message:'此操作仅直接调整套餐关联或到期日，可能改变该账号的付费 AI 权益；不会发放积分、创建订单、改变独立账号有效期或登录状态。正常购买请使用开通 / 续期。确定继续吗？'});if(!ok){accountLock.current=false;return;}
+    }
     setSaving(true);
     try {
       if (modal.mode === 'add') await api('/org/accounts', { method: 'POST', body: { ...payload, status: 'active' } });
@@ -255,7 +263,7 @@ export function OrgAccounts() {
       }
       toast.success(modal.mode === 'add' ? '账号已创建' : '账号信息已保存');
       setModal(null); await list.reload(); void refreshSeat();
-    } catch (e) { setErr(seatFailure(e)); } finally { setSaving(false); }
+    } catch (e) { setErr(seatFailure(e)); } finally { setSaving(false);accountLock.current=false; }
   };
   const toggleStatus = async (row) => {
     const next = row.status === 'active' ? 'disabled' : 'active';
@@ -276,23 +284,29 @@ export function OrgAccounts() {
     try { await api(`/org/accounts/${row.id}/restore`, { method: 'POST' }); toast.success('账号已恢复'); await list.reload(); void refreshSeat(); } catch (e) { toast.error(seatFailure(e)); }
   };
   const openAct = (row) => {
-    setActErr(''); const first = pkgList.find((p) => Number(p.id) === Number(row.package_id)) || pkgList[0];
+    setActErr(''); const active=pkgList.filter(activePackage),first = active.find((p) => Number(p.id) === Number(row.package_id)) || active[0];
     setAct({ row });
-    setActForm({ package_id: first ? String(first.id) : '', months: 1, amount: first ? String(first.monthly_price) : '0', note: row.package_id ? '套餐续期' : '新开通套餐' });
+    setActForm({ package_id: first ? String(first.id) : '', months: 1,kind:'package', amount: first ? String(first.monthly_price) : '0', note: row.package_id ? '套餐续期' : '新开通套餐' });
   };
-  const actPkg = pkgList.find((p) => String(p.id) === String(actForm.package_id));
-  const setActMonths = (m) => { const n = Math.max(1, Math.min(36, Number(m) || 1)); setActForm((s) => ({ ...s, months: n, amount: actPkg ? String(Number(actPkg.monthly_price) * n) : s.amount })); };
+  const actPkg = pkgList.find((p) => activePackage(p)&&String(p.id) === String(actForm.package_id));
+  const setActMonths = (m) => { const n=Number(m);setActForm(s=>({...s,months:m,amount:actPkg&&Number.isInteger(n)&&n>=1&&n<=36?String(Number(actPkg.monthly_price)*n):s.amount})); };
   const submitAct = async () => {
-    if (!act) return;
+    if(!act||actLock.current||saving)return;
     setActErr('');
-    if (!actPkg) { setActErr('请选择积分套餐'); return; }
-    if (actForm.amount === '' || Number(actForm.amount) < 0) { setActErr('金额不能为负'); return; }
-    setSaving(true);
+    if(!actPkg){setActErr('请选择已上架的积分套餐');return;}
+    let body,next;try{body={package_id:Number(actForm.package_id),...validateOrderForm(actForm.months,actForm.amount),kind:actForm.kind||'package',note:actForm.note};next=stableOrderAttempt(actRequest.current,{account_id:act.row.id,...body});}catch(e){setActErr(e.message);return;}
+    actLock.current=true;
+    if(actRequest.current&&actRequest.current.fingerprint!==next.fingerprint){
+      const ok=await confirm({title:'核对上一笔订单',okText:'确认新订单',message:'上一笔订单结果尚未核对。请先查看订单记录；如确实需要不同内容的新订单，再确认提交。'});if(!ok){actLock.current=false;return;}
+    }
+    actRequest.current=next;setSaving(true);
     try {
-      const r = await api(`/org/accounts/${act.row.id}/activate`, { method: 'POST', body: { package_id: Number(actForm.package_id), months: Number(actForm.months), amount: Number(actForm.amount), note: actForm.note } });
-      toast.success(`已为「${act.row.name}」开通，发放 ${fmtNum(r.data?.granted_points || 0)} 积分`);
-      setAct(null); await list.reload(); void refreshSeat();
-    } catch (e) { setActErr(seatFailure(e)); } finally { setSaving(false); }
+      const r=await api(`/org/accounts/${act.row.id}/activate`,{method:'POST',body:{...body,request_id:next.request_id}});
+      actRequest.current=null;
+      const points=r.data?.order?.granted_points??r.data?.granted_points;
+      toast.success(points!==null&&Number.isSafeInteger(points)?`订单已生效，机构共享积分增加 ${fmtNum(points)}${r.data?.idempotent?'（原订单回执）':''}`:'订单已生效，请查看实际订单回执。');
+      setAct(null);await list.reload().catch(()=>{});void refreshSeat();
+    }catch(e){setActErr(seatFailure(e));}finally{setSaving(false);actLock.current=false;}
   };
   const cols = [
     { key: 'name', title: '账号', render: (r) => <div className="row"><Avatar name={r.name} tone={`c${(Number(r.id) % 5) + 1}`} /><div><b>{r.name}</b><div className="small muted mono">{r.phone}</div></div></div> },
@@ -300,7 +314,7 @@ export function OrgAccounts() {
     ...(tab === 'trash' ? [{ key: 'deleted_at', title: '删除时间', render: (r) => <span className="small muted">{fmtTime(r.deleted_at)}</span> }] : [
       { key: 'status', title: '状态', render: (r) => <Badge tone={r.status === 'active' ? 'green' : 'red'} dot>{r.status === 'active' ? '正常' : '已停用'}</Badge> },
       {key:'account_expires_at',title:'账号有效期',render:r=><AccountExpiryBadge value={r.account_expires_at}/>},
-      { key: 'package', title: '当前套餐', render: (r) => { const expired = r.package_expire_at && new Date(String(r.package_expire_at).slice(0, 10) + 'T23:59:59') < new Date(); return (<div><div>{r.package_id ? <b>{pkgName(r.package_id)}</b> : <span className="muted">未开通</span>}</div>{r.package_expire_at ? <div className="small muted">到期 {fmtDate(r.package_expire_at)} {expired ? <Badge tone="red">已过期</Badge> : null}</div> : null}</div>); } },
+      {key:'package',title:'当前套餐',render:r=><div><div>{r.package_id?<b>{pkgName(r.package_id)}</b>:<span className="muted">未关联专属套餐</span>}</div><PackageDateBadge account={r} pkg={pkgList.find(p=>Number(p.id)===Number(r.package_id))}/></div>},
       { key: 'last_login_at', title: '最近登录', render: (r) => <span className="small muted">{r.last_login_at ? fmtTime(r.last_login_at) : '从未登录'}</span> },
     ]),
     {
@@ -322,7 +336,7 @@ export function OrgAccounts() {
         <StatCard label="已启用教师（占用席位）" value={teacherSeat.known?fmtNum(teacherSeat.value):'—'} icon={GraduationCap} tone={teacherSeat.over?'amber':'blue'} hint={teacherSeat.hint} />
         <StatCard label="已启用学员（占用席位）" value={studentSeat.known?fmtNum(studentSeat.value):'—'} icon={Users} tone={studentSeat.over?'amber':'purple'} hint={studentSeat.hint} />
         <StatCard label="积分套餐" value={fmtNum(pkgList.length)} icon={PackageOpen} tone="green" hint="用于学员开通与续期" />
-        <StatCard label="机构积分余额" value={fmtNum(home.data?.org?.balance_points)} icon={Wallet} tone="orange" hint="套餐发放将从机构余额扣除" />
+        <StatCard label="机构积分余额" value={fmtNum(home.data?.org?.balance_points)} icon={Wallet} tone="orange" hint="套餐及加油包发入共享余额" />
       </div>
       {(teacherSeat.over||studentSeat.over||teacherSeat.zero||studentSeat.zero)&&<div className="notice warn mb12" role="status"><AlertTriangle size={15}/><span>存在零席位、旧超额或待修复容量。既有账号不会自动停用；新增、恢复和启用由服务端实时检查。请联系平台核对席位。</span></div>}
       <div className="card pad-0">
@@ -346,13 +360,11 @@ export function OrgAccounts() {
           <Field label="角色" required><Select value={form.role || ''} disabled={modal?.mode === 'edit'} onChange={(e) => setForm((s) => ({ ...s, role: e.target.value }))} options={[{ value: 'student', label: '学员' }, { value: 'teacher', label: '老师' }]} /></Field>
           <Field label={modal?.mode === 'add' ? '初始密码' : '重置密码'} hint={modal?.mode === 'add' ? '请设置初始密码；正式环境至少 10 位且不能使用演示口令' : '留空表示不修改密码'}>
             <Input type="text" value={form.password || ''} onChange={(e) => setForm((s) => ({ ...s, password: e.target.value }))} placeholder={modal?.mode === 'add' ? '请输入初始密码' : '不修改请留空'} /></Field>
-          <Field label="关联套餐" hint="可稍后通过「开通 / 续期」发放积分">
-            <Select value={form.package_id ?? ''} placeholder="暂不开通" options={pkgList.map((p) => ({ value: String(p.id), label: `${p.name}（${p.monthly_points} 积分 / 月）` }))} onChange={(e) => setForm((s) => ({ ...s, package_id: e.target.value }))} />
-          </Field>
+          <PackageAccountFields form={form} setForm={setForm} packages={pkgList}/>
           <AccountExpiryField className="span2" draft={form.expiry} onChange={expiry=>setForm(f=>({...f,expiry}))}/>
           {modal?.mode === 'edit' ? <Field label="账号状态"><Select value={form.status || 'active'} onChange={(e) => setForm((s) => ({ ...s, status: e.target.value }))} options={[{ value: 'active', label: '正常' }, { value: 'disabled', label: '停用' }]} /></Field> : null}
         </div>
-        {modal?.mode === 'edit' && modal.row.package_expire_at ? <div className="notice info mt12"><Info size={15} /><span>当前套餐到期日：{fmtDate(modal.row.package_expire_at)}。调整套餐请使用列表里的「开通 / 续期」，会按订单月数重新计算到期时间并发放积分。</span></div> : null}
+        {modal?.mode === 'edit'?<div className="notice info mt12"><Info size={15}/><span>正常购买请使用列表「开通 / 续期」。{PACKAGE_RENEW_HINT} 到期不改变登录状态。</span></div>:null}
       </Modal>
 
       <Modal open={!!act} title={`开通 / 续期 · ${act?.row?.name || ''}`} onClose={() => setAct(null)} width={520}
@@ -362,10 +374,11 @@ export function OrgAccounts() {
           <div className="form-grid">
             <Field label="账号" className="span2"><div className="row"><Avatar name={act.row.name} tone="c3" /><div><b>{act.row.name}</b><div className="small muted">{ROLE_LABEL[act.row.role]} · {act.row.phone}</div></div></div></Field>
             <Field label="积分套餐" required className="span2">
-              <Select value={actForm.package_id} placeholder="请选择套餐" options={pkgList.map((p) => ({ value: String(p.id), label: `${p.name} · ${fmtNum(p.monthly_points)} 积分 / 月 · ${fmtMoney(p.monthly_price)} / 月` }))}
+              <Select value={actForm.package_id} placeholder="请选择套餐" options={pkgList.filter(activePackage).map((p) => ({ value: String(p.id), label: `${p.name} · ${fmtNum(p.monthly_points)} 积分 / 月 · ${fmtMoney(p.monthly_price)} / 月` }))}
                 onChange={(e) => { const p = pkgList.find((x) => String(x.id) === e.target.value); setActForm((s) => ({ ...s, package_id: e.target.value, amount: p ? String(Number(p.monthly_price) * Number(s.months || 1)) : s.amount })); }} />
             </Field>
-            <Field label="开通月数" required hint="1–36 个月，到期日按月顺延">
+            <Field label="订单类型"><Select aria-label="订单类型" value={actForm.kind||'package'} options={[{value:'package',label:'套餐开通 / 续期'},{value:'booster',label:'加油包（仅共享积分）'}]} onChange={e=>setActForm(s=>({...s,kind:e.target.value}))}/></Field>
+            <Field label="开通月数 / 积分倍数" required hint="1–36 整数；套餐续期按月，加油包只作积分倍数">
               <Input type="number" min={1} max={36} value={actForm.months} onChange={(e) => setActMonths(e.target.value)} />
             </Field>
             <Field label="订单金额（元）" hint="可按实际情况调整"><Input type="number" min={0} step="0.01" value={actForm.amount} onChange={(e) => setActForm((s) => ({ ...s, amount: e.target.value }))} /></Field>
@@ -373,7 +386,7 @@ export function OrgAccounts() {
           </div>
         ) : null}
         {actPkg ? (
-          <div className="notice purple mt12"><Sparkles size={15} /><span>本次将立即生效：发放 <b>{fmtNum(Number(actPkg.monthly_points) * Number(actForm.months || 1))}</b> 积分（从机构余额扣除），并记录一笔已开通订单。{act?.row?.package_expire_at ? `当前到期日为 ${fmtDate(act.row.package_expire_at)}，续期将从当前日期重新起算 ${actForm.months} 个月。` : ''}</span></div>
+          <div className="notice purple mt12"><Sparkles size={15}/><div className="stack" style={{gap:5}}><span>{PACKAGE_GRANT_HINT}</span><span>{actForm.kind==='booster'?PACKAGE_BOOSTER_HINT:PACKAGE_RENEW_HINT}</span><RenewalPreview account={act?.row} months={actForm.months} kind={actForm.kind}/></div></div>
         ) : null}
       </Modal>
     </>
@@ -453,7 +466,7 @@ export function OrgClasses() {
             <Select value={form.teacher_id || ''} placeholder="由我担任班主任" options={(teachers.data || []).map((t) => ({ value: String(t.id), label: `${t.name}（${t.phone}）` }))} onChange={(e) => setForm((s) => ({ ...s, teacher_id: e.target.value }))} />
           </Field>
           <Field label="上课方式"><Select value={form.mode || 'live'} onChange={(e) => setForm((s) => ({ ...s, mode: e.target.value }))} options={[{ value: 'live', label: '直播课' }, { value: 'online', label: '在线课' }]} /></Field>
-          <Field label="关联积分套餐" hint="用于统一开通时判断归属">
+          <Field label="关联积分套餐" hint="班级档案标签，不等同于学员已购买套餐">
             <Select value={form.package_id ?? ''} placeholder="不关联" options={(packages.data || []).map((p) => ({ value: String(p.id), label: `${p.name} · ${p.monthly_points} 积分/月` }))} onChange={(e) => setForm((s) => ({ ...s, package_id: e.target.value }))} />
           </Field>
           <Field label="班级备注"><Input value={form.note || ''} onChange={(e) => setForm((s) => ({ ...s, note: e.target.value }))} placeholder="如：每周三晚直播，面向零基础" /></Field>
@@ -538,7 +551,7 @@ export function OrgClassDetail() {
         <StatCard label="班级状态" value={c.status === 'active' ? '进行中' : '已归档'} icon={Circle} tone={c.status === 'active' ? 'green' : 'purple'} hint={c.archived_at ? `归档于 ${fmtDate(c.archived_at)}` : '可以正常开课'} />
         <StatCard label="班级学员" value={`${members.length} 人`} icon={Users} tone="blue" hint="可随时添加或移出" />
         <StatCard label="班主任" value={c.teacher_name || '—'} icon={GraduationCap} tone="orange" hint="由机构管理员分配" />
-        <StatCard label="关联积分套餐" value={c.package_name || '未关联'} icon={PackageOpen} tone="purple" hint="统一开通时同步此套餐" />
+        <StatCard label="关联积分套餐" value={c.package_name || '未关联'} icon={PackageOpen} tone="purple" hint="班级管理标签，不自动赋予个人付费权益" />
       </div>
       <div className="split-2 mb16">
         <div className="card">
@@ -571,7 +584,7 @@ export function OrgClassDetail() {
           columns={[
             { key: 'name', title: '学员', render: (m) => <div className="row"><Avatar name={m.name} size="sm" tone={`c${(Number(m.id) % 5) + 1}`} /><div><b>{m.name}</b><div className="small muted mono">{m.phone}</div></div></div> },
             { key: 'package', title: '积分套餐', render: (m) => m.package_id ? <span>{pkgName(m.package_id)}</span> : <span className="muted small">未开通</span> },
-            { key: 'package_expire_at', title: '到期日', render: (m) => { if (!m.package_expire_at) return <span className="muted">—</span>; const expired = new Date(m.package_expire_at + 'T23:59:59') < new Date(); return <span>{fmtDate(m.package_expire_at)} {expired ? <Badge tone="red">已过期</Badge> : null}</span>; } },
+            {key:'package_expire_at',title:'套餐到期日',render:m=><PackageDateBadge account={m} pkg={(packages.data||[]).find(p=>Number(p.id)===Number(m.package_id))}/>},
             { key: 'joined_at', title: '加入时间', render: (m) => <span className="small muted">{fmtTime(m.joined_at)}</span> },
             { key: 'ops', title: '操作', render: (m) => <Button variant="ghost-danger" size="sm" icon={UserMinus} onClick={() => removeMember(m)}>移出班级</Button> },
           ]} />
@@ -648,29 +661,33 @@ export function OrgClassDetail() {
    积分套餐
 ============================================================ */
 export function OrgBillingPackages() {
+  const options=useAsync(async()=>({data:normalizePackageModelOptions((await api('/org/billing-packages/model-options')).data)}),[]);
+  const catalog=options.data||[],catalogError=options.error||options.loading;
   return (
     <CrudPage
       title="积分套餐" icon={PackageOpen} itemLabel="积分套餐" endpoint="/org/billing-packages"
-      sub="机构为学员开通或续期时使用的套餐。月积分在激活时按月数发放到机构积分余额，并在到期后由续期重新发放。"
+      sub={`为老师与学员开通或续期的套餐。积分按订单一次发入机构共享余额；模型权限独立于特色说明。${PACKAGE_DATE_HINT}`}
       fields={[
         { key: 'name', label: '套餐名称', required: true, placeholder: '如：成长套餐' },
         { key: 'monthly_price', label: '月价（元）', type: 'number', placeholder: '如：199' },
         { key: 'monthly_points', label: '月积分', type: 'number', placeholder: '如：5000', required: true },
         { key: 'sort', label: '排序（越小越靠前）', type: 'number', placeholder: '0' },
         { key: 'active', label: '是否上架', type: 'switch', onLabel: '启用', offLabel: '停用' },
-        { key: 'features_json', label: '特色说明', type: 'textarea', rows: 4, placeholder: '每行一条，例如：\n每月 5000 积分\n支持 AI 对话与绘画\n作品可发布到社区', span: 2 },
+        {key:'modelPolicy',label:'允许的付费模型（逻辑模型ID）',span:2,renderInput:(value,set)=><PackageModelPolicy value={value} onChange={set} catalog={catalog} catalogError={catalogError}/>},
+        { key: 'features_json', label: '特色说明（仅展示，不作为权限）', type: 'textarea', rows: 4, placeholder: '每行一条产品特色', span: 2 },
       ]}
-      defaultValues={{ active: true, sort: 0, monthly_price: 0 }}
+      defaultValues={{ active: true, sort: 0, monthly_price: 0,modelPolicy:initialModelPolicy(null) }}
       searchKeys={['name']}
-      fromItem={(r) => ({ ...r, features_json: parseJsonField(r.features_json, []).join('\n') })}
+      fromItem={(r)=>({...r,modelPolicy:initialModelPolicy(r),features_json:parseJsonField(r.features_json,[]).join('\n')})}
       toPayload={(form, editing) => ({
         name: String(form.name || '').trim(), monthly_price: Number(form.monthly_price || 0), monthly_points: Number(form.monthly_points || 0), sort: Number(form.sort || 0),
-        active: form.active ? 1 : 0, features_json: JSON.stringify(String(form.features_json || '').split('\n').map((x) => x.trim()).filter(Boolean)),
+        active: form.active ? 1 : 0, features_json: JSON.stringify(String(form.features_json || '').split('\n').map((x) => x.trim()).filter(Boolean)),...modelPolicyPayload(form.modelPolicy,editing,catalog),
       })}
       columns={[
         { key: 'name', title: '套餐', render: (r) => <div><b>{r.name}</b><div className="small muted">编号 #{r.id}</div></div> },
         { key: 'monthly_points', title: '月积分', render: (r) => <b className="mono">{fmtNum(r.monthly_points)}</b> },
         { key: 'monthly_price', title: '月价', render: (r) => <b>{fmtMoney(r.monthly_price)}</b> },
+        {key:'allowed_models',title:'模型权限',render:r=><PackageModelPolicyBadge row={r}/>},
         { key: 'features', title: '特色说明', render: (r) => { const f = parseJsonField(r.features_json, []); return <div className="row wrap" style={{ gap: 4 }}>{f.slice(0, 3).map((x, i) => <span key={i} className="tag-chip">{x}</span>)}{f.length === 0 ? <span className="muted small">—</span> : null}</div>; } },
         { key: 'active', title: '状态', render: (r) => <Badge tone={r.active ? 'green' : 'gray'} dot>{r.active ? '已上架' : '已停用'}</Badge> },
       ]}
@@ -686,6 +703,7 @@ export function OrgStudentOrders() {
   const [tab, setTab] = useState('all');
   const [q, setQ] = useState('');
   const [open, setOpen] = useState(false); const [form, setForm] = useState({}); const [err, setErr] = useState(''); const [saving, setSaving] = useState(false); const [policyBusy, setPolicyBusy] = useState(false);
+  const attempt=useRef(null),orderLock=useRef(false);
   const orders = useAsync(() => api('/org/student-orders'), []);
   const packages = useAsync(() => api('/org/billing-packages'), []);
   const students = useAsync(() => api('/org/accounts?role=student&page_size=400'), []);
@@ -696,29 +714,36 @@ export function OrgStudentOrders() {
   const rows = all.filter((o) => (tab === 'all' || o.status === tab) && (!q.trim() || `${o.student_name || ''}${o.package_name || ''}${o.note || ''}#${o.id}`.toLowerCase().includes(q.trim().toLowerCase())));
   const stat = useMemo(() => ({ all: all.length, draft: all.filter((o) => o.status === 'draft').length, activated: all.filter((o) => o.status === 'activated').length, void: all.filter((o) => o.status === 'void').length, amount: all.filter((o) => o.status === 'activated').reduce((s, o) => s + Number(o.amount || 0), 0) }), [all]);
   const openCreate = () => {
-    setErr(''); const first = pkgList[0];
+    setErr(''); const first = pkgList.find(activePackage);
     setForm({ student_id: '', package_id: first ? String(first.id) : '', months: 1, kind: 'package', amount: first ? String(first.monthly_price) : '0', class_id: '', note: '' });
     setOpen(true);
   };
-  const fPkg = pkgList.find((p) => String(p.id) === String(form.package_id));
+  const fPkg = pkgList.find((p) => activePackage(p)&&String(p.id) === String(form.package_id));
+  const fStudent=(students.data||[]).find(s=>String(s.id)===String(form.student_id));
   const syncAmount = (next) => { const p = next.pkg || fPkg; const n = Number(next.months ?? form.months) || 1; setForm((s) => ({ ...s, ...next, amount: p ? String(Number(p.monthly_price) * n) : s.amount })); };
   const create = async () => {
     setErr('');
-    if (!form.student_id) { setErr('请选择学员'); return; }
-    if (!form.package_id) { setErr('请选择积分套餐'); return; }
-    setSaving(true);
-    try {
-      const body = { student_id: Number(form.student_id), package_id: Number(form.package_id), months: Number(form.months) || 1, kind: form.kind, amount: Number(form.amount || 0), note: form.note, scope: form.class_id ? { class_id: Number(form.class_id) } : {} };
-      const r = await api('/org/student-orders', { method: 'POST', body });
-      toast.success(r.unified_activation ? '已按「统一开通」规则自动生效并并入所选班级' : '开通订单已创建，可稍后在列表中点击「立即开通」');
-      setOpen(false); await orders.reload(); students.reload().catch(() => {});
-    } catch (e) { setErr(e.message); } finally { setSaving(false); }
+    if(orderLock.current||saving)return;
+    if(!fStudent){setErr('请选择学员');return;}
+    if(!fPkg){setErr('请选择已上架积分套餐');return;}
+    let body,next;try{body={student_id:Number(form.student_id),package_id:Number(form.package_id),...validateOrderForm(form.months,form.amount),kind:form.kind,note:form.note,scope:form.kind!=='booster'&&form.class_id?{class_id:Number(form.class_id)}:{}};next=stableOrderAttempt(attempt.current,body);}catch(e){setErr(e.message);return;}
+    orderLock.current=true;
+    if(attempt.current&&attempt.current.fingerprint!==next.fingerprint){const ok=await confirm({title:'核对上一笔订单',okText:'确认新订单',message:'上一笔订单结果尚未核对，请先刷新订单列表；如确定需要不同内容的新订单，再确认提交。'});if(!ok){orderLock.current=false;return;}}
+    attempt.current=next;setSaving(true);
+    try{
+      const r=await api('/org/student-orders',{method:'POST',body:{...body,request_id:next.request_id}});attempt.current=null;
+      const points=r.data?.granted_points;
+      toast.success(r.unified_activation?(Number.isSafeInteger(points)?`订单已生效，共享积分增加 ${fmtNum(points)}${r.idempotent?'（原订单回执）':''}`:'订单已生效，请查看实际回执。'):'开通订单已创建，可稍后点击「立即开通」');
+      setOpen(false);await orders.reload().catch(()=>{});students.reload().catch(()=>{});
+    }catch(e){setErr(e.message);}finally{setSaving(false);orderLock.current=false;}
   };
   const activate = async (o) => {
-    const ok = await confirm({ title: '立即开通', okText: '确认开通', message: `确认为「${o.student_name}」开通「${o.package_name}」${o.months} 个月吗？\n将从机构积分余额中发放 ${fmtNum(Number(o.package_points ?? 0) || 0)} 积分（以套餐当前月积分为准）。` });
-    if (!ok) return;
-    try { const r = await api(`/org/student-orders/${o.id}/activate`, { method: 'POST' }); toast.success(`已开通，发放 ${fmtNum(r.data?.granted_points || 0)} 积分`); await orders.reload(); }
-    catch (e) { toast.error(e); }
+    if(orderLock.current)return;orderLock.current=true;
+    try{
+      const ok=await confirm({title:'立即开通',okText:'确认开通',message:`确认为「${o.student_name}」处理「${o.package_name}」订单（${o.months} 月 / 倍数）吗？\n${o.kind==='booster'?PACKAGE_BOOSTER_HINT:PACKAGE_RENEW_HINT}\n${PACKAGE_GRANT_HINT} 实际以服务端回执为准。`});
+      if(!ok)return;
+      const r=await api(`/org/student-orders/${o.id}/activate`,{method:'POST'}),points=r.data?.order?.granted_points??r.data?.granted_points;toast.success(Number.isSafeInteger(points)?`订单已生效，共享积分增加 ${fmtNum(points)}${r.data.idempotent?'（原订单回执）':''}`:'订单已生效，请查看实际回执。');await orders.reload();students.reload().catch(()=>{});
+    }catch(e){toast.error(e);}finally{orderLock.current=false;}
   };
   const cancel = async (o) => {
     const ok = await confirm({ title: '作废订单', danger: true, okText: '作废', message: `作废订单 #${o.id} 后将不能再激活，确定继续吗？` });
@@ -738,7 +763,7 @@ export function OrgStudentOrders() {
   const exportCsv = () => downloadFile('/org/student-orders/export.csv', '学员开通订单.csv').catch((e) => toast.error(e));
   return (
     <>
-      <PageHeader title="学员开通" icon={ClipboardCheck} sub="为学员开通或续期积分套餐。默认情况下订单创建后为草稿，需要逐单点击「立即开通」；开启「统一开通」后，新订单创建即生效。"
+      <PageHeader title="学员开通" icon={ClipboardCheck} sub={`为学员开通或续期积分套餐。草稿可逐单激活，统一开通则创建即生效。${PACKAGE_BOOSTER_HINT}`}
         actions={<><Button variant="outline" icon={Download} onClick={exportCsv}>导出 CSV</Button><Button icon={Plus} onClick={openCreate}>新建开通订单</Button></>} />
       <div className="grid g4 mb16">
         <StatCard label="累计开通" value={fmtNum(stat.activated)} icon={CheckCircle2} tone="green" hint="状态为已开通的订单" />
@@ -765,7 +790,8 @@ export function OrgStudentOrders() {
             { key: 'id', title: '订单号', render: (o) => <span className="mono small">#{o.id}</span> },
             { key: 'student', title: '学员', render: (o) => <div><b>{o.student_name || '—'}</b></div> },
             { key: 'package', title: '套餐', render: (o) => <div><span>{o.package_name || '—'}</span><div className="small muted">{KIND_LABEL[o.kind] || o.kind}</div></div> },
-            { key: 'months', title: '时长', render: (o) => <span>{o.months} 个月</span> },
+            {key:'months',title:'月数 / 倍数',render:o=><span>{o.months}{o.kind==='booster'?' 倍':' 个月'}</span>},
+            {key:'receipt',title:'实际发放与期限回执',render:o=><OrderReceiptCell order={o}/>},
             { key: 'amount', title: '金额', render: (o) => <span className="mono">{fmtMoney(o.amount)}</span> },
             { key: 'status', title: '状态', render: (o) => <StatusBadge status={o.status} /> },
             { key: 'created_at', title: '创建 / 开通', render: (o) => <div className="small muted">{fmtTime(o.created_at)}{o.activated_at ? <div>开通 {fmtTime(o.activated_at)}</div> : null}</div> },
@@ -786,20 +812,20 @@ export function OrgStudentOrders() {
         {err ? <div className="login-err">{err}</div> : null}
         <div className="form-grid">
           <Field label="学员" required className="span2">
-            <Select value={form.student_id || ''} placeholder="请选择学员" options={(students.data || []).map((s) => ({ value: String(s.id), label: `${s.name} · ${s.phone}${s.package_id ? `（当前已开通）` : ''}` }))} onChange={(e) => setForm((s) => ({ ...s, student_id: e.target.value }))} />
+            <Select aria-label="学员" value={form.student_id || ''} placeholder="请选择学员" options={(students.data || []).map((s) => ({ value: String(s.id), label: `${s.name} · ${s.phone}${s.package_id ? `（当前已开通）` : ''}` }))} onChange={(e) => setForm((s) => ({ ...s, student_id: e.target.value }))} />
           </Field>
           <Field label="积分套餐" required className="span2">
-            <Select value={form.package_id || ''} placeholder="请选择套餐" options={pkgList.map((p) => ({ value: String(p.id), label: `${p.name} · ${fmtNum(p.monthly_points)} 积分/月 · ${fmtMoney(p.monthly_price)}/月` }))} onChange={(e) => syncAmount({ pkg: pkgList.find((x) => String(x.id) === e.target.value), package_id: e.target.value, months: form.months })} />
+            <Select value={form.package_id || ''} placeholder="请选择套餐" options={pkgList.filter(activePackage).map((p) => ({ value: String(p.id), label: `${p.name} · ${fmtNum(p.monthly_points)} 积分/月 · ${fmtMoney(p.monthly_price)}/月` }))} onChange={(e) => syncAmount({ pkg: pkgList.find((x) => String(x.id) === e.target.value), package_id: e.target.value, months: form.months })} />
           </Field>
-          <Field label="月数" required hint="1–36 个月"><Input type="number" min={1} max={36} value={form.months} onChange={(e) => syncAmount({ months: e.target.value })} /></Field>
-          <Field label="订单类型"><Select value={form.kind || 'package'} options={[{ value: 'package', label: '套餐开通' }, { value: 'booster', label: '加油包' }, { value: 'combo', label: '套餐 + 加油包' }]} onChange={(e) => setForm((s) => ({ ...s, kind: e.target.value }))} /></Field>
+          <Field label="月数 / 积分倍数" required hint="1–36 整数，套餐按月顺延；加油包仅积分倍数"><Input type="number" min={1} max={36} value={form.months} onChange={(e) => syncAmount({ months: e.target.value })} /></Field>
+          <Field label="订单类型"><Select aria-label="订单类型" value={form.kind || 'package'} options={[{ value: 'package', label: '套餐开通' }, { value: 'booster', label: '加油包' }, { value: 'combo', label: '套餐 + 加油包' }]} onChange={e=>setForm(s=>({...s,kind:e.target.value,class_id:e.target.value==='booster'?'':s.class_id}))}/></Field>
           <Field label="订单金额（元）" hint="可手动调整"><Input type="number" min={0} step="0.01" value={form.amount} onChange={(e) => setForm((s) => ({ ...s, amount: e.target.value }))} /></Field>
           <Field label="并入班级（可选）" hint="仅开启统一开通时生效">
-            <Select value={form.class_id || ''} placeholder="不并入班级" options={(classes.data || []).map((c) => ({ value: String(c.id), label: c.name }))} onChange={(e) => setForm((s) => ({ ...s, class_id: e.target.value }))} />
+            <Select disabled={form.kind==='booster'} value={form.class_id || ''} placeholder="不并入班级" options={(classes.data || []).map((c) => ({ value: String(c.id), label: c.name }))} onChange={(e) => setForm((s) => ({ ...s, class_id: e.target.value }))} />
           </Field>
           <Field label="备注" className="span2"><Input value={form.note || ''} onChange={(e) => setForm((s) => ({ ...s, note: e.target.value }))} placeholder="如：2026 春季班报名" /></Field>
         </div>
-        {fPkg ? <div className={`notice ${unified ? 'ok' : 'info'} mt12`}><Info size={15} /><span>{unified ? '统一开通已开启：保存后立即发放积分并开通，学员自动加入所选班级（如有）。' : `保存后生成草稿订单，需在列表点击「立即开通」才会发放 ${fmtNum(Number(fPkg.monthly_points) * Number(form.months || 1))} 积分。`}</span></div> : null}
+        {fPkg?<div className={`notice ${unified?'ok':'info'} mt12`}><Info size={15}/><div className="stack" style={{gap:5}}><span>{unified?'统一开通已开启：保存后立即处理订单。':'保存后生成草稿，实际激活时重新核对期限和积分。'}</span><span>{PACKAGE_GRANT_HINT}</span><RenewalPreview account={fStudent} months={form.months} kind={form.kind}/></div></div>:null}
       </Modal>
     </>
   );

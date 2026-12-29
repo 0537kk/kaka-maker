@@ -52,8 +52,15 @@ CREATE TABLE IF NOT EXISTS usage_records (
   input_tokens INTEGER DEFAULT 0, output_tokens INTEGER DEFAULT 0, points INTEGER DEFAULT 0, upstream_cost REAL DEFAULT 0, source TEXT, detail TEXT, created_at TEXT DEFAULT (datetime('now'))
 );
 CREATE TABLE IF NOT EXISTS point_ledger (id INTEGER PRIMARY KEY AUTOINCREMENT, org_id INTEGER, user_id INTEGER, kind TEXT, points INTEGER, balance_after INTEGER, note TEXT, ref_type TEXT, ref_id INTEGER, created_at TEXT DEFAULT (datetime('now')));
-CREATE TABLE IF NOT EXISTS billing_packages (id INTEGER PRIMARY KEY AUTOINCREMENT, org_id INTEGER, name TEXT, monthly_points INTEGER DEFAULT 0, monthly_price REAL DEFAULT 0, features_json TEXT DEFAULT '[]', sort INTEGER DEFAULT 0, active INTEGER DEFAULT 1, created_at TEXT DEFAULT (datetime('now')));
-CREATE TABLE IF NOT EXISTS student_orders (id INTEGER PRIMARY KEY AUTOINCREMENT, org_id INTEGER, student_id INTEGER, package_id INTEGER, kind TEXT DEFAULT 'package', months INTEGER DEFAULT 1, amount REAL DEFAULT 0, status TEXT DEFAULT 'draft', scope_json TEXT DEFAULT '{}', note TEXT, created_at TEXT DEFAULT (datetime('now')), activated_at TEXT);
+CREATE TABLE IF NOT EXISTS billing_packages (id INTEGER PRIMARY KEY AUTOINCREMENT, org_id INTEGER, name TEXT, monthly_points INTEGER DEFAULT 0, monthly_price REAL DEFAULT 0, features_json TEXT DEFAULT '[]', allowed_models TEXT DEFAULT NULL, sort INTEGER DEFAULT 0, active INTEGER DEFAULT 1, created_at TEXT DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS student_orders (id INTEGER PRIMARY KEY AUTOINCREMENT, org_id INTEGER, student_id INTEGER, package_id INTEGER, kind TEXT DEFAULT 'package', months INTEGER DEFAULT 1, amount REAL DEFAULT 0, status TEXT DEFAULT 'draft', scope_json TEXT DEFAULT '{}', note TEXT, created_at TEXT DEFAULT (datetime('now')), activated_at TEXT, granted_points INTEGER, package_expire_before TEXT, package_expire_after TEXT);
+CREATE TABLE IF NOT EXISTS student_order_requests (org_id INTEGER NOT NULL, actor_id INTEGER NOT NULL, operation TEXT NOT NULL CHECK(operation IN ('direct','batch')), request_digest TEXT NOT NULL, intent_hash TEXT NOT NULL, order_ids_json TEXT NOT NULL, unified_activation INTEGER NOT NULL CHECK(unified_activation IN (0,1)), created_at TEXT NOT NULL, PRIMARY KEY(org_id,actor_id,operation,request_digest));
+CREATE TRIGGER IF NOT EXISTS student_order_request_no_update BEFORE UPDATE ON student_order_requests BEGIN SELECT RAISE(ABORT,'immutable student order request'); END;
+CREATE TRIGGER IF NOT EXISTS student_order_request_no_delete BEFORE DELETE ON student_order_requests BEGIN SELECT RAISE(ABORT,'immutable student order request'); END;
+CREATE TRIGGER IF NOT EXISTS student_order_request_no_replace BEFORE INSERT ON student_order_requests
+ WHEN EXISTS(SELECT 1 FROM student_order_requests r WHERE r.org_id=NEW.org_id AND r.actor_id=NEW.actor_id AND r.operation=NEW.operation AND r.request_digest=NEW.request_digest)
+ BEGIN SELECT RAISE(ABORT,'immutable student order request'); END;
+
 CREATE TABLE IF NOT EXISTS recharge_orders (id INTEGER PRIMARY KEY AUTOINCREMENT, org_id INTEGER, user_id INTEGER, amount REAL DEFAULT 0, points INTEGER DEFAULT 0, status TEXT DEFAULT 'pending', pay_method TEXT DEFAULT 'wechat', channel TEXT DEFAULT 'mock', out_trade_no TEXT, created_at TEXT DEFAULT (datetime('now')), paid_at TEXT);
 CREATE TABLE IF NOT EXISTS works (
   id INTEGER PRIMARY KEY AUTOINCREMENT, org_id INTEGER, user_id INTEGER, class_id INTEGER, meeting_id INTEGER, project_id TEXT, title TEXT NOT NULL, kind TEXT DEFAULT 'web', description TEXT, cover TEXT,

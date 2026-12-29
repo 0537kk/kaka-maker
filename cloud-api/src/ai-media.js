@@ -145,15 +145,45 @@ function refundVideo(db, job, reason) {
   });
 }
 
+const invalidVideoProof=()=>new HttpError(404,'视频任务不存在或缺少已提交记录','task_not_found');
+function assertVideoSubmissionProof(job){
+  if(!job||typeof job.upstream_task_id!=='string'||!/^[A-Za-z0-9_.:-]{1,256}$/.test(job.upstream_task_id)||job.settled!==1||
+     !job.proof_usage_id||job.proof_model!==job.model_name||job.proof_modality!=='video'||job.proof_source!==job.provider||
+     !Number.isSafeInteger(job.points)||job.points<1)throw invalidVideoProof();
+}
+// A confirmed refund is terminal, even if the provider is later disabled or
+// a stale racing poll returns a different upstream state. Its zero-point usage
+// is legitimate only when the original job, refund detail and unique ledger
+// credit agree. No external query or additional settlement is needed.
+function refundedVideoReceipt(db,job){
+  assertVideoSubmissionProof(job);
+  const detail=parseJson(job.proof_detail,null);
+  const terminal=['failed','cancelled','canceled','expired'].includes(job.status);
+  const credits=rows(db,"SELECT org_id,user_id,kind,points,balance_after FROM point_ledger WHERE ref_type='ai_video_refund' AND ref_id=?",[job.id]);
+  const credit=credits[0];
+  if(job.refunded!==1||job.proof_points!==0||!terminal||!detail||detail.job_id!==job.id||detail.refunded!==true||
+     detail.refund_points!==job.points||detail.refund_reason!==job.status||credits.length!==1||
+     credit.org_id!==job.org_id||credit.user_id!==job.user_id||credit.kind!=='ai_usage_refund'||
+     credit.points!==job.points||!Number.isSafeInteger(job.balance_points)||job.balance_points<0||
+     credit.balance_after!==job.balance_points||detail.balance_after_refund!==job.balance_points)throw invalidVideoProof();
+  return {task_id:job.id,status:job.status==='expired'?'expired':'failed',model:job.model_name,points:0,refunded:true,
+    balance_points:job.balance_points,message:`视频生成未成功（${job.status}），已退回 ${job.points} 积分。`};
+}
+
 /** 查询上游异步任务；只允许发起人在本机构查询自己的任务，课堂令牌也必须匹配课堂。失败只退一次积分。 */
 export async function pollVideo(db, { orgId, userId, meetingId=null, taskId }) {
-  const job = row(db, 'SELECT j.*, u.meeting_id,u.id AS proof_usage_id,u.model AS proof_model,u.modality AS proof_modality,u.source AS proof_source FROM ai_media_jobs j LEFT JOIN usage_records u ON u.id=j.usage_id AND u.org_id=j.org_id AND u.user_id=j.user_id WHERE j.id=? AND j.org_id=? AND j.user_id=?', [Number(taskId), orgId,userId]);
+  const loadJob=()=>row(db, 'SELECT j.*, u.meeting_id,u.id AS proof_usage_id,u.model AS proof_model,u.modality AS proof_modality,u.source AS proof_source,u.points AS proof_points,u.detail AS proof_detail FROM ai_media_jobs j LEFT JOIN usage_records u ON u.id=j.usage_id AND u.org_id=j.org_id AND u.user_id=j.user_id WHERE j.id=? AND j.org_id=? AND j.user_id=?', [Number(taskId), orgId,userId]);
+  const job=loadJob();
   if (!job || (meetingId!==null && Number(job.meeting_id)!==Number(meetingId))) throw new HttpError(404, '视频任务不存在', 'task_not_found');
   // Reconciliation contains only the opaque task ID of an already accepted
   // provider request. It is not a new upload and may proceed after consent
   // is withdrawn, without duplicating the original charge.
-  const student=row(db,'SELECT role FROM users WHERE id=? AND org_id=?',[userId,orgId])?.role==='student';
-  if(typeof job.upstream_task_id!=='string'||!/^[A-Za-z0-9_.:-]{1,256}$/.test(job.upstream_task_id)||student&&(!job.settled||!job.proof_usage_id||job.proof_model!==job.model_name||job.proof_modality!=='video'||job.proof_source!==job.provider))throw new HttpError(404,'视频任务不存在或缺少已提交记录','task_not_found');
+  // Every role must have the original accepted-and-metered usage proof,
+  // not just students. A new package restriction may not be used to bypass
+  // the authorization gate by fabricating or polling an unproved old task.
+  assertVideoSubmissionProof(job);
+  if(job.refunded===1)return refundedVideoReceipt(db,job);
+  if(job.refunded!==0||job.proof_points!==job.points)throw invalidVideoProof();
   // 查询已受理的任务只依赖提交时的供应商与任务编号。管理员之后改模型映射，
   // 不应让已预扣积分的任务失去查询与退款路径。
   const providerState = getProviderState(db, job.provider);
@@ -162,12 +192,16 @@ export async function pollVideo(db, { orgId, userId, meetingId=null, taskId }) {
   const p = await upstreamFetch(rt, `/contents/generations/tasks/${encodeURIComponent(job.upstream_task_id)}`, {
     method: 'GET', timeout: 30000, noChargeNote: '；任务仍在处理中，本次查询不重复扣积分',
   });
+  // Another authorized in-flight poll may already have settled a refund.
+  const current=loadJob();
+  if(current?.refunded===1)return refundedVideoReceipt(db,current);
+  assertVideoSubmissionProof(current);
+  if(current.refunded!==0||current.proof_points!==current.points)throw invalidVideoProof();
   const state = String(p?.status || p?.task_status || '').toLowerCase();
   const terminalFailed = ['failed', 'cancelled', 'canceled', 'expired'].includes(state);
   if (terminalFailed) {
     refundVideo(db, job, state);
-    const fresh = row(db, 'SELECT * FROM ai_media_jobs WHERE id = ?', [job.id]);
-    return { task_id: job.id, status: state === 'expired' ? 'expired' : 'failed', model: job.model_name, points: 0, refunded: Boolean(fresh?.refunded), balance_points: fresh?.balance_points, message: `视频生成未成功（${state}），已退回 ${job.points} 积分。` };
+    return refundedVideoReceipt(db,loadJob());
   }
   if (state === 'succeeded' || state === 'success') {
     const url = p?.content?.video_url || p?.content?.video?.url || p?.video_url || p?.data?.video_url;
