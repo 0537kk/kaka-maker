@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { AuthContext, api, auth } from './api.js';
 import { canAccessRoute, filteredNav, firstAllowedRoute, normalizeSessionUser } from './permissions.js';
+import {OrgInvoices,AdminInvoices} from './pages/InvoicePages.jsx';
 import PermissionAuditPage from './pages/PermissionAuditPage.jsx';
 import { bindAuth, ToastProvider, ConfirmProvider, AppShell, Loading, Button, EmptyState } from './components.jsx';
 import LoginPage from './pages/LoginPage.jsx';
@@ -60,6 +61,7 @@ const NAV_ORG = [
       { to: '/org/student-orders', label: '学员开通', icon: ClipboardCheck },
       { to: '/org/billing-packages', label: '积分套餐', icon: PackageOpen },
       { to: '/org/recharge', label: '积分充值', icon: Wallet },
+      { to: '/org/invoices', label: '发票申请', icon: FileText },
       { to: '/org/promo-materials', label: '宣传物料', icon: Megaphone },
       { to: '/org/mp-notify', label: '小程序通知', icon: BellRing },
       { to: '/org/permission-audit-logs', label: '权限审计日志', icon: ShieldCheck },
@@ -104,6 +106,7 @@ const NAV_ADMIN = [
     items: [
       { to: '/admin/usage-records', label: '积分用量', icon: Activity },
       { to: '/admin/recharge', label: '在线充值', icon: CreditCard },
+      { to: '/admin/invoices', label: '发票办理记录', icon: FileText },
       { to: '/admin/billing', label: '计费与模型', icon: CircleDollarSign },
     ],
   },
@@ -226,6 +229,7 @@ export default function App() {
               <Route path="billing-packages" element={<OrgBillingPackages />} />
               <Route path="student-orders" element={<OrgStudentOrders />} />
               <Route path="recharge" element={<OrgRecharge />} />
+              <Route path="invoices" element={<OrgInvoices />} />
               <Route path="teacher-training" element={<OrgTeacherTraining />} />
               <Route path="teacher-training/:id" element={<OrgTrainingDetail />} />
               <Route path="promo-materials" element={<OrgPromoMaterials />} />
@@ -259,6 +263,7 @@ export default function App() {
               <Route path="mcp-connectors" element={<SuperConnectors />} />
               <Route path="usage-records" element={<SuperUsage />} />
               <Route path="recharge" element={<SuperRecharge />} />
+              <Route path="invoices" element={<AdminInvoices />} />
               <Route path="billing" element={<SuperBilling />} />
               <Route path="login-logs" element={<SuperLoginLogs />} />
               <Route path="permission-audit-logs" element={<PermissionAuditPage scope="admin" />} />

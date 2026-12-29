@@ -1,5 +1,6 @@
 import { canAccessRoute, can } from '../permissions.js';
 import {PaymentStatus,OrderStatus,RechargeOrderModal} from './RechargeShared.jsx';
+import {InvoiceRequestAction} from './InvoicePages.jsx';
 import RefundPanel,{RefundRequestAction} from './RefundPanel.jsx';
 import {parsePaymentStatus,amountFen,pointsEstimate,parseRechargeOrder,listRechargeOrders,channelLabel,canMockSimulate,verifiedCredit,requestForAttempt,requestPayload,loadAttempt,saveAttempt,clearAttempt,noOrderCreated,paymentError} from './recharge-policy.js';
 // 机构工作台页面（原创）
@@ -861,6 +862,7 @@ export function OrgRecharge() {
   }
   const refreshOrders=()=>{void paymentQ.reload().catch(()=>{});void orders.reload().catch(()=>{});void home.reload(true).catch(()=>{});setRefundRefresh(v=>v+1);};
   function refundChanged(record,fromRequest=false){if(!active.current||ownerRef.current!==owner||Number(record.org_id)!==Number(user?.org_id))return;const patch={refund_id:record.id,refund_status:record.status,can_request_refund:false};orders.setData(list.map(o=>o.id===record.order_id?{...o,...patch}:o));setPayOrder(o=>o?.id===record.order_id?{...o,...patch}:o);if(fromRequest){setRefundRefresh(v=>v+1);toast.success(record.status==='requested'&&record.points_state==='none'?'退款申请已保存，尚未冻结积分。':'同一订单已有退款记录，请以退款列表实际状态为准。');}void orders.reload(true).catch(()=>{});void home.reload(true).catch(()=>{});}
+  function invoiceChanged(record){if(!active.current||ownerRef.current!==owner||record.org_id!==Number(user?.org_id))return;const patch={invoice_id:record.id,invoice_status:record.status,can_request_invoice:false};orders.setData(list.map(o=>o.id===record.order_id?{...o,...patch}:o));setPayOrder(o=>o?.id===record.order_id?{...o,...patch}:o);toast.success('发票内部申请已保存，请在发票申请页面查看实际状态。');void orders.reload(true).catch(()=>{});}
   const notify=(message,tone)=>tone==='success'?toast.success(message):toast.error(message);
   return <>
     <PageHeader title="积分充值" icon={Wallet} sub="为机构积分账户充值。支付通道和兑换比例均由服务器确认；创建订单不会直接扣款。"/>
@@ -885,7 +887,7 @@ export function OrgRecharge() {
       {orders.error&&<div className="notice warn">订单列表未确认，请刷新核对。</div>}{invalidCount>0&&<div className="notice warn">{invalidCount} 条订单记录未能核对，暂不显示其支付操作，请联系平台。</div>}
       <DataTable loading={orders.loading} rows={list} emptyText="还没有充值订单" emptyDesc="请在已开放的支付通道中创建订单。" columns={[
         {key:'out_trade_no',title:'商户订单号',render:o=><span className="mono small">{o.out_trade_no}</span>},{key:'amount',title:'金额',render:o=><b className="mono">{fmtMoney(o.amount)}</b>},{key:'points',title:'订单锁定积分',render:o=><b className="mono">{fmtNum(o.points)}</b>},{key:'channel',title:'支付来源',render:o=><span className="small">{channelLabel(o)}</span>},{key:'status',title:'核验状态',render:o=><OrderStatus order={o}/>},{key:'created_at',title:'创建 / 支付时间',render:o=><div className="small muted">{fmtTime(o.created_at)}<br/>{o.paid_at?fmtTime(o.paid_at):'—'}</div>},
-        {key:'ops',title:'操作',render:o=><div className="actions"><Button variant="outline" type="button" size="sm" aria-label={`查看订单 ${o.out_trade_no}`} disabled={Boolean(busy)} onClick={()=>setPayOrder(o)}>查看订单</Button>{o.can_close&&<Button size="sm" variant="ghost" disabled={Boolean(busy)} onClick={()=>closeOrder(o)}>请求关闭</Button>}<RefundRequestAction order={o} paymentStatus={payment} user={user} disabled={Boolean(busy||orders.loading||orders.error)} onChanged={r=>refundChanged(r,true)}/></div>},
+        {key:'ops',title:'操作',render:o=><div className="actions"><Button variant="outline" type="button" size="sm" aria-label={`查看订单 ${o.out_trade_no}`} disabled={Boolean(busy)} onClick={()=>setPayOrder(o)}>查看订单</Button>{o.can_close&&<Button size="sm" variant="ghost" disabled={Boolean(busy)} onClick={()=>closeOrder(o)}>请求关闭</Button>}<RefundRequestAction order={o} paymentStatus={payment} user={user} disabled={Boolean(busy||orders.loading||orders.error)} onChanged={r=>refundChanged(r,true)}/><InvoiceRequestAction order={o} user={user} disabled={Boolean(busy||orders.loading||orders.error)} onChanged={invoiceChanged}/></div>},
       ]}/>
     </div>
     <RefundPanel scope="org" user={user} paymentStatus={payment} refreshNonce={refundRefresh} onChanged={refundChanged}/>

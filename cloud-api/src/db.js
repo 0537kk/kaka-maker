@@ -61,7 +61,7 @@ function migrateRbac(db) {
   db.exec('BEGIN IMMEDIATE');
   try {
     const version = Number(db.prepare('PRAGMA user_version').get().user_version);
-    if (version > 10) throw new Error('数据库版本超出当前服务端支持范围');
+    if (version > 11) throw new Error('数据库版本超出当前服务端支持范围');
     db.exec(fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8'));
     if (version === 0) {
       const columns = new Set(db.prepare('PRAGMA table_info(handoffs)').all().map(c => c.name));
@@ -181,6 +181,12 @@ function migrateRbac(db) {
         if(Number(db.prepare("SELECT COUNT(*) AS n FROM "+t).get().n)>0)throw new Error('退款迁移发现未验证的历史记录，请先人工核对备份：'+t);
       }
       db.exec('PRAGMA user_version = 10');
+    }
+    if(version<11){
+      for(const t of ['invoice_requests','invoice_evidence']){
+        if(Number(db.prepare("SELECT COUNT(*) AS n FROM "+t).get().n)>0)throw new Error('发票迁移发现未验证历史记录，请先人工核对备份：'+t);
+      }
+      db.exec('PRAGMA user_version = 11');
     }
     db.exec('COMMIT');
   } catch (err) {

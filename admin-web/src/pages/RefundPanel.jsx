@@ -40,7 +40,7 @@ export function RefundRequestAction({order,paymentStatus,user,onChanged,disabled
 }
 
 export default function RefundPanel({scope,user,paymentStatus,refreshNonce=0,onChanged}){
- const [state,setState]=useState(null),[loading,setLoading]=useState(true),[loadError,setLoadError]=useState(''),[filter,setFilter]=useState(''),[page,setPage]=useState(1),[dialog,setDialog]=useState(null),[busy,setBusy]=useState(''),[busyId,setBusyId]=useState(null),[confirmed,setConfirmed]=useState(false),[reason,setReason]=useState(''),[error,setError]=useState(''),[notice,setNotice]=useState('');
+ const [state,setState]=useState(null),[loading,setLoading]=useState(true),[loadError,setLoadError]=useState(''),[filter,setFilter]=useState(''),[page,setPage]=useState(1),[dialog,setDialog]=useState(null),[busy,setBusy]=useState(''),[busyId,setBusyId]=useState(null),[confirmed,setConfirmed]=useState(false),[invoiceFollowup,setInvoiceFollowup]=useState(false),[reason,setReason]=useState(''),[error,setError]=useState(''),[notice,setNotice]=useState('');
  const owner=ownerKey(user,scope),active=useRef(true),seq=useRef(0),ownerRef=useRef(owner),lock=useRef(false);ownerRef.current=owner;
  const live=(captured,n)=>active.current&&ownerRef.current===captured&&(n===undefined||seq.current===n);
  const visible=state?.owner===owner?state:null,rows=visible?.rows||[],total=visible?.total||0,invalidCount=visible?.invalidCount||0;
@@ -59,21 +59,21 @@ export default function RefundPanel({scope,user,paymentStatus,refreshNonce=0,onC
    finally{if(live(captured,n))setLoading(false);}
  }
  useEffect(()=>{active.current=true;return()=>{active.current=false;seq.current++;};},[]);
- useEffect(()=>{setDialog(null);setConfirmed(false);setReason('');setNotice('');setError('');},[owner]);
+ useEffect(()=>{setDialog(null);setConfirmed(false);setInvoiceFollowup(false);setReason('');setNotice('');setError('');},[owner]);
  useEffect(()=>{if(owner)void load();},[owner,filter,page,refreshNonce]);
  function changeFilter(value){if(lock.current)return;setFilter(value);setPage(1);setDialog(null);setError('');setNotice('');}
  const findRow=id=>rows.find(x=>x.id===id);
  const selected=dialog?findRow(dialog.id):null;
  const allowed=(row,kind)=>Boolean(row&&refundActions(row,paymentStatus,user,scope)[kind]);
- function begin(row,kind){if(lock.current||loading||!allowed(row,kind))return;setDialog({id:row.id,kind});setReason('');setConfirmed(false);setError('');setNotice('');}
- function cancel(){if(lock.current)return;setDialog(null);setReason('');setConfirmed(false);setError('');}
+ function begin(row,kind){if(lock.current||loading||!allowed(row,kind))return;setDialog({id:row.id,kind});setReason('');setConfirmed(false);setInvoiceFollowup(false);setError('');setNotice('');}
+ function cancel(){if(lock.current)return;setDialog(null);setReason('');setConfirmed(false);setInvoiceFollowup(false);setError('');}
  async function mutate(row,kind){
    const fresh=findRow(row?.id);if(lock.current||loading||!fresh||!allowed(fresh,kind))return;
-   if((kind==='approve'||kind==='retry')&&!confirmed||kind==='reject'&&!validReason(reason))return;
-   const captured=owner;lock.current=true;setBusy(kind);setBusyId(fresh.id);setConfirmed(false);setError('');setNotice('');
+   if((kind==='approve'||kind==='retry')&&!confirmed||kind==='approve'&&fresh.invoice_followup_required&&!invoiceFollowup||kind==='reject'&&!validReason(reason))return;
+   const captured=owner;lock.current=true;setBusy(kind);setBusyId(fresh.id);setConfirmed(false);setInvoiceFollowup(false);setError('');setNotice('');
    try{
      const action=kind==='retry'?'reconcile':kind;
-     const body=kind==='approve'?{confirm:true}:kind==='reject'?{reason:reason.trim()}:kind==='retry'?{retry_create:true}:{};
+     const body=kind==='approve'?{confirm:true,...(fresh.invoice_followup_required&&invoiceFollowup?{confirm_invoice_followup:true}:{})}:kind==='reject'?{reason:reason.trim()}:kind==='retry'?{retry_create:true}:{};
      const reply=await api(`${readPath}/${fresh.id}/${action}`,{method:'POST',body});if(!live(captured))return;
      const actual=verifyRefundUpdate(reply?.data,fresh);
      if(kind==='approve'&&actual.status==='requested'||kind==='reject'&&actual.status!=='rejected')throw Error('审批结果尚未确认。');
@@ -85,13 +85,13 @@ export default function RefundPanel({scope,user,paymentStatus,refreshNonce=0,onC
      else if(actual.points_state==='held')setNotice('退款记录已更新；对应积分处于冻结状态，退款结果仍待可信核验。');
      else setNotice('退款记录已由服务端更新。');
      void Promise.resolve(onChanged?.(actual)).catch(()=>{});await load();
-   }catch(e){if(live(captured)){setError(refundFailure(e));setConfirmed(false);await load();}}
+   }catch(e){if(live(captured)){setError(refundFailure(e));setConfirmed(false);setInvoiceFollowup(false);await load();}}
    finally{lock.current=false;if(live(captured)){setBusy('');setBusyId(null);}}
  }
  if(!owner)return null;
  const dialogKind=dialog?.kind,title=dialogKind==='approve'?'确认审批全额原路退款':dialogKind==='reject'?'驳回退款申请':'确认恢复原退款单';
  const dialogText=dialogKind==='approve'?'批准后将冻结该充值订单对应的全部积分，并向微信发起真实全额原路退款请求。不能自动判断资金已到账，最终结果须由服务端独立签名查询确认。':dialogKind==='reject'?'驳回仅拒绝当前退款申请，不会发起退款或冻结、扣除积分。原因仅供机构与平台内部核对。':'恢复仅重试原退款单号；只有服务端签名查询确认符合恢复条件才可请求微信，绝不会自动创建另一笔退款或释放积分。';
- const submitEnabled=Boolean(selected&&!loading&&!busy&&allowed(selected,dialogKind)&&(dialogKind==='reject'?validReason(reason):confirmed));
+ const submitEnabled=Boolean(selected&&!loading&&!busy&&allowed(selected,dialogKind)&&(dialogKind==='reject'?validReason(reason):confirmed)&&(!(dialogKind==='approve'&&selected.invoice_followup_required)||invoiceFollowup));
  return <section className="card pad-0" style={{marginTop:18}} data-testid="refund-list">
    <div className="row between wrap" style={{padding:'15px 16px',gap:8}}><div><h3 style={{fontSize:15}}><Receipt size={16} style={{verticalAlign:-2,color:'var(--primary)',marginRight:5}}/>{scope==='org'?'我的机构退款记录':'充值退款审批与核验'}</h3><p className="small muted" style={{margin:'5px 0 0'}}>仅支持真实微信 Native 已核验订单的全额原路退款。开发模拟和历史未核验订单不支持退款。</p></div><div className="row wrap" style={{gap:7}}><Badge dot tone={refundGate(paymentStatus)?'green':'gray'}>{refundGate(paymentStatus)?'真实退款已开放':'暂停新申请 / 审批 / 恢复'}</Badge><Button size="sm" type="button" variant="outline" icon={RefreshCw} disabled={Boolean(busy)} loading={loading} onClick={()=>{setNotice('');setError('');void load();}}>刷新退款记录</Button></div></div>
    <div style={{padding:'0 16px 12px'}}><RefundNotice>待审批、已驳回均不冻结积分；审批受理后的处理中、未知、查无记录或异常仍保持冻结。仅服务端独立签名查询确认退款完成才扣除对应积分；无冲突的确认关单才释放冻结积分。微信证据冲突时联系平台人工核对，不会自动重复扣除或释放。查询不发起新退款。</RefundNotice>
@@ -100,7 +100,7 @@ export default function RefundPanel({scope,user,paymentStatus,refreshNonce=0,onC
     {loading&&!visible?<Loading text="正在读取退款记录…"/>:<DataTable rows={rows} emptyText="暂时没有退款记录" columns={[
       {key:'order',title:'原充值 / 退款单号',render:r=><div className="small mono" style={{overflowWrap:'anywhere'}}><b>{r.out_trade_no}</b><br/>{r.out_refund_no?`退款单：${r.out_refund_no}`:'未生成退款单号'}{scope==='admin'&&<div className="muted">机构 #{r.org_id}</div>}</div>},
       {key:'amount',title:'全额原路退款',render:r=><b className="mono">{refundMoney(r.amount_fen)}</b>},
-      {key:'status',title:'退款状态',render:r=><div data-testid={`refund-status-${r.id}`}><Badge dot tone={r.manual_review?'amber':r.status==='completed'?'green':r.status==='closed'||r.status==='rejected'?'gray':'amber'}>{refundStatusLabel(r)}</Badge>{r.provider_status&&<div className="small muted">供应商：{r.provider_status}（不单独作为到账确认）</div>}</div>},
+      {key:'status',title:'退款状态',render:r=><div data-testid={`refund-status-${r.id}`}><Badge dot tone={r.manual_review?'amber':r.status==='completed'?'green':r.status==='closed'||r.status==='rejected'?'gray':'amber'}>{refundStatusLabel(r)}</Badge>{r.provider_status&&<div className="small muted">供应商：{r.provider_status}（不单独作为到账确认）</div>}{r.invoice_followup_required&&<div className="small" style={{color:'#93610b'}}>已登记外部发票 · 退款涉及人工税务跟进</div>}</div>},
       {key:'points',title:'积分状态',render:r=><div data-testid={`refund-points-${r.id}`} className="small" style={{color:r.points_state==='held'?'#93610b':undefined}}><b>{refundPointsLabel(r)}</b><div className="muted">订单对应 {fmtNum(r.points)} 积分</div></div>},
       {key:'reason',title:'内部申请 / 审核说明',render:r=><div className="small" style={{maxWidth:180,overflowWrap:'anywhere',whiteSpace:'pre-wrap'}}>{r.reason||'—'}{r.reject_reason&&<div className="muted">驳回：{r.reject_reason}</div>}</div>},
       {key:'date',title:'申请 / 核验时间',render:r=><div className="small muted">{fmtTime(r.requested_at)}{r.approved_at&&<div>审批 {fmtTime(r.approved_at)}</div>}{r.completed_at&&<div>{r.manual_review?'账本结算':'完成'} {fmtTime(r.completed_at)}</div>}</div>},
@@ -110,6 +110,7 @@ export default function RefundPanel({scope,user,paymentStatus,refreshNonce=0,onC
    </div>
    {dialog&&<div data-testid={`refund-${dialogKind}-dialog`}><Modal open title={title} width={520} onClose={cancel} footer={<><Button variant="outline" disabled={Boolean(busy)} onClick={cancel}>取消</Button><Button variant={dialogKind==='approve'||dialogKind==='retry'?'danger':'primary'} loading={busy===dialogKind} disabled={!submitEnabled} onClick={()=>mutate(selected,dialogKind)}>{dialogKind==='approve'?'确认审批并退款':dialogKind==='reject'?'确认驳回':'确认恢复退款'}</Button></>}>
       {selected?<RefundFacts item={selected}/>:null}<RefundNotice>{dialogText}</RefundNotice>
+      {dialogKind==='approve'&&selected?.invoice_followup_required&&<><RefundNotice error>此订单有已登记外部发票。退款不会自动红冲、作废或完成税务更正；请在实际外部渠道办理并登记实际凭证。</RefundNotice><Check checked={invoiceFollowup} disabled={Boolean(busy||loading)} label="确认已知需人工跟进发票税务处理" onChange={setInvoiceFollowup}/></>}
       {selected?.reason&&<div className="small" style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>申请说明：{selected.reason}</div>}
       {error&&<div className="login-err" role="alert">{error}</div>}
       {!selected||(!loading&&!busy&&!allowed(selected,dialogKind))?<RefundNotice error>当前记录或退款通道已变化，请刷新并重新选择，不会自动提交。</RefundNotice>:null}

@@ -18,6 +18,7 @@ import aiRoutes from './routes/ai.js';
 import { runtimeConfigForClient } from './ai-provider.js';
 import { HttpError } from './crud.js';
 import { registerPaymentRoutes } from './routes/payments.js';
+import { registerInvoiceRoutes } from './routes/invoices.js';
 import { registerCourseRoutes } from './routes/courses.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -84,6 +85,7 @@ export async function buildApp({ db, cloudDir = CLOUD_DIR, logger = false, payme
     await adminRoutes(instance, { db: database });
     await orgRoutes(instance, { db: database });
     await registerPaymentRoutes(instance,{db:database,paymentFetchImpl});
+    await registerInvoiceRoutes(instance,{db:database});
     await worksRoutes(instance, { db: database, cloudDir });
     await assignmentRoutes(instance, { db: database, cloudDir });
     await knowledgeRoutes(instance,{db:database});

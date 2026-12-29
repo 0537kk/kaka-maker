@@ -290,3 +290,27 @@ CREATE TABLE IF NOT EXISTS refund_hold_receipts (
 CREATE TABLE IF NOT EXISTS wechat_refund_notifications (
  event_id TEXT PRIMARY KEY, refund_id INTEGER NOT NULL, provider_refund_id TEXT NOT NULL, event_type TEXT NOT NULL, received_at TEXT NOT NULL
 );
+
+-- v11 internal invoice workflow. External invoice numbers/evidence are entered
+-- explicitly; no tax issuance, validation or external delivery is implied.
+CREATE TABLE IF NOT EXISTS invoice_requests (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, order_id INTEGER NOT NULL, org_id INTEGER NOT NULL, requested_by INTEGER NOT NULL,
+ request_digest TEXT NOT NULL, out_trade_no TEXT NOT NULL, transaction_id TEXT NOT NULL,
+ app_id TEXT NOT NULL, merchant_id TEXT NOT NULL, amount_fen INTEGER NOT NULL CHECK(amount_fen>0),
+ buyer_title TEXT NOT NULL, taxpayer_id TEXT NOT NULL, invoice_kind TEXT NOT NULL CHECK(invoice_kind='ordinary'), remark TEXT NOT NULL DEFAULT '',
+ status TEXT NOT NULL CHECK(status IN ('pending','approved','rejected','withdrawn','cancelled','issued','corrected')),
+ revision INTEGER NOT NULL DEFAULT 1 CHECK(revision>=1), requested_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+ reviewed_by INTEGER, reviewed_at TEXT, review_reason TEXT, withdrawn_by INTEGER, withdrawn_at TEXT, withdraw_reason TEXT,
+ cancelled_by INTEGER, cancelled_at TEXT, cancel_reason TEXT,
+ issued_by INTEGER, issued_at TEXT, actual_invoice_no TEXT, invoice_code TEXT, medium TEXT, issuer_title TEXT, actual_identity TEXT UNIQUE,
+ corrected_by INTEGER, corrected_at TEXT, correction_method TEXT, actual_reference TEXT, correction_identity TEXT UNIQUE, correction_reason TEXT,
+ UNIQUE(org_id,request_digest)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_invoice_active_order ON invoice_requests(order_id) WHERE status IN ('pending','approved','issued','corrected');
+CREATE INDEX IF NOT EXISTS idx_invoice_org_status ON invoice_requests(org_id,status,id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_invoice_correction_reference ON invoice_requests(actual_reference) WHERE actual_reference IS NOT NULL;
+CREATE TABLE IF NOT EXISTS invoice_evidence (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, invoice_id INTEGER NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('issued','red','void')),
+ sha256 TEXT NOT NULL UNIQUE, size_bytes INTEGER NOT NULL CHECK(size_bytes>0 AND size_bytes<=5242880),
+ pdf_blob BLOB NOT NULL, created_by INTEGER NOT NULL, created_at TEXT NOT NULL, UNIQUE(invoice_id,kind)
+);

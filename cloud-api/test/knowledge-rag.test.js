@@ -120,7 +120,7 @@ test('v3 migration preserves real old documents, gives them default-off permissi
  db.exec('DROP INDEX IF EXISTS idx_knowledge_scope; DROP INDEX IF EXISTS idx_knowledge_docs_kb;');
  for(const col of ['agent_enabled','student_visible','student_approved_at','student_approved_by','revision'])db.exec('ALTER TABLE knowledge_bases DROP COLUMN '+col);
  db.exec('ALTER TABLE knowledge_docs DROP COLUMN revision; PRAGMA user_version=3');db.close();
- db=openDb(file);assert.equal(row(db,'PRAGMA user_version').user_version,10);
+ db=openDb(file);assert.equal(row(db,'PRAGMA user_version').user_version,11);
  assert.deepEqual([row(db,'SELECT agent_enabled FROM knowledge_bases WHERE id=?',[kb]).agent_enabled,row(db,'SELECT student_visible FROM knowledge_bases WHERE id=?',[kb]).student_visible,row(db,'SELECT content FROM knowledge_docs WHERE id=?',[doc]).content],[0,0,'Unchanged original text']);
  db.exec("UPDATE knowledge_bases SET agent_enabled=1,student_visible=1,student_approved_at='unverified',student_approved_by=999; PRAGMA user_version=3");db.close();
  db=openDb(file);assert.equal(row(db,'SELECT agent_enabled FROM knowledge_bases WHERE id=?',[kb]).agent_enabled,0);assert.equal(row(db,'SELECT student_visible FROM knowledge_bases WHERE id=?',[kb]).student_visible,0);assert.equal(row(db,'SELECT content FROM knowledge_docs WHERE id=?',[doc]).content,'Unchanged original text');db.close();

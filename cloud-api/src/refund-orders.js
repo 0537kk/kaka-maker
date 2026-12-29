@@ -6,6 +6,7 @@ import {row,rows,run,tx,now,insertRow,addPoints} from './db.js';
 import {HttpError} from './crud.js';
 import {auditAction} from './permissions.js';
 import {getPaymentConfig,paymentStatus,createWechatPayClient} from './wechat-pay-service.js';
+import {assertRefundInvoiceAllowed,refundInvoiceFollowup,canRequestRefundWithInvoice} from './invoice-orders.js';
 
 const LEASE=120000,TERMINAL=new Set(['completed','closed']),ACTIVE=new Set(['processing','unknown','not_found','abnormal']);
 const err=(status,message,code)=>new HttpError(status,message,code);
@@ -63,10 +64,10 @@ function heldReceipt(db,r){
 }
 function busy(r){return Number(r.operation_until_ms||0)>Date.now();}
 function retryEligible(r){return ACTIVE.has(r.status)&&r.points_state==='held'&&validId(r.out_refund_no)&&!r.provider_refund_id&&!r.provider_status&&!r.retry_blocked;}
-function dto(r,c=getPaymentConfig(),admin=false){
+function dto(r,c=getPaymentConfig(),admin=false,db=null){
  if(!r)return null;
  const real=configMatches(r,c),allowed=real&&enabled(c),active=ACTIVE.has(r.status)&&r.points_state==='held',free=!busy(r);
- return {id:r.id,order_id:r.order_id,org_id:r.org_id,out_trade_no:r.out_trade_no,amount_fen:r.amount_fen,points:r.points,out_refund_no:r.out_refund_no??null,
+ return {id:r.id,order_id:r.order_id,org_id:r.org_id,invoice_followup_required:refundInvoiceFollowup(db,r),out_trade_no:r.out_trade_no,amount_fen:r.amount_fen,points:r.points,out_refund_no:r.out_refund_no??null,
   provider_refund_id:r.provider_refund_id??null,status:r.status,points_state:r.points_state,frozen_points:r.points_state==='held'?r.points:0,
   provider_status:r.provider_status??null,abnormal_seen:!!r.abnormal_seen,manual_review:!!(r.closed_seen&&(r.abnormal_seen||r.success_seen)),requested_at:r.requested_at,approved_at:r.approved_at??null,completed_at:r.completed_at??null,closed_at:r.closed_at??null,rejected_at:r.rejected_at??null,updated_at:r.updated_at,
   reason:r.reason||'',reject_reason:r.reject_reason??null,can_approve:admin&&allowed&&r.status==='requested',can_reject:admin&&r.status==='requested',
@@ -75,7 +76,7 @@ function dto(r,c=getPaymentConfig(),admin=false){
 export function refundOrderSummary(db,o,c,admin=false){
  const r=db&&row(db,'SELECT id,status FROM recharge_refunds WHERE order_id=?',[o.id]);
  let can=false;
- if(db&&!admin&&!r&&enabled(c)){try{paidProof(db,o,c,{newRequest:true});can=true;}catch{/* no guessed eligibility */}}
+ if(db&&!admin&&!r&&enabled(c)&&canRequestRefundWithInvoice(db,o.id)){try{paidProof(db,o,c,{newRequest:true});can=true;}catch{/* no guessed eligibility */}}
  return {can_request_refund:can,refund_id:r?.id??null,refund_status:r?.status??null};
 }
 function scoped(db,req,id,admin=false){
@@ -190,7 +191,7 @@ export function listRefunds(db,req,admin=false){
  if(q.order_id!==undefined){where.push('order_id=?');params.push(idValue(q.order_id));}
  if(q.status!==undefined){where.push('status=?');params.push(String(q.status).slice(0,30));}
  const w=where.length?'WHERE '+where.join(' AND '):'',page=Math.max(1,Math.min(1000000,Math.trunc(Number(q.page)||1))),size=Math.max(1,Math.min(200,Math.trunc(Number(q.page_size)||50))),config=getPaymentConfig();
- return {data:rows(db,'SELECT * FROM recharge_refunds '+w+' ORDER BY id DESC LIMIT ? OFFSET ?',[...params,size,(page-1)*size]).map(r=>dto(r,config,admin)),total:row(db,'SELECT COUNT(*) n FROM recharge_refunds '+w,params).n,page,page_size:size};
+ return {data:rows(db,'SELECT * FROM recharge_refunds '+w+' ORDER BY id DESC LIMIT ? OFFSET ?',[...params,size,(page-1)*size]).map(r=>dto(r,config,admin,db)),total:row(db,'SELECT COUNT(*) n FROM recharge_refunds '+w,params).n,page,page_size:size};
 }
 export function createRefundManager(db,{fetchImpl}={}){
  const client=c=>createWechatPayClient({config:c,...(fetchImpl?{fetchImpl}:{})});
@@ -242,20 +243,22 @@ export function createRefundManager(db,{fetchImpl}={}){
    const reason=reasonValue(b.reason),config=getPaymentConfig();
    return tx(db,()=>{
     const o=getOrder(db,idValue(orderId));check(o&&o.org_id===Number(req.user.org_id),404,'充值订单不存在','not_found');
-    const previous=row(db,'SELECT * FROM recharge_refunds WHERE order_id=?',[o.id]);if(previous)return {fresh:false,data:dto(previous,config)};
-    paidProof(db,o,config,{newRequest:true});
+    const previous=row(db,'SELECT * FROM recharge_refunds WHERE order_id=?',[o.id]);if(previous)return {fresh:false,data:dto(previous,config,false,db)};
+    paidProof(db,o,config,{newRequest:true});assertRefundInvoiceAllowed(db,o.id);
     const id=insertRow(db,'recharge_refunds',{order_id:o.id,org_id:o.org_id,amount_fen:o.amount_fen,points:o.points,out_trade_no:o.out_trade_no,transaction_id:o.transaction_id,app_id:o.app_id,merchant_id:o.merchant_id,requested_by:req.user.id,status:'requested',points_state:'none',reason,requested_at:now(),updated_at:now()});
     auditAction(db,req,{action:'billing.refund.request',target_type:'refund',target_id:id,org_id:o.org_id,detail:{amount_fen:o.amount_fen,points:o.points}});
-    return {fresh:true,data:dto(get(db,id),config)};
+    return {fresh:true,data:dto(get(db,id),config,false,db)};
    });
   },
   async approve(req,id,b){
-   check(plain(b)&&Object.keys(b).length===1&&b.confirm===true,400,'审批须明确确认全额原路退款及对应积分冻结','refund_confirmation_required');
+   check(plain(b)&&Object.keys(b).every(k=>['confirm','confirm_invoice_followup'].includes(k))&&b.confirm===true&&(!Object.hasOwn(b,'confirm_invoice_followup')||typeof b.confirm_invoice_followup==='boolean'),400,'审批须明确确认全额原路退款及对应积分冻结','refund_confirmation_required');
    const config=getPaymentConfig();
    const result=tx(db,()=>{
     const r=scoped(db,req,id,true);
     if(r.status!=='requested'){check(r.approved_by!=null,409,'该退款不是待审批状态','invalid_state');return {r,token:null};}
     const {org}=refundProof(db,r,config,true);
+    const followup=assertRefundInvoiceAllowed(db,r.order_id);
+    check(!followup||b.confirm_invoice_followup===true,409,'原订单已实际开具发票，须确认后续人工税务跟进','invoice_followup_confirmation_required');
     check(r.points_state==='none'&&!r.out_refund_no&&!row(db,'SELECT refund_id FROM refund_hold_receipts WHERE refund_id=?',[r.id])&&!row(db,"SELECT id FROM point_ledger WHERE ref_type='refund' AND ref_id=?",[r.id]),409,'退款冻结凭据已存在，请人工核对','refund_hold_invalid');
     check(Number.isSafeInteger(org.balance_points)&&org.balance_points>=r.points,402,'机构可用积分不足，未审批或冻结，请补足积分后再审批','insufficient_points');
     let no;do{no='KR'+crypto.randomBytes(15).toString('hex');}while(row(db,'SELECT id FROM recharge_refunds WHERE out_refund_no=?',[no]));
@@ -264,11 +267,11 @@ export function createRefundManager(db,{fetchImpl}={}){
     const l=row(db,"SELECT id FROM point_ledger WHERE ref_type='refund' AND ref_id=? AND kind='refund_hold'",[r.id]);
     insertRow(db,'refund_hold_receipts',{refund_id:r.id,org_id:r.org_id,points:r.points,hold_ledger_id:l.id,created_at:stamp});
     run(db,"UPDATE recharge_refunds SET status='processing',points_state='held',approved_by=?,approved_at=?,updated_at=?,out_refund_no=?,operation_token=?,operation_until_ms=? WHERE id=? AND status='requested'",[req.user.id,stamp,stamp,no,token,Date.now()+LEASE,r.id]);
-    auditAction(db,req,{action:'billing.refund.approve',target_type:'refund',target_id:r.id,org_id:r.org_id,detail:{amount_fen:r.amount_fen,held_points:r.points}});
+    auditAction(db,req,{action:'billing.refund.approve',target_type:'refund',target_id:r.id,org_id:r.org_id,detail:{amount_fen:r.amount_fen,held_points:r.points,invoice_followup_confirmed:followup}});
     return {r:get(db,r.id),token};
    });
    if(result.token)try{await submit(result.r,result.token);}finally{release(db,result.r.id,result.token);}
-   return dto(get(db,result.r.id),getPaymentConfig(),true);
+   return dto(get(db,result.r.id),getPaymentConfig(),true,db);
   },
   reject(req,id,b){
    check(plain(b)&&Object.keys(b).length===1,400,'拒绝退款须说明原因','invalid_request');const reason=reasonValue(b.reason,true);
@@ -277,21 +280,21 @@ export function createRefundManager(db,{fetchImpl}={}){
     check(r.status==='requested'&&r.points_state==='none',409,'仅未审批退款申请可以拒绝','invalid_state');
     run(db,"UPDATE recharge_refunds SET status='rejected',rejected_by=?,rejected_at=?,updated_at=?,reject_reason=? WHERE id=? AND status='requested'",[req.user.id,now(),now(),reason,r.id]);
     auditAction(db,req,{action:'billing.refund.reject',target_type:'refund',target_id:r.id,org_id:r.org_id});
-    return dto(get(db,r.id),getPaymentConfig(),true);
+    return dto(get(db,r.id),getPaymentConfig(),true,db);
    });
   },
   async reconcile(req,id,b={},admin=false){
    check(plain(b)&&Object.keys(b).every(k=>k==='retry_create')&&(!Object.hasOwn(b,'retry_create')||typeof b.retry_create==='boolean'),400,'退款核对参数不合法','invalid_request');
    check(admin||!b.retry_create,403,'机构只能查单，只有平台管理员可以明确重试原退款号','forbidden');
    const r=scoped(db,req,id,admin);
-   if(TERMINAL.has(r.status)){heldReceipt(db,r);return dto(r,getPaymentConfig(),admin);}
+   if(TERMINAL.has(r.status)){heldReceipt(db,r);return dto(r,getPaymentConfig(),admin,db);}
    check(ACTIVE.has(r.status)&&r.points_state==='held'&&r.out_refund_no,409,'仅已审批冻结积分的退款可向微信核对','invalid_state');
    const c=getPaymentConfig();requireConfig(r,c,b.retry_create===true);
    const token=acquire(db,r.id);check(token,409,'退款正在核对中，请稍后再试','refund_operation_in_progress');
    try{await reconcileRemote(r,token,req,{retryCreate:b.retry_create===true});}finally{release(db,r.id,token);}
-   return dto(get(db,r.id),getPaymentConfig(),admin);
+   return dto(get(db,r.id),getPaymentConfig(),admin,db);
   },
-  get(req,id,admin=false){return dto(scoped(db,req,id,admin),getPaymentConfig(),admin);},
+  get(req,id,admin=false){return dto(scoped(db,req,id,admin),getPaymentConfig(),admin,db);},
   async notify(headers,raw){
    const c=getPaymentConfig();check(paymentStatus(c).mode==='wechat'&&paymentStatus(c).available,503,'微信支付配置不可用','payment_unavailable');
    const event=await client(c).verifyRefundNotification(headers,raw);

@@ -4,6 +4,7 @@ import {AlertTriangle,CheckCircle2,Clock,Copy,Info,RefreshCw,Wallet} from 'lucid
 import {Badge,Button,Modal} from '../components.jsx';
 import {fmtMoney,fmtNum,fmtTime} from '../api.js';
 import {safeWechatPayUrl,channelLabel,orderStateLabel,canMockSimulate,verifiedCredit} from './recharge-policy.js';
+import {INVOICE_LABELS} from './invoice-policy.js';
 import {refundGate,refundStatusLabel} from './refund-policy.js';
 
 export function PaymentStatus({status,loading,error,onRefresh}){
@@ -13,7 +14,7 @@ export function PaymentStatus({status,loading,error,onRefresh}){
 }
 export function OrderStatus({order}){
  const label=orderStateLabel(order),verifiedPaid=verifiedCredit(order),mock=order.channel==='mock';
- return <div><Badge dot tone={verifiedPaid?'green':order.status==='pending'||order.payment_state==='review_required'||order.provider_trade_state==='REFUND'?'amber':'gray'}>{verifiedPaid?(mock?'模拟已入账':'已核验支付成功'):label}</Badge>{order.payment_state==='legacy_unverified'&&order.status==='paid'?<span className="small muted"> 历史状态：已支付</span>:null}{order.refund_status&&<div className="small muted" style={{marginTop:4}}>退款：{refundStatusLabel({status:order.refund_status})}</div>}</div>;
+ return <div><Badge dot tone={verifiedPaid?'green':order.status==='pending'||order.payment_state==='review_required'||order.provider_trade_state==='REFUND'?'amber':'gray'}>{verifiedPaid?(mock?'模拟已入账':'已核验支付成功'):label}</Badge>{order.payment_state==='legacy_unverified'&&order.status==='paid'?<span className="small muted"> 历史状态：已支付</span>:null}{order.refund_status&&<div className="small muted" style={{marginTop:4}}>退款：{refundStatusLabel({status:order.refund_status})}</div>}{order.invoice_status&&<div className="small muted" style={{marginTop:4}}>发票：{INVOICE_LABELS[order.invoice_status]||'状态未确认'}</div>}</div>;
 }
 function LocalQr({url}){
  const safe=safeWechatPayUrl(url),[image,setImage]=useState(null),[failed,setFailed]=useState(false),seq=useRef(0);

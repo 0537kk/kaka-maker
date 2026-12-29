@@ -6,6 +6,7 @@ import {HttpError} from './crud.js';
 import {auditAction} from './permissions.js';
 import {getPaymentConfig,paymentStatus,createWechatPayClient} from './wechat-pay-service.js';
 import {refundOrderSummary} from './refund-orders.js';
+import {invoiceOrderSummary} from './invoice-orders.js';
 const MAX_FEN=10000000,MIN_FEN=1,LEASE_MS=120000;
 const KEY=/^[A-Za-z0-9_-]{16,128}$/,TRADE_NO=/^[A-Za-z0-9_-]{6,32}$/,TRANSACTION=/^[A-Za-z0-9_-]{1,64}$/;
 const REQUEST_FIELDS=['amount','pay_method','idempotency_key'];
@@ -53,7 +54,7 @@ export function rechargeDto(o,c=getPaymentConfig(),admin=false,db=null){
  const canRetry=real&&retryEligible(o)&&!busy;
  return {id:o.id,org_id:o.org_id,user_id:o.user_id,amount:o.amount,amount_fen:o.amount_fen??null,points:o.points,points_per_yuan:o.points_per_yuan??null,status:o.status,pay_method:o.pay_method,channel:o.channel,out_trade_no:o.out_trade_no,created_at:o.created_at,paid_at:o.paid_at,closed_at:o.closed_at??null,updated_at:o.updated_at??null,payment_state:o.checkout_version===1?o.payment_state:'legacy_unverified',provider_trade_state:o.provider_trade_state??null,transaction_id:o.checkout_version===1?o.transaction_id??null:null,
   code_url:!admin&&real&&pending&&o.payment_state==='awaiting_payment'&&validCodeUrl(o.code_url)?o.code_url:null,
-  can_simulate:mock&&pending&&!busy,can_reconcile:real&&['pending','paid'].includes(o.status)&&!busy,can_close:pending&&(real||mock)&&!busy&&o.payment_state!=='review_required',can_retry:canRetry&&!admin,...refundOrderSummary(db,o,c,admin)};
+  can_simulate:mock&&pending&&!busy,can_reconcile:real&&['pending','paid'].includes(o.status)&&!busy,can_close:pending&&(real||mock)&&!busy&&o.payment_state!=='review_required',can_retry:canRetry&&!admin,...refundOrderSummary(db,o,c,admin),...invoiceOrderSummary(db,o,admin)};
 }
 function loadScoped(db,req,id,admin=false){
  const o=getOrder(db,allowedId(id));
