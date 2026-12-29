@@ -142,10 +142,10 @@ function refundVideo(db, job, reason) {
   });
 }
 
-/** 查询上游异步任务；只允许查询本机构任务。失败只退一次积分。 */
-export async function pollVideo(db, { orgId, taskId }) {
-  const job = row(db, 'SELECT * FROM ai_media_jobs WHERE id = ? AND org_id = ?', [Number(taskId), orgId]);
-  if (!job) throw new HttpError(404, '视频任务不存在', 'task_not_found');
+/** 查询上游异步任务；只允许发起人在本机构查询自己的任务，课堂令牌也必须匹配课堂。失败只退一次积分。 */
+export async function pollVideo(db, { orgId, userId, meetingId=null, taskId }) {
+  const job = row(db, 'SELECT j.*, u.meeting_id FROM ai_media_jobs j LEFT JOIN usage_records u ON u.id=j.usage_id AND u.org_id=j.org_id AND u.user_id=j.user_id WHERE j.id=? AND j.org_id=? AND j.user_id=?', [Number(taskId), orgId,userId]);
+  if (!job || (meetingId!==null && Number(job.meeting_id)!==Number(meetingId))) throw new HttpError(404, '视频任务不存在', 'task_not_found');
   // 查询已受理的任务只依赖提交时的供应商与任务编号。管理员之后改模型映射，
   // 不应让已预扣积分的任务失去查询与退款路径。
   const providerState = getProviderState(db, job.provider);

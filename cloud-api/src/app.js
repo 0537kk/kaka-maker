@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openDb, CLOUD_DIR } from './db.js';
-import { guard } from './auth.js';
+import { guard, assertAuthConfig } from './auth.js';
 import authRoutes from './routes/auth.js';
 import adminRoutes from './routes/admin.js';
 import orgRoutes from './routes/org.js';
@@ -24,7 +24,7 @@ export function stripSecrets(value) {
   if (value && typeof value === 'object') {
     const out = {};
     for (const [k, v] of Object.entries(value)) {
-      if (['password_hash', 'api_key', 'api_key_enc', 'key_enc', 'secret_key', 'private_key'].includes(k)) continue;
+      if (['password_hash', 'api_key', 'api_key_enc', 'key_enc', 'secret_key', 'private_key', 'token_version'].includes(k)) continue;
       out[k] = stripSecrets(v);
     }
     return out;
@@ -33,8 +33,9 @@ export function stripSecrets(value) {
 }
 
 export async function buildApp({ db, cloudDir = CLOUD_DIR, logger = false } = {}) {
+  assertAuthConfig();
   const database = db || openDb();
-  const app = Fastify({ logger, bodyLimit: 32 * 1024 * 1024, trustProxy: true });
+  const app = Fastify({ logger, bodyLimit: 32 * 1024 * 1024, trustProxy: process.env.KAKA_TRUST_PROXY === 'true' });
 
   await app.register(cors, {
     origin: true,
@@ -72,8 +73,8 @@ export async function buildApp({ db, cloudDir = CLOUD_DIR, logger = false } = {}
     // 课程内容：机构侧 / 平台侧
     // 课程中心面向机构内所有已登录角色：学员可以浏览学习，教师可查看备课提示词，管理员可维护课包。
     // 写权限在 routes/courses.js 内按角色与课程来源再做细分校验。
-    registerCourseRoutes(instance, database, { base: '/api/org', preHandler: guard(database, ['org_admin', 'teacher', 'student']), scope: 'org' });
-    registerCourseRoutes(instance, database, { base: '/api/admin', preHandler: guard(database, ['platform_admin']), scope: 'platform' });
+    registerCourseRoutes(instance, database, { base: '/api/org', preHandler: guard(database, ['org_admin', 'teacher', 'student'], 'course.read'), scope: 'org' });
+    registerCourseRoutes(instance, database, { base: '/api/admin', preHandler: guard(database, ['platform_admin'], 'course.read'), scope: 'platform' });
     await adminRoutes(instance, { db: database });
     await orgRoutes(instance, { db: database });
     await worksRoutes(instance, { db: database, cloudDir });

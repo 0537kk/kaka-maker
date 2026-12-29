@@ -1,24 +1,68 @@
 // 平台管理端 /api/admin/*（平台超管）
 import { rows, row, run, tx, now, insertRow, updateRow, parseJson, addPoints } from '../db.js';
-import { guard, hashPassword, publicUser } from '../auth.js';
+import { guard, hashPassword, publicUser, validNewPassword } from '../auth.js';
+import { ROLE_PERMISSIONS, ACCOUNT_STATUSES, ORG_STATUSES, auditAction } from '../permissions.js';
 import { HttpError, registerCrud, boolInt } from '../crud.js';
 import { payRechargeOrder } from '../billing.js';
 import { publicProviderConfig, saveProviderConfig, saveModelBinding, testProviderConnection, discoverProviderModels, ensureProvider } from '../ai-provider.js';
 
 export default async function adminRoutes(app, { db }) {
-  const admin = guard(db, ['platform_admin']);
+  const admin = guard(db, ['platform_admin'], 'platform.manage');
   ensureProvider(db);
+  const passwordHash = (supplied) => {
+    const password = supplied === undefined && process.env.NODE_ENV !== 'production' ? '123456' : supplied;
+    if (!validNewPassword(password)) throw new HttpError(400, '请设置符合安全要求的密码', 'weak_password');
+    return hashPassword(password);
+  };
+  const validatePhone = (phone, exclude = null) => {
+    if (!/^1\d{10}$/.test(String(phone || ''))) throw new HttpError(400, '手机号格式不正确', 'invalid_phone');
+    if (row(db, 'SELECT id FROM users WHERE phone = ? AND (? IS NULL OR id <> ?)', [phone,exclude,exclude])) {
+      throw new HttpError(409, '该手机号已存在', 'phone_taken');
+    }
+  };
+  const validateAccount = (u) => {
+    if (!Object.hasOwn(ROLE_PERMISSIONS, u.role)) throw new HttpError(400,'角色不合法','invalid_role');
+    if (!ACCOUNT_STATUSES.includes(u.status)) throw new HttpError(400,'账号状态不合法','invalid_status');
+    if (!String(u.name||'').trim()) throw new HttpError(400,'请填写姓名','invalid_name');
+    if (u.role==='platform_admin') {
+      if (u.org_id!==null && u.org_id!==undefined) throw new HttpError(400,'平台管理员不得归属机构','invalid_org');
+      if (u.package_id != null) throw new HttpError(400,'平台管理员不得绑定机构套餐','invalid_package');
+    } else {
+      if (!Number.isSafeInteger(Number(u.org_id)) || Number(u.org_id)<=0 || !row(db,'SELECT id FROM orgs WHERE id=?',[u.org_id])) {
+        throw new HttpError(400,'该角色必须归属有效机构','org_required');
+      }
+      if (u.package_id !== null && u.package_id !== undefined && !row(db,'SELECT id FROM billing_packages WHERE id=? AND org_id=?',[u.package_id,u.org_id])) throw new HttpError(400,'积分套餐不存在或不属于本机构','invalid_package');
+    }
+  };
+  const assertAdminPreserved = (before, after, req) => {
+    if (before.id===req.user.id && (after.status!=='active' || after.role!=='platform_admin' || after.org_id!=null)) throw new HttpError(400,'不能停用、删除或降级自己的平台管理员账号','self_lock');
+    if (before.status!=='active' || !['platform_admin','org_admin'].includes(before.role)) return;
+    if (after.status==='active' && after.role===before.role && (after.org_id??null)===(before.org_id??null)) return;
+    const isPlatform = before.role==='platform_admin';
+    if (!isPlatform && row(db,'SELECT status FROM orgs WHERE id=?',[before.org_id])?.status!=='active') return;
+    const count = isPlatform
+      ? row(db,"SELECT COUNT(*) AS n FROM users WHERE role='platform_admin' AND status='active' AND org_id IS NULL AND id<>?",[before.id]).n
+      : row(db,"SELECT COUNT(*) AS n FROM users WHERE role='org_admin' AND status='active' AND org_id=? AND id<>?",[before.org_id,before.id]).n;
+    if (!Number(count)) throw new HttpError(409,'至少保留一个有效管理员账号','last_admin');
+  };
+
 
   // ---------- 机构管理 ----------
   registerCrud(app, db, {
-    base: '/api/admin/orgs', table: 'orgs', preHandler: admin, touch: true,
+    base: '/api/admin/orgs', table: 'orgs', preHandler: admin, atomic: true,
+    softDelete: () => ({status:'closed'}),
     allowed: ['name', 'code', 'contact', 'phone', 'region', 'address', 'status', 'plan', 'seats_teacher', 'seats_student', 'balance_points', 'contract_start', 'contract_end', 'notes'],
     filters: ['status', 'region', 'plan'], searchFields: ['name', 'code', 'contact', 'phone'],
     hooks: {
-      async validate(data, req, existing) {
-        if (!existing && !String(data.name || '').trim()) throw new HttpError(400, '请填写机构名称', 'invalid_name');
+      validate(data, req, existing) {
+        if (!String(data.name ?? existing?.name ?? '').trim()) throw new HttpError(400, '请填写机构名称', 'invalid_name');
+        if (!ORG_STATUSES.includes(data.status ?? existing?.status ?? 'active')) throw new HttpError(400,'机构状态不合法','invalid_status');
+        if (!existing && req.body?.admin_phone) {
+          validatePhone(req.body.admin_phone);
+          if (!validNewPassword(req.body.admin_password ?? (process.env.NODE_ENV==='production' ? '' : '123456'))) throw new HttpError(400,'请设置机构管理员安全密码','weak_password');
+        }
       },
-      async afterCreate(org, req) {
+      afterCreate(org, req) {
         run(db, 'INSERT OR IGNORE INTO account_policies (org_id, unified_activation, updated_at) VALUES (?, 0, ?)', [org.id, now()]);
         run(db, 'INSERT OR IGNORE INTO hackathon_settings (org_id, season, reward_points, student_entry_enabled, status, updated_at) VALUES (?, ?, 100, 1, \'active\', ?)', [org.id, `${new Date().getFullYear()} 创意黑客松`, now()]);
         run(db, 'INSERT OR IGNORE INTO org_notify_settings (org_id, master_enabled, bound, updated_at) VALUES (?, 0, 0, ?)', [org.id, now()]);
@@ -27,8 +71,18 @@ export default async function adminRoutes(app, { db }) {
         const adminPhone = req.body?.admin_phone;
         if (adminPhone) {
           if (row(db, 'SELECT id FROM users WHERE phone = ?', [adminPhone])) throw new HttpError(409, '管理员手机号已存在', 'phone_taken');
-          insertRow(db, 'users', { phone: adminPhone, name: req.body?.admin_name || `${org.name} 管理员`, role: 'org_admin', org_id: org.id, password_hash: hashPassword(req.body?.admin_password || '123456'), status: 'active', created_at: now() });
+          const aid=insertRow(db, 'users', { phone: adminPhone, name: req.body?.admin_name || `${org.name} 管理员`, role: 'org_admin', org_id: org.id, password_hash: passwordHash(req.body?.admin_password), status: 'active', created_at: now() });
+          auditAction(db,req,{action:'account.create',target_type:'user',target_id:aid,org_id:org.id,detail:{role:'org_admin'}});
         }
+        auditAction(db,req,{action:'org.create',target_type:'org',target_id:org.id,org_id:org.id});
+      },
+      afterUpdate(updated,req,previous) {
+        if (updated.status!==previous.status) run(db,'UPDATE users SET token_version=token_version+1 WHERE org_id=?',[updated.id]);
+        auditAction(db,req,{action:'org.update',target_type:'org',target_id:updated.id,org_id:updated.id,detail:{previous_status:previous.status,status:updated.status}});
+      },
+      afterDelete(org,req) {
+        run(db,'UPDATE users SET token_version=token_version+1 WHERE org_id=?',[org.id]);
+        auditAction(db,req,{action:'org.close',target_type:'org',target_id:org.id,org_id:org.id});
       },
     },
   });
@@ -36,10 +90,15 @@ export default async function adminRoutes(app, { db }) {
   app.post('/api/admin/orgs/:id/admins', { preHandler: admin }, async (req, reply) => {
     const org = row(db, 'SELECT * FROM orgs WHERE id = ?', [req.params.id]);
     if (!org) throw new HttpError(404, '机构不存在', 'not_found');
-    const { phone, name, password = '123456' } = req.body || {};
-    if (!/^1\d{10}$/.test(String(phone || ''))) throw new HttpError(400, '手机号格式不正确', 'invalid_phone');
-    if (row(db, 'SELECT id FROM users WHERE phone = ?', [phone])) throw new HttpError(409, '该手机号已存在', 'phone_taken');
-    const id = insertRow(db, 'users', { phone, name: name || `${org.name} 管理员`, role: 'org_admin', org_id: org.id, password_hash: hashPassword(password), status: 'active', created_at: now() });
+    const { phone, name, password } = req.body || {};
+    const id=tx(db,()=>{
+      validatePhone(phone);
+      const candidate={phone,name:name || `${org.name} 管理员`,role:'org_admin',org_id:org.id,status:'active',password_hash:passwordHash(password),created_at:now()};
+      validateAccount(candidate);
+      const id=insertRow(db,'users',candidate);
+      auditAction(db,req,{action:'account.create',target_type:'user',target_id:id,org_id:org.id,detail:{role:'org_admin'}});
+      return id;
+    });
     return reply.code(201).send({ data: publicUser(row(db, 'SELECT * FROM users WHERE id = ?', [id])) });
   });
 
@@ -65,32 +124,67 @@ export default async function adminRoutes(app, { db }) {
 
   // ---------- 平台用户 / 管理员 / 登录日志 ----------
   registerCrud(app, db, {
-    base: '/api/admin/users', table: 'users', preHandler: admin,
-    allowed: ['phone', 'name', 'role', 'org_id', 'status', 'package_id', 'package_expire_at', 'valid_until', 'deleted_at'],
-    filters: ['role', 'org_id', 'status'], searchFields: ['phone', 'name'], order: 'id DESC',
+    base: '/api/admin/users', table: 'users', preHandler: admin, atomic:true,
+    allowed: ['phone','name','role','org_id','status','package_id','package_expire_at','valid_until'],
+    filters: ['role','org_id','status'], searchFields:['phone','name'], order:'id DESC',
+    softDelete: () => ({status:'deleted',deleted_at:now()}),
     hooks: {
-      async beforeCreate(data, req) {
-        const b = req.body || {};
-        if (!/^1\d{10}$/.test(String(b.phone || ''))) throw new HttpError(400, '手机号格式不正确', 'invalid_phone');
-        if (!b.name) throw new HttpError(400, '请填写姓名', 'invalid_name');
-        if (!['platform_admin', 'org_admin', 'teacher', 'student'].includes(b.role)) throw new HttpError(400, '角色不合法', 'invalid_role');
-        if (['org_admin', 'teacher', 'student'].includes(b.role) && !b.org_id) throw new HttpError(400, '该角色必须归属机构', 'org_required');
-        if (row(db, 'SELECT id FROM users WHERE phone = ?', [b.phone])) throw new HttpError(409, '手机号已存在', 'phone_taken');
-        data.password_hash = hashPassword(String(b.password || '123456'));
-        data.role = b.role; data.status = b.status || 'active'; data.org_id = b.org_id || null; data.created_at = now();
+      beforeCreate(data,req) {
+        const b=req.body||{};
+        validatePhone(data.phone);
+        data.status=data.status??'active'; data.org_id=data.org_id??null;
+        if (data.org_id!=null) data.org_id=Number(data.org_id);
+        validateAccount(data);
+        data.password_hash=passwordHash(b.password); data.created_at=now();
+        if (data.status==='deleted') data.deleted_at=now();
         return data;
       },
-      async beforeUpdate(data, req, existing) {
-        const b = req.body || {};
-        if (existing.id === req.user.id) {
-          if (data.status && data.status !== 'active') throw new HttpError(400, '不能停用自己的平台管理员账号', 'self_lock');
-          if (data.role && data.role !== 'platform_admin') throw new HttpError(400, '不能修改自己的平台管理员角色', 'self_lock');
+      beforeUpdate(data,req,existing) {
+        if (Object.hasOwn(data,'org_id') && data.org_id!=null) data.org_id=Number(data.org_id);
+        if (Object.hasOwn(data,'phone')) validatePhone(data.phone,existing.id);
+        const next={...existing,...data};
+        validateAccount(next);
+        assertAdminPreserved(existing,next,req);
+        // Cross-tenant transfer of an account with tenant-bound data requires a separate migration.
+        const changedOrg=(next.org_id??null)!==(existing.org_id??null);
+        const changedRole=next.role!==existing.role;
+        if (changedOrg || changedRole) {
+          const attached=row(db,`SELECT (EXISTS(SELECT 1 FROM classes WHERE teacher_id=?) OR
+            EXISTS(SELECT 1 FROM class_members WHERE user_id=?) OR
+            EXISTS(SELECT 1 FROM meetings WHERE opened_by=?) OR EXISTS(SELECT 1 FROM meeting_members WHERE user_id=?)) AS linked`,
+            [existing.id,existing.id,existing.id,existing.id]);
+          if (Number(attached.linked)) throw new HttpError(409,'账号已有班级或课堂关联，请先解除关联再更改角色或机构','linked_account');
+          if (changedOrg && (row(db,'SELECT id FROM works WHERE user_id=? LIMIT 1',[existing.id]) ||
+            row(db,'SELECT id FROM usage_records WHERE user_id=? LIMIT 1',[existing.id]) ||
+            row(db,'SELECT id FROM student_orders WHERE student_id=? LIMIT 1',[existing.id]))) {
+            throw new HttpError(409,'账号存在机构业务记录，不能直接跨机构迁移','linked_account');
+          }
         }
-        if (b.password) data.password_hash = hashPassword(String(b.password));
-        if (data.status && ['disabled', 'deleted'].includes(data.status)) data.token_version = Number(existing.token_version || 0) + 1;
+        if (req.body?.password!==undefined) data.password_hash=passwordHash(req.body.password);
+        if (data.password_hash!==undefined || changedOrg || changedRole || next.status!==existing.status || next.phone!==existing.phone) data.token_version=Number(existing.token_version||0)+1;
+        if (next.status==='deleted' && existing.status!=='deleted') data.deleted_at=now();
+        else if (next.status!=='deleted' && existing.status==='deleted') data.deleted_at=null;
         return data;
+      },
+      beforeDelete(existing,req) {
+        assertAdminPreserved(existing,{...existing,status:'deleted'},req);
+        run(db,'UPDATE users SET token_version=token_version+1 WHERE id=?',[existing.id]);
+      },
+      afterCreate(created,req) {
+        auditAction(db,req,{action:'account.create',target_type:'user',target_id:created.id,org_id:created.org_id,detail:{role:created.role,status:created.status}});
+      },
+      afterUpdate(updated,req,previous) {
+        auditAction(db,req,{action:'account.update',target_type:'user',target_id:updated.id,org_id:updated.org_id,detail:{previous_role:previous.role,role:updated.role,previous_org:previous.org_id,org:updated.org_id,previous_status:previous.status,status:updated.status,credentials_changed:req.body?.password!==undefined}});
+      },
+      afterDelete(existing,req) {
+        auditAction(db,req,{action:'account.delete',target_type:'user',target_id:existing.id,org_id:existing.org_id,detail:{role:existing.role}});
       },
     },
+  });
+  registerCrud(app, db, {
+    base:'/api/admin/permission-audit-logs',table:'permission_audit_logs',
+    preHandler:guard(db,['platform_admin'],'audit.read'),readOnly:true,
+    filters:['action','target_type','target_id','org_id','user_id','result','actor_role'],order:'id DESC',
   });
   // 以上通用 CRUD 响应会带 password_hash，下面统一在序列化层删除（preSerialization 见 app.js）
 
@@ -100,24 +194,31 @@ export default async function adminRoutes(app, { db }) {
   });
 
   registerCrud(app, db, {
-    base: '/api/admin/ai-models', table: 'ai_models', preHandler: admin,
+    base: '/api/admin/ai-models', table: 'ai_models', preHandler: admin, atomic:true,
     allowed: ['name', 'provider', 'base_url', 'modality', 'input_price', 'output_price', 'price_per_call', 'currency', 'enabled', 'is_default'],
     filters: ['modality', 'enabled', 'provider'], searchFields: ['name', 'provider'], order: 'id ASC',
     hooks: {
-      async afterUpdate(updated) { if (updated.is_default) run(db, "UPDATE ai_models SET is_default = 0 WHERE id <> ? AND modality = ?", [updated.id, updated.modality]); },
-      async afterCreate(created) { if (created.is_default) run(db, "UPDATE ai_models SET is_default = 0 WHERE id <> ? AND modality = ?", [created.id, created.modality]); },
+      afterUpdate(updated,req) {
+        if (updated.is_default) run(db, "UPDATE ai_models SET is_default = 0 WHERE id <> ? AND modality = ?", [updated.id, updated.modality]);
+        auditAction(db,req,{action:'ai.model.update',target_type:'model',target_id:updated.id,detail:{enabled:Boolean(updated.enabled),is_default:Boolean(updated.is_default)}});
+      },
+      afterCreate(created,req) {
+        if (created.is_default) run(db, "UPDATE ai_models SET is_default = 0 WHERE id <> ? AND modality = ?", [created.id, created.modality]);
+        auditAction(db,req,{action:'ai.model.create',target_type:'model',target_id:created.id});
+      },
+      afterDelete(existing,req) {auditAction(db,req,{action:'ai.model.delete',target_type:'model',target_id:existing.id});},
     },
   });
 
   // ---------- 真实大模型供应商（DeepSeek / 豆包）配置 ----------
   // API Key 只接受写入；GET 永远只返回是否已配置与末四位提示。
   app.get('/api/admin/ai-provider', { preHandler: admin }, async () => ({ data: publicProviderConfig(db) }));
-  app.put('/api/admin/ai-provider', { preHandler: admin }, async (req) => ({ data: saveProviderConfig(db, req.body || {}) }));
+  app.put('/api/admin/ai-provider', { preHandler: admin }, async (req) => {const data=saveProviderConfig(db,req.body||{}); auditAction(db,req,{action:'ai.provider.update',target_type:'provider'}); return {data};});
   app.post('/api/admin/ai-provider/test', { preHandler: admin }, async (req) => ({ data: await testProviderConnection(db, req.body?.provider) }));
   // 输入 Key 自动获取模型：只返回目录与建议映射，不落库、不记 Key。
   app.post('/api/admin/ai-provider/discover', { preHandler: admin }, async (req) => ({ data: await discoverProviderModels(db, req.body || {}) }));
   // 每个模型行直接保存真实供应商/上游模型；识别出的 Key 加密保存，空 Key 沿用同供应商已存凭据。
-  app.put('/api/admin/ai-models/:id/integration', { preHandler: admin }, async (req) => ({ data: saveModelBinding(db, { ...(req.body || {}), id: req.params.id }) }));
+  app.put('/api/admin/ai-models/:id/integration', { preHandler: admin }, async (req) => {const data=saveModelBinding(db,{...(req.body||{}),id:req.params.id}); auditAction(db,req,{action:'ai.model.update',target_type:'model',target_id:req.params.id}); return {data};});
 
   // ---------- 平台设置（计费系数 / 短信 / 支付模式等） ----------
   app.get('/api/admin/settings', { preHandler: admin }, async () => {
@@ -133,6 +234,7 @@ export default async function adminRoutes(app, { db }) {
       if (k === 'ai.mode' || /(api[_-]?key|secret|token)/i.test(k)) continue;
       run(db, `INSERT INTO platform_settings (key, value_json, updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json, updated_at=excluded.updated_at`, [k, JSON.stringify(v), now()]);
     }
+    auditAction(db,req,{action:'platform.settings.update',target_type:'settings'});
     const out = {}; for (const r of rows(db, 'SELECT * FROM platform_settings')) out[r.key] = parseJson(r.value_json, null);
     return { data: out };
   });
@@ -166,14 +268,20 @@ export default async function adminRoutes(app, { db }) {
     const w = row(db, 'SELECT * FROM works WHERE id = ?', [req.params.id]);
     if (!w) throw new HttpError(404, '作品不存在', 'not_found');
     if (w.status !== 'published') throw new HttpError(409, '仅已发布作品可下架', 'invalid_state');
-    run(db, "UPDATE works SET status = 'taken_down', takedown_reason = ?, updated_at = ? WHERE id = ?", [req.body?.reason || '平台审核下架', now(), w.id]);
+    tx(db,()=>{
+      run(db, "UPDATE works SET status = 'taken_down', takedown_reason = ?, updated_at = ? WHERE id = ?", [req.body?.reason || '平台审核下架', now(), w.id]);
+      auditAction(db,req,{action:'work.takedown',target_type:'work',target_id:w.id,org_id:w.org_id});
+    });
     return { data: row(db, 'SELECT * FROM works WHERE id = ?', [w.id]) };
   });
   app.post('/api/admin/works/:id/restore', { preHandler: admin }, async (req) => {
     const w = row(db, 'SELECT * FROM works WHERE id = ?', [req.params.id]);
     if (!w) throw new HttpError(404, '作品不存在', 'not_found');
     if (w.status !== 'taken_down') throw new HttpError(409, '仅已下架作品可恢复', 'invalid_state');
-    run(db, "UPDATE works SET status = 'published', takedown_reason = NULL, updated_at = ? WHERE id = ?", [now(), w.id]);
+    tx(db,()=>{
+      run(db, "UPDATE works SET status = 'published', takedown_reason = NULL, updated_at = ? WHERE id = ?", [now(), w.id]);
+      auditAction(db,req,{action:'work.restore',target_type:'work',target_id:w.id,org_id:w.org_id});
+    });
     return { data: row(db, 'SELECT * FROM works WHERE id = ?', [w.id]) };
   });
 
@@ -196,6 +304,7 @@ export default async function adminRoutes(app, { db }) {
         if (points > 0) addPoints(db, s.org_id, { userId: s.user_id, kind: 'hackathon_reward', points, note: `黑客松获奖：${s.title}`, refType: 'hackathon_submission', refId: s.id });
       }
       run(db, 'UPDATE hackathon_submissions SET status = ?, review_note = ?, points_awarded = ?, reviewed_at = ? WHERE id = ?', [action === 'approve' ? 'approved' : 'rejected', req.body?.note || '', points, now(), s.id]);
+      auditAction(db,req,{action:'hackathon.review',target_type:'submission',target_id:s.id,org_id:s.org_id,detail:{decision:action,points_awarded:points}});
     });
     return { data: row(db, 'SELECT * FROM hackathon_submissions WHERE id = ?', [s.id]) };
   });

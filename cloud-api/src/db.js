@@ -13,8 +13,69 @@ export function openDb(dbPath = process.env.KAKA_DB || path.join(DATA_DIR, 'kaka
   fs.mkdirSync(CLOUD_DIR, { recursive: true });
   const db = new DatabaseSync(dbPath);
   db.exec('PRAGMA foreign_keys = OFF; PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;');
-  db.exec(fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8'));
-  return db;
+  try { migrateRbac(db); return db; } catch (err) { db.close(); throw err; }
+}
+
+// Version 1: additive RBAC migration. Never rewrite owner/tenant IDs or seed existing data.
+// Return only relationship names/counts; operators inspect their own backup to resolve conflicts.
+export function rbacIntegrityIssues(db) {
+  const checks = {
+    users_org: "SELECT COUNT(*) n FROM users u LEFT JOIN orgs o ON o.id=u.org_id WHERE (u.role='platform_admin' AND u.org_id IS NOT NULL) OR (u.role<>'platform_admin' AND o.id IS NULL) OR u.role NOT IN ('platform_admin','org_admin','teacher','student')",
+    users_package: "SELECT COUNT(*) n FROM users u LEFT JOIN billing_packages p ON p.id=u.package_id WHERE u.package_id IS NOT NULL AND (p.id IS NULL OR p.org_id IS NOT u.org_id)",
+    classes_org: "SELECT COUNT(*) n FROM classes c LEFT JOIN orgs o ON o.id=c.org_id WHERE o.id IS NULL",
+    classes_teacher: "SELECT COUNT(*) n FROM classes c LEFT JOIN users u ON u.id=c.teacher_id WHERE c.teacher_id IS NOT NULL AND (u.id IS NULL OR u.org_id IS NOT c.org_id OR u.role NOT IN ('teacher','org_admin'))",
+    classes_package: "SELECT COUNT(*) n FROM classes c LEFT JOIN billing_packages p ON p.id=c.package_id WHERE c.package_id IS NOT NULL AND (p.id IS NULL OR p.org_id IS NOT c.org_id)",
+    class_members: "SELECT COUNT(*) n FROM class_members m LEFT JOIN classes c ON c.id=m.class_id LEFT JOIN users u ON u.id=m.user_id WHERE c.id IS NULL OR u.id IS NULL OR u.org_id IS NOT c.org_id OR u.role<>'student'",
+    meetings_class: "SELECT COUNT(*) n FROM meetings m LEFT JOIN classes c ON c.id=m.class_id WHERE (c.id IS NOT NULL AND c.org_id IS NOT m.org_id) OR (m.state='live' AND c.id IS NULL)",
+    meeting_members: "SELECT COUNT(*) n FROM meeting_members mm LEFT JOIN meetings m ON m.id=mm.meeting_id LEFT JOIN users u ON u.id=mm.user_id WHERE m.id IS NULL OR (u.id IS NULL AND m.state='live') OR (u.id IS NOT NULL AND u.org_id IS NOT m.org_id)",
+    meetings_owner: "SELECT COUNT(*) n FROM meetings m LEFT JOIN users u ON u.id=m.opened_by WHERE m.state='live' AND (u.id IS NULL OR u.org_id IS NOT m.org_id OR u.role NOT IN ('teacher','org_admin'))",
+    course_org: "SELECT COUNT(*) n FROM course_series c LEFT JOIN orgs o ON o.id=c.org_id WHERE (c.source='school' AND o.id IS NULL) OR (c.org_id IS NOT NULL AND o.id IS NULL)",
+    lessons: "SELECT COUNT(*) n FROM lessons l LEFT JOIN course_series c ON c.id=l.series_id WHERE c.id IS NULL",
+    lesson_assets: "SELECT COUNT(*) n FROM lesson_assets a LEFT JOIN lessons l ON l.id=a.lesson_id WHERE l.id IS NULL",
+    prompt_templates: "SELECT COUNT(*) n FROM prompt_templates p LEFT JOIN lessons l ON l.id=p.lesson_id WHERE l.id IS NULL",
+    prompt_overrides: "SELECT COUNT(*) n FROM prompt_overrides p LEFT JOIN lessons l ON l.id=p.lesson_id LEFT JOIN users u ON u.id=p.teacher_id WHERE l.id IS NULL OR u.id IS NULL",
+    lesson_notes: "SELECT COUNT(*) n FROM lesson_notes p LEFT JOIN lessons l ON l.id=p.lesson_id LEFT JOIN users u ON u.id=p.teacher_id WHERE l.id IS NULL OR u.id IS NULL",
+    works_owner: "SELECT COUNT(*) n FROM works w LEFT JOIN users u ON u.id=w.user_id WHERE u.id IS NULL OR u.org_id IS NOT w.org_id",
+    works_class: "SELECT COUNT(*) n FROM works w JOIN classes c ON c.id=w.class_id WHERE c.org_id IS NOT w.org_id",
+    work_revisions: "SELECT COUNT(*) n FROM work_revisions r LEFT JOIN works w ON w.id=r.work_id WHERE w.id IS NULL",
+    work_revision_pointers: "SELECT COUNT(*) n FROM works w LEFT JOIN work_revisions a ON a.id=w.current_revision_id LEFT JOIN work_revisions b ON b.id=w.published_revision_id WHERE (w.current_revision_id IS NOT NULL AND (a.id IS NULL OR a.work_id IS NOT w.id)) OR (w.published_revision_id IS NOT NULL AND (b.id IS NULL OR b.work_id IS NOT w.id))",
+    cloud_kv: "SELECT COUNT(*) n FROM cloud_kv k LEFT JOIN works w ON w.id=k.work_id WHERE w.id IS NULL",
+    student_orders: "SELECT COUNT(*) n FROM student_orders s LEFT JOIN users u ON u.id=s.student_id LEFT JOIN billing_packages p ON p.id=s.package_id WHERE (u.id IS NOT NULL AND u.org_id IS NOT s.org_id) OR (p.id IS NOT NULL AND p.org_id IS NOT s.org_id) OR (s.status IN ('paid','draft') AND (u.id IS NULL OR (s.package_id IS NOT NULL AND p.id IS NULL)))",
+    hackathon_submissions: "SELECT COUNT(*) n FROM hackathon_submissions s JOIN works w ON w.id=s.work_id WHERE s.org_id IS NOT w.org_id OR s.user_id IS NOT w.user_id",
+    usage_records: "SELECT COUNT(*) n FROM usage_records x LEFT JOIN users u ON u.id=x.user_id LEFT JOIN meetings m ON m.id=x.meeting_id WHERE (u.id IS NOT NULL AND u.org_id IS NOT x.org_id) OR (m.id IS NOT NULL AND m.org_id IS NOT x.org_id)",
+    point_ledger: "SELECT COUNT(*) n FROM point_ledger x JOIN users u ON u.id=x.user_id WHERE u.org_id IS NOT x.org_id",
+    recharge_orders: "SELECT COUNT(*) n FROM recharge_orders x JOIN users u ON u.id=x.user_id WHERE u.org_id IS NOT x.org_id",
+    inbox_messages: "SELECT COUNT(*) n FROM inbox_messages x JOIN users u ON u.id=x.user_id WHERE x.org_id IS NOT NULL AND u.org_id IS NOT x.org_id",
+    training_progress: "SELECT COUNT(*) n FROM training_progress p JOIN users u ON u.id=p.user_id JOIN training_lessons l ON l.id=p.lesson_id JOIN teacher_trainings t ON t.id=l.training_id WHERE t.org_id IS NOT NULL AND t.org_id IS NOT u.org_id",
+    knowledge_docs: "SELECT COUNT(*) n FROM knowledge_docs d LEFT JOIN knowledge_bases k ON k.id=d.kb_id WHERE k.id IS NULL",
+    ai_media_jobs: "SELECT COUNT(*) n FROM ai_media_jobs j JOIN users u ON u.id=j.user_id WHERE u.org_id IS NOT j.org_id",
+  };
+  return Object.entries(checks).flatMap(([relationship, sql]) => {
+    const count = Number(db.prepare(sql).get().n);
+    return count ? [{ relationship, count }] : [];
+  });
+}
+
+function migrateRbac(db) {
+  // Read version inside the same transaction as the schema changes below.
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const version = Number(db.prepare('PRAGMA user_version').get().user_version);
+    if (version > 1) throw new Error('数据库版本超出当前服务端支持范围');
+    db.exec(fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8'));
+    if (version === 0) {
+      const columns = new Set(db.prepare('PRAGMA table_info(handoffs)').all().map(c => c.name));
+      if (!columns.has('issued_by')) db.exec('ALTER TABLE handoffs ADD COLUMN issued_by INTEGER');
+      if (!columns.has('user_token_version')) db.exec('ALTER TABLE handoffs ADD COLUMN user_token_version INTEGER');
+      const issues = rbacIntegrityIssues(db);
+      if (issues.length) throw new Error('RBAC integrity preflight failed: ' + issues.map(i => i.relationship + '=' + i.count).join(', ') + '；请先核查备份并人工确认归属');
+      db.exec('PRAGMA user_version = 1');
+    }
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
 }
 
 export const rows = (db, sql, params = []) => db.prepare(sql).all(...params);

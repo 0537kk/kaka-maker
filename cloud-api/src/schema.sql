@@ -15,7 +15,7 @@ CREATE TABLE IF NOT EXISTS users (
 );
 CREATE TABLE IF NOT EXISTS sms_codes (id INTEGER PRIMARY KEY AUTOINCREMENT, phone TEXT, code TEXT, purpose TEXT, expires_at TEXT, used INTEGER DEFAULT 0, created_at TEXT DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS login_logs (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, phone TEXT, role TEXT, org_id INTEGER, ip TEXT, ua TEXT, result TEXT, reason TEXT, created_at TEXT DEFAULT (datetime('now')));
-CREATE TABLE IF NOT EXISTS handoffs (id INTEGER PRIMARY KEY AUTOINCREMENT, token TEXT UNIQUE, user_id INTEGER, meeting_id INTEGER, expires_at TEXT, used INTEGER DEFAULT 0, created_at TEXT DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS handoffs (id INTEGER PRIMARY KEY AUTOINCREMENT, token TEXT UNIQUE, user_id INTEGER, meeting_id INTEGER, expires_at TEXT, used INTEGER DEFAULT 0, issued_by INTEGER, user_token_version INTEGER, created_at TEXT DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS account_policies (org_id INTEGER PRIMARY KEY, unified_activation INTEGER DEFAULT 0, updated_at TEXT);
 CREATE TABLE IF NOT EXISTS classes (
   id INTEGER PRIMARY KEY AUTOINCREMENT, org_id INTEGER, name TEXT NOT NULL, teacher_id INTEGER,
@@ -95,3 +95,20 @@ CREATE INDEX IF NOT EXISTS idx_usage_org ON usage_records(org_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_works_org ON works(org_id, status);
 CREATE INDEX IF NOT EXISTS idx_revisions_work ON work_revisions(work_id, number);
 CREATE INDEX IF NOT EXISTS idx_inbox_org ON inbox_messages(org_id);
+
+-- RBAC v1: retain historical actor/target identifiers even after account deletion.
+CREATE TABLE IF NOT EXISTS permission_audit_logs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, org_id INTEGER, actor_role TEXT,
+  action TEXT NOT NULL, target_type TEXT, target_id INTEGER, result TEXT DEFAULT 'success',
+  detail_json TEXT DEFAULT '{}', created_at TEXT DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_permission_audit_org ON permission_audit_logs(org_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_permission_audit_actor ON permission_audit_logs(user_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_classes_org_teacher ON classes(org_id, teacher_id, status);
+CREATE INDEX IF NOT EXISTS idx_class_members_user ON class_members(user_id, class_id);
+CREATE INDEX IF NOT EXISTS idx_meeting_members_user ON meeting_members(user_id, meeting_id);
+CREATE INDEX IF NOT EXISTS idx_meetings_org_class ON meetings(org_id, class_id, state);
+CREATE INDEX IF NOT EXISTS idx_works_org_owner ON works(org_id, user_id);
+CREATE INDEX IF NOT EXISTS idx_works_org_class ON works(org_id, class_id);
+CREATE INDEX IF NOT EXISTS idx_usage_org_user ON usage_records(org_id, user_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_hackathon_org_user ON hackathon_submissions(org_id, user_id);

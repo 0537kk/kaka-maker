@@ -38,7 +38,7 @@ function mockChatReply(prompt, opts = {}) {
 }
 
 export default async function aiRoutes(app, { db }) {
-  const orgAny = guard(db, ['org_admin', 'teacher', 'student']);
+  const orgAny = guard(db, ['org_admin', 'teacher', 'student'], 'ai.use');
   const orgOf = (req) => { if (!req.user.org_id) throw new HttpError(403, '账号未归属机构', 'no_org'); return Number(req.user.org_id); };
   ensureProvider(db);
 
@@ -50,21 +50,73 @@ export default async function aiRoutes(app, { db }) {
       return m;
     }
     const m = row(db, 'SELECT * FROM ai_models WHERE modality = ? AND enabled = 1 ORDER BY is_default DESC, id LIMIT 1', [modality]);
-    if (!m) { const any = row(db, 'SELECT * FROM ai_models WHERE modality = ? ORDER BY id LIMIT 1', [modality]); if (!any) throw new HttpError(503, '平台未配置该类型模型', 'no_model'); return any; }
+    if (!m) throw new HttpError(503, '平台未启用该类型模型', 'no_model');
     return m;
   };
 
-  // 课堂上下文校验：必须属于本机构、live、且本人已加入
+  // 单进程服务器为并行请求预留预算和课堂次数，防止并发绕过限额。
+  const pendingOrg=new Map(), pendingMeeting=new Map();
+  const meetingKey=(id,user)=>id+':'+user;
+  const reserve=(req,orgId,meeting,points)=>{
+    const old=pendingOrg.get(orgId)||0;
+    const bal=Number(row(db,'SELECT balance_points FROM orgs WHERE id=?',[orgId])?.balance_points||0);
+    points=Math.max(1,Math.ceil(Number(points)||1));
+    if(bal-old<points) throw new HttpError(402,'机构积分余额不足，请联系机构管理员充值后再试','insufficient_points');
+    pendingOrg.set(orgId,old+points);
+    const key=meeting&&req.user.role==='student'?meetingKey(meeting.id,req.user.id):null;
+    if(key) pendingMeeting.set(key,(pendingMeeting.get(key)||0)+1);
+    let released=false;
+    return ()=>{
+      if(released)return;released=true;
+      const remaining=(pendingOrg.get(orgId)||0)-points;
+      if(remaining>0)pendingOrg.set(orgId,remaining);else pendingOrg.delete(orgId);
+      if(key){const n=(pendingMeeting.get(key)||0)-1;if(n>0)pendingMeeting.set(key,n);else pendingMeeting.delete(key);}
+    };
+  };
+  const withBudget=async(req,org,meeting,points,fn)=>{
+    const release=reserve(req,org,meeting,points);
+    try{return await fn();}finally{release();}
+  };
+  const maxOutput=body=>{
+    const supplied=body.max_tokens??body.max_completion_tokens;
+    const n=supplied===undefined?2048:Number(supplied);
+    if(!Number.isSafeInteger(n)||n<1)throw new HttpError(400,'输出长度不合法','invalid_max_tokens');
+    if(body.n!==undefined&&Number(body.n)!==1)throw new HttpError(400,'单次请求仅支持一个回复','invalid_n');
+    return Math.min(n,8192);
+  };
+  // 课堂上下文：属于机构、进行中、本人加入且仍是本班成员。
   const checkMeeting = (meetingId, req) => {
     const m = row(db, 'SELECT * FROM meetings WHERE id = ?', [meetingId]);
     if (!m || Number(m.org_id) !== orgOf(req)) throw new HttpError(404, '课堂不存在', 'not_found');
     if (m.state !== 'live') throw new HttpError(409, '课堂已结束，请使用课后模式继续学习', 'meeting_ended');
     if (!row(db, 'SELECT 1 AS ok FROM meeting_members WHERE meeting_id = ? AND user_id = ?', [m.id, req.user.id])) throw new HttpError(403, '请先加入课堂', 'not_joined');
+    const cls=row(db,'SELECT * FROM classes WHERE id=? AND org_id=? AND status=?',[m.class_id,orgOf(req),'active']);
+    if(!cls) throw new HttpError(403,'班级已不可用','forbidden');
+    if(req.user.role==='teacher'&&Number(cls.teacher_id)!==Number(req.user.id))throw new HttpError(403,'无权使用他班课堂','forbidden');
     if (req.user.role === 'student') {
+      if(!row(db,'SELECT 1 AS ok FROM class_members WHERE class_id=? AND user_id=?',[m.class_id,req.user.id]))throw new HttpError(403,'你不在该班级','not_in_class');
       const used = Number(row(db, 'SELECT COUNT(*) AS n FROM usage_records WHERE meeting_id = ? AND user_id = ?', [m.id, req.user.id]).n);
-      if (used >= Number(m.cap_per_student)) throw new HttpError(429, `本堂课 AI 对话次数已用完（上限 ${m.cap_per_student} 次），请完成作品或举手请老师调整`, 'meeting_cap_reached');
+      if (used+(pendingMeeting.get(meetingKey(m.id,req.user.id))||0) >= Number(m.cap_per_student)) throw new HttpError(429, `本堂课 AI 对话次数已用完（上限 ${m.cap_per_student} 次），请完成作品或举手请老师调整`, 'meeting_cap_reached');
     }
     return m;
+  };
+  const contextMeeting=(req,body={})=>{
+    const provided=body.meeting_id!==undefined&&body.meeting_id!==null;
+    if(provided&&(!Number.isSafeInteger(Number(body.meeting_id))||Number(body.meeting_id)<1))throw new HttpError(400,'课堂编号不正确','invalid_meeting');
+    if(req.auth?.scope==='meeting'){
+      const id=Number(req.auth.meeting_id);
+      if(provided&&Number(body.meeting_id)!==id)throw new HttpError(403,'课堂令牌不允许切换课堂','forbidden');
+      return checkMeeting(id,req);
+    }
+    // 老桌面/Hermes 不传 meeting_id，仍须结算已参加的正在进行课堂。
+    if(req.user.role==='student'){
+      const active=rows(db,`SELECT m.id FROM meetings m JOIN classes c ON c.id=m.class_id AND c.org_id=m.org_id AND c.status='active'
+        JOIN meeting_members mm ON mm.meeting_id=m.id JOIN class_members cm ON cm.class_id=c.id AND cm.user_id=mm.user_id
+        WHERE m.org_id=? AND mm.user_id=? AND m.state='live' ORDER BY m.id DESC`,[orgOf(req),req.user.id]);
+      if(active.length&&provided&&Number(body.meeting_id)!==active[0].id)throw new HttpError(403,'当前课堂已确定，不能切换计费课堂','forbidden');
+      if(active.length)return checkMeeting(active[0].id,req);
+    }
+    return provided?checkMeeting(Number(body.meeting_id),req):null;
   };
 
   app.get('/api/org/ai/models', { preHandler: orgAny }, async (req) => {
@@ -100,23 +152,24 @@ export default async function aiRoutes(app, { db }) {
     if (realMode && !useReal && !(requested === LOCAL_MODEL_ID && cfg.allow_demo_fallback)) {
       throw new HttpError(400, cfg.allow_demo_fallback ? '模型不存在或未启用' : `当前未开放离线演示模型，请使用平台配置的 ${cfg.provider_label || '真实'} 模型`, 'invalid_model');
     }
-    const meeting = b.meeting_id ? checkMeeting(Number(b.meeting_id), req) : null;
+    const meeting = contextMeeting(req,b);
     const lesson = meeting ? row(db, 'SELECT title FROM lessons WHERE id = ?', [meeting.lesson_id]) : null;
     if (useReal) {
       // 兼容直接调用 /ai/chat 的客户端：以非流式方式请求当前真实供应商，并由云端统一扣积分台账。
       const rt = getActiveRuntime(db);
       const modelRow = rt.active ? rt.models.find(m => m.name === requested) : null;
       if (!rt.active || !modelRow) throw new HttpError(503, '真实模型尚未就绪，请联系平台管理员检查配置', 'provider_not_configured');
-      const status = row(db, 'SELECT balance_points FROM orgs WHERE id = ?', [orgId]);
       const messagesText = messages.map(m => String(m.content || '')).join('\n');
       const estimatedIn = roughTokens(messagesText);
-      const maxCost = Math.ceil((estimatedIn * 2 / 1000) * Number(modelRow.input_price) + ((Number(b.max_tokens) || Number(b.max_completion_tokens) || 2048) / 1000) * Number(modelRow.output_price));
-      if (Number(status?.balance_points || 0) < Math.max(1, maxCost)) throw new HttpError(402, '机构积分余额不足，请联系机构管理员充值后再试', 'insufficient_points');
+      const maxOut=maxOutput(b);
+      const maxCost=Math.ceil((Math.max(estimatedIn*2,Buffer.byteLength(JSON.stringify(messages),'utf8'))/1000)*Number(modelRow.input_price)+(maxOut/1000)*Number(modelRow.output_price));
+      const release=reserve(req,orgId,meeting,maxCost);
+      try {
       let resp;
       try {
         resp = await fetch(upstreamUrl(rt.baseUrl), {
           method: 'POST', headers: { Authorization: `Bearer ${rt.apiKey}`, 'Content-Type': 'application/json', Accept: 'application/json' },
-          body: JSON.stringify({ model: rt.upstreamModel, messages: messages.map(m => ({ role: m.role, content: m.content })), stream: false, max_tokens: Number(b.max_tokens) || undefined }),
+          body: JSON.stringify({ model: rt.upstreamModel, messages: messages.map(m => ({ role: m.role, content: m.content })), stream: false, max_tokens: maxOut }),
           signal: AbortSignal.timeout(120000),
         });
       } catch { throw new HttpError(502, `无法连接 ${rt.label} 上游，请检查服务器网络和 Base URL`, 'upstream_unreachable'); }
@@ -130,6 +183,7 @@ export default async function aiRoutes(app, { db }) {
       try { billed = chargeChatUsage(db, { orgId, userId: req.user.id, meetingId: meeting?.id ?? null, modelRow, inputTokens: input_tokens, outputTokens: output_tokens, source: rt.provider, detail: { messages: messages.length, real_provider: rt.provider, provider_label: rt.label, model: requested, upstream_model: rt.upstreamModel } }); }
       catch (e) { if (e?.code === 'insufficient_points' || e?.statusCode === 402) throw new HttpError(402, '机构积分余额不足，无法完成本次 AI 结算，请联系机构管理员充值', 'insufficient_points'); throw e; }
       return { data: { reply: { role: 'assistant', content }, model: requested, upstream_model: rt.upstreamModel, usage: { input_tokens, output_tokens, points: billed.points }, balance_points: billed.balance_points, meeting: meeting ? { id: meeting.id, cap_per_student: meeting.cap_per_student } : null, real_provider: rt.provider, demo_notice: null } };
+      } finally { release(); }
     }
     // 离线演示：kaka-local 是随桌面端运行的本地 mock 模型，不要求存在于云端 ai_models 表。
     const model = requested === LOCAL_MODEL_ID
@@ -143,6 +197,8 @@ export default async function aiRoutes(app, { db }) {
     const points = Math.max(1, Math.ceil(raw));
     const nowStr = now();
     let balance = 0;
+    const release=reserve(req,orgId,meeting,points);
+    try {
     tx(db, () => {
       balance = addPoints(db, orgId, { userId: req.user.id, kind: 'ai_usage', points: -points, note: `AI 对话 · ${model.name}`, refType: 'ai_chat', refId: null });
       insertRow(db, 'usage_records', {
@@ -158,6 +214,7 @@ export default async function aiRoutes(app, { db }) {
         demo_notice: '离线演示模型：回复由本地模板生成，未调用外部大模型',
       },
     };
+    } finally { release(); }
   });
 
   // ---------- Hermes Agent 的真实模型代理（OpenAI Chat Completions 兼容） ----------
@@ -176,16 +233,21 @@ export default async function aiRoutes(app, { db }) {
     const modelRow = rt.models.find(m => m.name === requested)
       || (requested === rt.upstreamModel ? (rt.models.find(m => m.name === rt.defaultModel) || rt.models[0]) : null);
     if (!modelRow) return reply.code(400).send({ error: { message: '模型不存在或未启用', type: 'invalid_request_error', code: 'model_not_found' } });
-    const messages = Array.isArray(body.messages) ? body.messages : null;
-    if (!messages || !messages.length) return reply.code(400).send({ error: { message: 'messages 不能为空', type: 'invalid_request_error', code: 'invalid_messages' } });
-    const bal = row(db, 'SELECT balance_points FROM orgs WHERE id = ?', [orgId]);
-    const maxOut = Math.min(8192, Math.max(1, Number(body.max_tokens || body.max_completion_tokens) || 2048));
-    const inputHint = roughTokens(messages.map(m => typeof m.content === 'string' ? m.content : JSON.stringify(m.content ?? '')).join('\n'));
-    const maxCostCheck = Math.max(1, Math.ceil((inputHint * 2 / 1000) * Number(modelRow.input_price) + (maxOut / 1000) * Number(modelRow.output_price)));
-    if (Number(bal?.balance_points || 0) < maxCostCheck) return reply.code(402).send({ error: { message: '机构积分余额不足，请联系机构管理员充值后再试。', type: 'insufficient_quota', code: 'insufficient_points' } });
+    const messages=Array.isArray(body.messages)?body.messages:null;
+    if(!messages||!messages.length||messages.length>60)return reply.code(400).send({error:{message:'messages 不能为空或超过60条',type:'invalid_request_error',code:'invalid_messages'}});
+    const meeting=contextMeeting(req,body);
+    const maxOut=maxOutput(body);
+    const inputHint=roughTokens(JSON.stringify(messages));
+    const toolHint=body.tools?roughTokens(JSON.stringify(body.tools)):0;
+    const maxCostCheck=Math.max(1,Math.ceil((Math.max((inputHint+toolHint)*2,Buffer.byteLength(JSON.stringify({messages,tools:body.tools}),'utf8'))/1000)*Number(modelRow.input_price)+(maxOut/1000)*Number(modelRow.output_price)));
+    const release=reserve(req,orgId,meeting,maxCostCheck);
+    try {
 
     const controller = new AbortController();
     const upstreamBody = normalizeThinkingOptions(body, rt.upstreamModel, rt.provider);
+    delete upstreamBody.meeting_id;
+    delete upstreamBody.max_completion_tokens;
+    upstreamBody.max_tokens=maxOut;
     const wantsStream = body.stream === true;
     if (wantsStream) upstreamBody.stream_options = { ...(body.stream_options || {}), include_usage: true };
     let upstream;
@@ -205,7 +267,7 @@ export default async function aiRoutes(app, { db }) {
       const inTok = Math.max(1, Math.round(Number(inputTokens) || 0));
       const outTok = Math.max(0, Math.round(Number(outputTokens) || 0));
       try {
-        const billed = chargeChatUsage(db, { orgId, userId: req.user.id, modelRow, inputTokens: inTok, outputTokens: outTok, source: rt.provider, detail: { mode: 'hermes-proxy', real_provider: rt.provider, provider_label: rt.label, model: requested, upstream_model: rt.upstreamModel, ...extra } });
+        const billed = chargeChatUsage(db, { orgId, userId: req.user.id, meetingId: meeting?.id ?? null, modelRow, inputTokens: inTok, outputTokens: outTok, source: rt.provider, detail: { mode: 'hermes-proxy', real_provider: rt.provider, provider_label: rt.label, model: requested, upstream_model: rt.upstreamModel, ...extra } });
         req.log.info({ usage_id: billed.usage_id, org_id: orgId, provider: rt.provider, model: requested, input_tokens: inTok, output_tokens: outTok, points: billed.points }, 'provider proxy usage settled');
         return billed;
       } catch (e) { req.log.error({ err: e, org_id: orgId, provider: rt.provider, model: requested }, 'provider proxy usage settlement failed'); return null; }
@@ -219,7 +281,8 @@ export default async function aiRoutes(app, { db }) {
       const inTok = Number(used.prompt_tokens || used.input_tokens) || inputHint;
       const outTok = Number(used.completion_tokens || used.output_tokens) || roughTokens(content);
       const billed = settle(inTok, outTok, { stream: false });
-      if (billed) payload.kaka_usage = { input_tokens: Math.max(1, Math.round(inTok)), output_tokens: Math.max(0, Math.round(outTok)), points: billed.points, balance_points: billed.balance_points };
+      if(!billed)return reply.code(402).send({error:{message:'本次 AI 结算失败，请联系机构管理员',type:'insufficient_quota',code:'insufficient_points'}});
+      payload.kaka_usage = { input_tokens: Math.max(1, Math.round(inTok)), output_tokens: Math.max(0, Math.round(outTok)), points: billed.points, balance_points: billed.balance_points };
       return reply.send(payload);
     }
 
@@ -258,13 +321,13 @@ export default async function aiRoutes(app, { db }) {
       if (!aborted) { try { raw.write(`data: ${JSON.stringify({ error: { message: `${rt.label} 流式响应中断，请重试。`, type: 'provider_stream_error' } })}\n\n`); } catch { /* 连接已断开 */ } }
     }
     try { raw.end(); } catch { /* 已结束 */ }
-    if (!aborted) {
-      const used = usage || {};
-      const inTok = Number(used.prompt_tokens || used.input_tokens) || inputHint;
-      const outTok = Number(used.completion_tokens || used.output_tokens) || roughTokens(textOut + toolArgs);
-      settle(inTok, outTok, { stream: true, tool_call_chars: toolArgs.length });
-    }
+    // 上游已接受后，客户端断开连接不能逃避已发生的调用与课堂计数。
+    const used=usage||{};
+    const inTok=Number(used.prompt_tokens||used.input_tokens)||inputHint;
+    const outTok=Number(used.completion_tokens||used.output_tokens)||roughTokens(textOut+toolArgs);
+    settle(inTok,outTok,{stream:true,aborted,tool_call_chars:toolArgs.length});
     return reply;
+    } finally { release(); }
   });
 
   app.post('/api/org/ai/image-generate', { preHandler: orgAny }, async (req) => {
@@ -272,8 +335,8 @@ export default async function aiRoutes(app, { db }) {
     const prompt = String(b.prompt || '').trim();
     if (!prompt) throw new HttpError(400, '请填写生图描述', 'invalid_prompt');
     const model = resolveModel(b.model, 'image');
-    const meeting = b.meeting_id ? checkMeeting(Number(b.meeting_id), req) : null;
-    return { data: await generateImage(db, { req, orgId, userId: req.user.id, prompt, model, meetingId: meeting?.id ?? null }) };
+    const meeting = contextMeeting(req,b);
+    return { data: await withBudget(req,orgId,meeting,model.price_per_call,()=>generateImage(db, { req, orgId, userId: req.user.id, prompt, model, meetingId: meeting?.id ?? null })) };
   });
 
   app.post('/api/org/ai/video-generate', { preHandler: orgAny }, async (req) => {
@@ -281,14 +344,14 @@ export default async function aiRoutes(app, { db }) {
     const prompt = String(b.prompt || '').trim();
     if (!prompt) throw new HttpError(400, '请填写视频描述', 'invalid_prompt');
     const model = resolveModel(b.model, 'video');
-    const meeting = b.meeting_id ? checkMeeting(Number(b.meeting_id), req) : null;
-    return { data: await submitVideo(db, { orgId, userId: req.user.id, prompt, model, meetingId: meeting?.id ?? null }) };
+    const meeting = contextMeeting(req,b);
+    return { data: await withBudget(req,orgId,meeting,model.price_per_call,()=>submitVideo(db, { orgId, userId: req.user.id, prompt, model, meetingId: meeting?.id ?? null })) };
   });
 
   app.get('/api/org/ai/video-generate/:taskId', { preHandler: orgAny }, async (req) => {
     const orgId = orgOf(req);
     if (!/^\d+$/.test(String(req.params.taskId || ''))) throw new HttpError(400, '视频任务编号不正确', 'invalid_task_id');
-    return { data: await pollVideo(db, { orgId, taskId: Number(req.params.taskId) }) };
+    return { data: await pollVideo(db, { orgId, userId:req.user.id, meetingId:req.auth?.scope==='meeting'?req.auth.meeting_id:null, taskId: Number(req.params.taskId) }) };
   });
 
   app.post('/api/org/ai/audio-generate', { preHandler: orgAny }, async (req) => {
@@ -296,7 +359,7 @@ export default async function aiRoutes(app, { db }) {
     const prompt = String(b.prompt || '').trim();
     if (!prompt) throw new HttpError(400, '请填写配音内容', 'invalid_prompt');
     const model = resolveModel(b.model, 'audio');
-    const meeting = b.meeting_id ? checkMeeting(Number(b.meeting_id), req) : null;
-    return { data: await generateAudio(db, { orgId, userId: req.user.id, prompt, model, meetingId: meeting?.id ?? null }) };
+    const meeting = contextMeeting(req,b);
+    return { data: await withBudget(req,orgId,meeting,model.price_per_call,()=>generateAudio(db, { orgId, userId: req.user.id, prompt, model, meetingId: meeting?.id ?? null })) };
   });
 }

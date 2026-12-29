@@ -1,68 +1,121 @@
 // 咔咔创客 · 认证：scrypt 口令哈希 + HMAC-SHA256 签名令牌（Bearer）
 import crypto from 'node:crypto';
 import { row } from './db.js';
+import { capabilitiesFor, hasPermission, identityError } from './permissions.js';
 
-export const TOKEN_TTL_SECONDS = Number(process.env.KAKA_TOKEN_TTL || 7 * 24 * 3600);
-const SECRET = process.env.KAKA_JWT_SECRET || 'kaka-dev-secret-change-in-production';
+export const TOKEN_TTL_SECONDS = Math.max(1,Math.trunc(Number(process.env.KAKA_TOKEN_TTL) || 7 * 24 * 3600));
+const DEV_SECRET = 'kaka-dev-secret-change-in-production';
+const isProduction = () => process.env.NODE_ENV === 'production';
+function secret() {
+  const configured = process.env.KAKA_JWT_SECRET;
+  if (isProduction() && (!configured || configured === DEV_SECRET || configured.length < 32)) {
+    throw new Error('Production requires KAKA_JWT_SECRET (at least 32 characters, not the development default)');
+  }
+  return configured || DEV_SECRET;
+}
+export function assertAuthConfig() { secret(); }
 
+const DEMO_PASSWORDS=new Set(['123456','1234567890','0123456789','password123','qwerty12345','kaka123456','org123456','teacher123','student123','ke123456']);
+export function isUnsafeProductionPassword(password) { return DEMO_PASSWORDS.has(String(password||'').toLowerCase()); }
+export function validNewPassword(password) {
+  const p = typeof password === 'string' ? password : '';
+  return p.length >= (isProduction() ? 10 : 6) && p.length <= 128 && (!isProduction() || !isUnsafeProductionPassword(p));
+}
 export function hashPassword(password, salt = crypto.randomBytes(16).toString('hex')) {
   const hash = crypto.scryptSync(String(password), salt, 32).toString('hex');
   return `scrypt$${salt}$${hash}`;
 }
 
 export function verifyPassword(password, stored = '') {
+  if (typeof password !== 'string' || password.length > 128) return false;
   const [scheme, salt, hash] = String(stored).split('$');
-  if (scheme !== 'scrypt' || !salt || !hash) return false;
-  const candidate = crypto.scryptSync(String(password), salt, 32);
+  if (scheme !== 'scrypt' || !salt || !/^[0-9a-f]{64}$/.test(hash||'')) return false;
+  const candidate = crypto.scryptSync(password, salt, 32);
   const expected = Buffer.from(hash, 'hex');
   return candidate.length === expected.length && crypto.timingSafeEqual(candidate, expected);
 }
 
-export function signToken(user) {
+export function signToken(user, { meeting_id, class_id } = {}) {
   const payload = {
     uid: Number(user.id), role: user.role, org: user.org_id ?? null,
     tv: Number(user.token_version || 0), exp: Math.floor(Date.now() / 1000) + TOKEN_TTL_SECONDS,
   };
+  if (meeting_id !== undefined) {
+    payload.scope = 'meeting'; payload.meeting_id = Number(meeting_id);
+    if (class_id !== undefined) payload.class_id = Number(class_id);
+    payload.exp = Math.min(payload.exp, Math.floor(Date.now()/1000)+6*3600);
+  }
   const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
-  const sig = crypto.createHmac('sha256', SECRET).update(body).digest('base64url');
+  const sig = crypto.createHmac('sha256', secret()).update(body).digest('base64url');
   return `${body}.${sig}`;
 }
 
 export function verifyToken(token) {
   try {
-    const [body, sig] = String(token).split('.');
+    if (typeof token !== 'string' || token.length > 4096) return null;
+    const parts = token.split('.');
+    if (parts.length !== 2) return null;
+    const [body,sig] = parts;
     if (!body || !sig) return null;
-    const expected = crypto.createHmac('sha256', SECRET).update(body).digest('base64url');
+    const expected = crypto.createHmac('sha256', secret()).update(body).digest('base64url');
     const a = Buffer.from(sig); const b = Buffer.from(expected);
     if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
     const payload = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
-    if (payload.exp < Math.floor(Date.now() / 1000)) return null;
+    if (!payload || !Number.isSafeInteger(payload.uid) || payload.uid <= 0 || !Number.isSafeInteger(payload.tv) || payload.tv < 0 ||
+        !Number.isSafeInteger(payload.exp) || payload.exp <= Math.floor(Date.now() / 1000) ||
+        (payload.scope !== undefined && (payload.scope !== 'meeting' || !Number.isSafeInteger(payload.meeting_id) || payload.meeting_id <= 0))) return null;
     return payload;
   } catch { return null; }
 }
 
-export function publicUser(u) {
+export function publicUser(u, auth = {}) {
   if (!u) return null;
   return {
     id: u.id, phone: u.phone, name: u.name, role: u.role, org_id: u.org_id, status: u.status,
     package_id: u.package_id, package_expire_at: u.package_expire_at, valid_until: u.valid_until,
-    last_login_at: u.last_login_at, created_at: u.created_at,
+    last_login_at: u.last_login_at, created_at: u.created_at, capabilities: sessionCapabilities(u,auth),
   };
 }
-
-export function guard(db, roles = null) {
+export function sessionCapabilities(user, auth={}) {
+  const caps=capabilitiesFor(user);
+  if (auth.scope !== 'meeting') return caps;
+  return caps.filter(c=>['meeting.read','work.manage','work.read','ai.use'].includes(c));
+}
+const deny = (reply,status,code,message) => reply.code(status).send({error:{message,type:status===401?'authentication_error':'permission_error',code}});
+function isMeetingRoute(req, meetingId) {
+  const path=String(req.url||'').split('?')[0];
+  if (path==='/api/auth/me' || path==='/api/auth/logout' || path==='/api/org/meetings/current') return true;
+  if (path===`/api/org/meetings/${meetingId}` || path===`/api/org/meetings/${meetingId}/prompts`) return true;
+  return path.startsWith('/api/org/ai/') || path==='/api/org/cloud/works' || path.startsWith('/api/org/cloud/works/');
+}
+export function guard(db, roles = null, permissions = null) {
   return async (req, reply) => {
     const header = req.headers.authorization || '';
-    const token = header.startsWith('Bearer ') ? header.slice(7) : (req.query?.token || '');
-    if (!token) return reply.code(401).send({ error: { message: '未登录或登录已过期', type: 'authentication_error', code: 'unauthorized' } });
+    const token = typeof header==='string' && /^Bearer /i.test(header) ? header.slice(7).trim() : '';
+    if (!token) return deny(reply,401,'unauthorized','未登录或登录已过期');
     const payload = verifyToken(token);
-    if (!payload) return reply.code(401).send({ error: { message: '登录已过期，请重新登录', type: 'authentication_error', code: 'token_expired' } });
+    if (!payload) return deny(reply,401,'token_expired','登录已过期，请重新登录');
     const user = row(db, 'SELECT * FROM users WHERE id = ?', [payload.uid]);
-    if (!user || ['disabled', 'deleted'].includes(user.status) || Number(user.token_version || 0) !== Number(payload.tv)) {
-      return reply.code(401).send({ error: { message: '登录状态已失效', type: 'authentication_error', code: 'session_revoked' } });
+    if (!user || user.status !== 'active' || Number(user.token_version || 0) !== payload.tv ||
+        user.role !== payload.role || (user.org_id??null) !== (payload.org??null)) {
+      return deny(reply,401,'session_revoked','登录状态已失效');
     }
-    if (roles && !roles.includes(user.role)) {
-      return reply.code(403).send({ error: { message: '无权访问该资源', type: 'permission_error', code: 'forbidden' } });
+    const identity = identityError(db,user);
+    if (identity) return deny(reply,403,identity.code,identity.message);
+    if (roles && !roles.includes(user.role)) return deny(reply,403,'forbidden','无权访问该资源');
+    const required = permissions ? (Array.isArray(permissions)?permissions:[permissions]) : [];
+    if (required.some(code=>!hasPermission(user,code)||!sessionCapabilities(user,payload).includes(code))) return deny(reply,403,'forbidden','无权访问该资源');
+    if (payload.scope==='meeting') {
+      const m = row(db, 'SELECT m.*,c.org_id AS class_org,c.status AS class_status FROM meetings m JOIN classes c ON c.id=m.class_id WHERE m.id=? AND m.org_id=?',[payload.meeting_id,user.org_id]);
+      if (user.role !== 'student' || !m || m.state !== 'live' || m.class_status !== 'active' || Number(m.class_org)!==Number(user.org_id) ||
+        (payload.class_id!==undefined && Number(m.class_id)!==payload.class_id) ||
+        !row(db,'SELECT 1 AS ok FROM class_members WHERE class_id=? AND user_id=?',[m.class_id,user.id]) ||
+        !row(db,'SELECT 1 AS ok FROM meeting_members WHERE meeting_id=? AND user_id=?',[m.id,user.id])) {
+        return deny(reply,401,'session_revoked','课堂交接会话已结束或无效，请正常登录');
+      }
+      if (!isMeetingRoute(req,m.id)) return deny(reply,403,'meeting_scope','此会话仅限当前课堂');
+      payload.class_id = Number(m.class_id);
+      if (req.body?.meeting_id != null && Number(req.body.meeting_id)!==m.id) return deny(reply,403,'meeting_scope','此会话仅限当前课堂');
     }
     req.user = user;
     req.auth = payload;

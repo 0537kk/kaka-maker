@@ -1,16 +1,32 @@
 // 课程中心 / 课包 → 课时 → 资源与提示词；官方、本校、广场三来源；教师个人提示词与账号级备注。
 import { rows, row, run, tx, now, insertRow, updateRow, parseJson, pick } from '../db.js';
 import { HttpError } from '../crud.js';
+import { assertPermission, auditAction } from '../permissions.js';
 
 export function registerCourseRoutes(app, db, { base, preHandler, scope }) {
   const platform = scope === 'platform';
 
+  const ownSchool = (actor,c) => c.source === 'school' && actor.org_id != null && Number(c.org_id) === Number(actor.org_id);
+  const allowUnpublished = (actor,c) => platform || (ownSchool(actor,c) && ['org_admin','teacher'].includes(actor.role));
   const courseVisible = (actor, c) => {
-    if (platform) return true;
     if (!c) return false;
-    if (c.source === 'official' && c.status === 'published') return true;
-    if (Number(c.org_id) === Number(actor.org_id)) return true;
-    return c.source === 'school' && c.plaza_status === 'approved' && c.status === 'published';
+    if (platform) return true;
+    if (allowUnpublished(actor,c)) return true;
+    if (c.status !== 'published') return false;
+    return c.source === 'official' || ownSchool(actor,c) || (['school','plaza'].includes(c.source) && c.plaza_status === 'approved');
+  };
+  const prepTeacherId = (req, fallback = null) => {
+    const raw = req.query?.teacher_id;
+    if (raw === undefined || raw === '') return fallback;
+    const target = Number(raw);
+    if (req.user.role === 'teacher') {
+      if (target !== req.user.id) throw new HttpError(403, '只能查看本人备课资料', 'forbidden');
+      return req.user.id;
+    }
+    if (req.user.role !== 'org_admin') throw new HttpError(403, '无权查看教师备课资料', 'forbidden');
+    const teacher = row(db, "SELECT id FROM users WHERE id = ? AND org_id = ? AND role IN ('teacher','org_admin') AND status <> 'deleted'", [target,req.user.org_id]);
+    if (!teacher) throw new HttpError(404, '教师不存在', 'not_found');
+    return teacher.id;
   };
   const loadCourse = (req, id) => {
     const c = row(db, 'SELECT * FROM course_series WHERE id = ?', [id]);
@@ -18,19 +34,22 @@ export function registerCourseRoutes(app, db, { base, preHandler, scope }) {
     return c;
   };
   const assertManager = (req, c) => {
+    assertPermission(req.user,'course.manage');
     if (platform) return;
     if (req.user.role !== 'org_admin') throw new HttpError(403, '仅机构管理员可维护课程内容', 'forbidden');
     if (c.source !== 'school' || Number(c.org_id) !== Number(req.user.org_id)) throw new HttpError(403, '不能修改官方或广场课程（请先复制为校本课包）', 'readonly_course');
   };
   const assertOrgStaff = (req) => {
+    assertPermission(req.user,'course.prepare');
     if (platform) return;
     if (!['org_admin', 'teacher'].includes(req.user.role)) throw new HttpError(403, '仅机构管理员或教师可操作', 'forbidden');
   };
-  const touch = (courseId) => run(db, 'UPDATE course_series SET updated_at = ?, version = version + 1 WHERE id = ?', [now(), courseId]);
+  const touch = (courseId) => run(db, "UPDATE course_series SET updated_at = ?, version = version + 1, plaza_status = CASE WHEN plaza_status = 'approved' AND source = 'school' THEN 'pending' ELSE plaza_status END WHERE id = ?", [now(), courseId]);
   const loadLesson = (req, id) => {
     const lesson = row(db, 'SELECT * FROM lessons WHERE id = ?', [id]);
     if (!lesson) throw new HttpError(404, '课时不存在', 'not_found');
     const course = loadCourse(req, lesson.series_id);
+    if (!allowUnpublished(req.user,course) && lesson.status !== 'published') throw new HttpError(404, '课时不存在', 'not_found');
     return { lesson, course };
   };
   const loadAsset = (req, id) => {
@@ -41,8 +60,15 @@ export function registerCourseRoutes(app, db, { base, preHandler, scope }) {
   };
   const decorate = (c) => ({ ...c, lesson_count: Number(c.lesson_count ?? row(db, 'SELECT COUNT(*) AS n FROM lessons WHERE series_id = ?', [c.id]).n), tags: parseJson(c.tags, []) });
 
+  const visibleCourseDto = (req,c) => {
+    const decorated=decorate(c);
+    if (!platform && !(ownSchool(req.user,c) && req.user.role==='org_admin')) { delete decorated.plaza_note; }
+    return decorated;
+  };
+
   // ---------- 课程列表 ----------
   app.get(`${base}/courses`, { preHandler }, async (req) => {
+    assertPermission(req.user,'course.read');
     const q = req.query || {};
     const where = []; const params = [];
     if (platform) {
@@ -55,8 +81,9 @@ export function registerCourseRoutes(app, db, { base, preHandler, scope }) {
       const src = q.source || 'all';
       if (src === 'official') { where.push("source = 'official' AND status = 'published'"); }
       else if (src === 'school') { where.push("source = 'school' AND org_id = ?"); params.push(orgId); }
-      else if (src === 'plaza') { where.push("source = 'school' AND plaza_status = 'approved' AND status = 'published' AND org_id <> ?"); params.push(orgId); }
-      else { where.push("((source = 'official' AND status = 'published') OR org_id = ? OR (source = 'school' AND plaza_status = 'approved' AND status = 'published'))"); params.push(orgId); }
+      else if (src === 'plaza') { where.push("source IN ('school','plaza') AND plaza_status = 'approved' AND status = 'published' AND (org_id IS NULL OR org_id <> ?)"); params.push(orgId); }
+      else { where.push("((source = 'official' AND status = 'published') OR (source = 'school' AND org_id = ?) OR (source IN ('school','plaza') AND plaza_status = 'approved' AND status = 'published'))"); params.push(orgId); }
+      if (req.user.role === 'student') where.push("status = 'published'");
     }
     if (q.q) { where.push('(title LIKE ? OR COALESCE(description, \'\') LIKE ?)'); params.push(`%${q.q}%`, `%${q.q}%`); }
     const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
@@ -65,11 +92,12 @@ export function registerCourseRoutes(app, db, { base, preHandler, scope }) {
     const total = row(db, `SELECT COUNT(*) AS n FROM course_series ${whereSql}`, params).n;
     const list = rows(db, `SELECT c.*, (SELECT COUNT(*) FROM lessons l WHERE l.series_id = c.id) AS lesson_count FROM course_series c ${whereSql}
       ORDER BY CASE c.source WHEN 'official' THEN 0 ELSE 1 END, COALESCE(c.updated_at, c.created_at) DESC, c.id DESC LIMIT ? OFFSET ?`, [...params, pageSize, (page - 1) * pageSize]);
-    return { data: list.map(decorate), total, page, page_size: pageSize };
+    return { data: list.map(c => visibleCourseDto(req,{ ...c, lesson_count: allowUnpublished(req.user,c) ? c.lesson_count : row(db, "SELECT COUNT(*) AS n FROM lessons WHERE series_id = ? AND status = 'published'", [c.id]).n })), total, page, page_size: pageSize };
   });
 
   // ---------- 新建 / 详情 / 修改 / 删除 ----------
   app.post(`${base}/courses`, { preHandler }, async (req, reply) => {
+    assertPermission(req.user,'course.manage');
     if (!platform && req.user.role !== 'org_admin') throw new HttpError(403, '仅机构管理员可新建课包', 'forbidden');
     const b = req.body || {};
     if (!b.title || !String(b.title).trim()) throw new HttpError(400, '请填写课包名称', 'invalid_title');
@@ -78,24 +106,25 @@ export function registerCourseRoutes(app, db, { base, preHandler, scope }) {
       cover: b.cover ?? '', tags: JSON.stringify(b.tags ?? []), status: b.status === 'published' ? 'published' : 'draft',
       created_by: req.user.id, created_at: now(), updated_at: now(),
     };
-    if (platform) { data.source = b.source === 'plaza' ? 'plaza' : 'official'; data.org_id = b.org_id ?? null; }
+    if (platform) { data.source = b.source === 'plaza' ? 'plaza' : 'official'; data.org_id = null; if (data.source === 'plaza') data.plaza_status = 'approved'; }
     else { data.source = 'school'; data.org_id = Number(req.user.org_id); if (b.status === 'published') data.status = 'published'; }
     const id = insertRow(db, 'course_series', data);
     return reply.code(201).send({ data: decorate(row(db, 'SELECT * FROM course_series WHERE id = ?', [id])) });
   });
 
   app.get(`${base}/courses/:id`, { preHandler }, async (req) => {
+    assertPermission(req.user,'course.read');
     const c = loadCourse(req, req.params.id);
-    const teacherId = req.query.teacher_id ? Number(req.query.teacher_id) : (req.user.role === 'teacher' ? req.user.id : null);
-    const lessons = rows(db, 'SELECT * FROM lessons WHERE series_id = ? ORDER BY position ASC, id ASC', [c.id]).map((l) => ({
+    const teacherId = prepTeacherId(req,req.user.role === 'teacher' ? req.user.id : null);
+    const lessons = rows(db, "SELECT * FROM lessons WHERE series_id = ?" + (allowUnpublished(req.user,c) ? "" : " AND status = 'published'") + " ORDER BY position ASC, id ASC", [c.id]).map((l) => ({
       ...l,
       assets: rows(db, 'SELECT * FROM lesson_assets WHERE lesson_id = ? ORDER BY "group" ASC, sort ASC, id ASC', [l.id]),
       prompts: rows(db, 'SELECT * FROM prompt_templates WHERE lesson_id = ? ORDER BY sort ASC, id ASC', [l.id]),
       override: teacherId ? (row(db, 'SELECT * FROM prompt_overrides WHERE lesson_id = ? AND teacher_id = ?', [l.id, teacherId]) || null) : null,
       note: teacherId ? (row(db, 'SELECT * FROM lesson_notes WHERE lesson_id = ? AND teacher_id = ?', [l.id, teacherId]) || null) : null,
-      examples: rows(db, 'SELECT * FROM lesson_examples WHERE lesson_id = ? ORDER BY sort ASC, id ASC', [l.id]),
+      examples: rows(db, "SELECT e.* FROM lesson_examples e JOIN works w ON w.id = e.work_id WHERE e.lesson_id = ? AND w.status = 'published' AND w.org_id = ? ORDER BY e.sort ASC, e.id ASC", [l.id,c.org_id]),
     }));
-    return { data: { ...decorate(c), lessons } };
+    return { data: { ...visibleCourseDto(req,{...c,lesson_count:lessons.length}), lessons } };
   });
 
   app.put(`${base}/courses/:id`, { preHandler }, async (req) => {
@@ -107,7 +136,7 @@ export function registerCourseRoutes(app, db, { base, preHandler, scope }) {
     if (b.tags !== undefined) b.tags = JSON.stringify(b.tags);
     if (b.difficulty !== undefined) b.difficulty = Number(b.difficulty) || 3;
     b.updated_at = now();
-    updateRow(db, 'course_series', c.id, b);
+    updateRow(db, 'course_series', c.id, b); touch(c.id);
     return { data: decorate(row(db, 'SELECT * FROM course_series WHERE id = ?', [c.id])) };
   });
 
@@ -130,17 +159,18 @@ export function registerCourseRoutes(app, db, { base, preHandler, scope }) {
   });
 
   app.post(`${base}/courses/:id/duplicate`, { preHandler }, async (req, reply) => {
+    assertPermission(req.user,'course.manage');
     if (!platform && req.user.role !== 'org_admin') throw new HttpError(403, '仅机构管理员可复制课包', 'forbidden');
     const src = loadCourse(req, req.params.id);
     let newId;
     tx(db, () => {
       newId = insertRow(db, 'course_series', {
-        org_id: platform ? (req.body?.org_id ?? null) : Number(req.user.org_id), source: platform ? src.source : 'school', origin_series_id: src.id,
+        org_id: platform ? (src.source === 'school' ? src.org_id : null) : Number(req.user.org_id), source: platform ? src.source : 'school', origin_series_id: src.id,
         title: `${src.title}（副本）`, description: src.description, grade: src.grade, difficulty: src.difficulty, cover: src.cover,
         status: 'draft', plaza_status: null, version: 1, tags: src.tags, created_by: req.user.id, created_at: now(), updated_at: now(),
       });
-      for (const l of rows(db, 'SELECT * FROM lessons WHERE series_id = ? ORDER BY position', [src.id])) {
-        const nl = insertRow(db, 'lessons', { series_id: newId, position: l.position, title: l.title, summary: l.summary, minutes: l.minutes, points_estimate: l.points_estimate, status: 'published', created_at: now() });
+      for (const l of rows(db, "SELECT * FROM lessons WHERE series_id = ?" + (allowUnpublished(req.user,src) ? '' : " AND status = 'published'") + ' ORDER BY position', [src.id])) {
+        const nl = insertRow(db, 'lessons', { series_id: newId, position: l.position, title: l.title, summary: l.summary, minutes: l.minutes, points_estimate: l.points_estimate, status: l.status, created_at: now() });
         for (const a of rows(db, 'SELECT * FROM lesson_assets WHERE lesson_id = ?', [l.id])) {
           insertRow(db, 'lesson_assets', { lesson_id: nl, group: a.group, title: a.title, kind: a.kind, file_path: a.file_path, url: a.url, content: a.content, meta_json: a.meta_json, sort: a.sort });
         }
@@ -154,20 +184,24 @@ export function registerCourseRoutes(app, db, { base, preHandler, scope }) {
 
   if (!platform) {
     app.post(`${base}/courses/:id/submit-plaza`, { preHandler }, async (req) => {
+      assertPermission(req.user,'course.manage');
       if (req.user.role !== 'org_admin') throw new HttpError(403, '仅机构管理员可提交广场', 'forbidden');
       const c = loadCourse(req, req.params.id);
       if (c.source !== 'school' || Number(c.org_id) !== Number(req.user.org_id)) throw new HttpError(403, '只能提交本校课包', 'forbidden');
       if (!Number(row(db, 'SELECT COUNT(*) AS n FROM lessons WHERE series_id = ?', [c.id]).n)) throw new HttpError(400, '课包至少需要 1 个课时才能提交广场', 'empty_course');
       run(db, "UPDATE course_series SET plaza_status = 'pending', plaza_note = NULL, updated_at = ? WHERE id = ?", [now(), c.id]);
+      auditAction(db,req,{action:'course.submit_plaza',target_type:'course',target_id:c.id,org_id:c.org_id});
       return { data: row(db, 'SELECT * FROM course_series WHERE id = ?', [c.id]) };
     });
   } else {
     app.post(`${base}/courses/:id/review-plaza`, { preHandler }, async (req) => {
       const c = loadCourse(req, req.params.id);
+      assertPermission(req.user,'course.manage');
       const { action, note = '' } = req.body || {};
       if (!['approve', 'reject'].includes(action)) throw new HttpError(400, 'action 仅支持 approve / reject', 'invalid_action');
       if (c.plaza_status !== 'pending') throw new HttpError(409, '该课包不在待审核状态', 'not_pending');
       run(db, 'UPDATE course_series SET plaza_status = ?, plaza_note = ?, updated_at = ? WHERE id = ?', [action === 'approve' ? 'approved' : 'rejected', note, now(), c.id]);
+      auditAction(db,req,{action:'course.review_plaza',target_type:'course',target_id:c.id,org_id:c.org_id,detail:{decision:action}});
       return { data: row(db, 'SELECT * FROM course_series WHERE id = ?', [c.id]) };
     });
   }
@@ -190,6 +224,7 @@ export function registerCourseRoutes(app, db, { base, preHandler, scope }) {
     const { lesson, course } = loadLesson(req, req.params.id); assertManager(req, course);
     const data = pick(req.body || {}, ['title', 'summary', 'minutes', 'points_estimate', 'status', 'position']);
     if (data.title !== undefined && !String(data.title).trim()) throw new HttpError(400, '课时标题不能为空', 'invalid_title');
+    if (data.status !== undefined && !['draft','published','archived'].includes(data.status)) throw new HttpError(400,'状态不合法','invalid_status');
     for (const k of ['minutes', 'points_estimate', 'position']) if (data[k] !== undefined) data[k] = Number(data[k]) || 0;
     updateRow(db, 'lessons', lesson.id, data); touch(course.id);
     return { data: row(db, 'SELECT * FROM lessons WHERE id = ?', [lesson.id]) };
@@ -284,7 +319,7 @@ export function registerCourseRoutes(app, db, { base, preHandler, scope }) {
 
     app.get(`${base}/lessons/:id/prompt-board`, { preHandler }, async (req) => {
       assertOrgStaff(req); const { lesson } = loadLesson(req, req.params.id);
-      const teacherId = req.user.role === 'org_admin' && req.query.teacher_id ? Number(req.query.teacher_id) : req.user.id;
+      const teacherId = prepTeacherId(req,req.user.id);
       const override = row(db, 'SELECT * FROM prompt_overrides WHERE lesson_id = ? AND teacher_id = ?', [lesson.id, teacherId]);
       const builtin = rows(db, 'SELECT id, title, body, summary, category, sort FROM prompt_templates WHERE lesson_id = ? ORDER BY sort, id', [lesson.id]).map(p => ({ ...p, source: 'builtin' }));
       const prompts = override ? [{ id: 'personal', source: 'personal', title: override.title || '我的提示词', body: override.body, summary: override.summary || '' }, ...builtin] : builtin;
@@ -294,7 +329,7 @@ export function registerCourseRoutes(app, db, { base, preHandler, scope }) {
 
     // ---------- 课时成果样例 ----------
     app.post(`${base}/lessons/:id/examples`, { preHandler }, async (req, reply) => {
-      assertOrgStaff(req); const { lesson, course } = loadLesson(req, req.params.id);
+      const { lesson, course } = loadLesson(req, req.params.id); assertManager(req,course);
       const work = row(db, 'SELECT * FROM works WHERE id = ?', [req.body?.work_id]);
       if (!work || Number(work.org_id) !== Number(req.user.org_id)) throw new HttpError(404, '作品不存在', 'not_found');
       if (work.status !== 'published') throw new HttpError(400, '只能挑选已发布的作品作为课时样例', 'not_published');
@@ -306,12 +341,10 @@ export function registerCourseRoutes(app, db, { base, preHandler, scope }) {
     });
 
     app.delete(`${base}/examples/:id`, { preHandler }, async (req) => {
-      assertOrgStaff(req);
       const ex = row(db, 'SELECT * FROM lesson_examples WHERE id = ?', [req.params.id]);
       if (!ex) throw new HttpError(404, '样例不存在', 'not_found');
-      const { lesson } = loadLesson(req, ex.lesson_id);
-      if (Number(lesson.id) && !platform) { const c = row(db, 'SELECT * FROM course_series WHERE id = ?', [lesson.series_id]); if (Number(c.org_id) !== Number(req.user.org_id) && c.source !== 'official') throw new HttpError(403, '无权操作', 'forbidden'); }
-      run(db, 'DELETE FROM lesson_examples WHERE id = ?', [ex.id]);
+      const { course } = loadLesson(req, ex.lesson_id); assertManager(req,course);
+      run(db, 'DELETE FROM lesson_examples WHERE id = ?', [ex.id]); touch(course.id);
       return { ok: true };
     });
   }
