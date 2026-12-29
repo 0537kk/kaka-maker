@@ -8,13 +8,17 @@ import Workspace from './pages/Workspace.jsx';
 import Community from './pages/Community.jsx';
 import Courses from './pages/Courses.jsx';
 import Hackathon from './pages/Hackathon.jsx';
+import TeacherPrep from './pages/TeacherPrep.jsx';
+import TeacherClassroom from './pages/TeacherClassroom.jsx';
 
 const NAV = [
+  { key: 'teacherPrep', label: '教师工作台', icon: 'users' },
+  { key: 'teacherClassroom', label: '课堂管理', icon: 'clock' },
   { key: 'community', label: '作品社区', icon: 'community' },
   { key: 'hackathon', label: '黑客松', icon: 'rocket' },
   { key: 'courses', label: '课程中心', icon: 'book' },
 ];
-const PAGE_META = { workspace: '创意工坊', community: '作品社区', hackathon: '黑客松', courses: '课程中心' };
+const PAGE_META = { teacherPrep: '教师工作台', teacherClassroom: '课堂管理', workspace: '创意工坊', community: '作品社区', hackathon: '黑客松', courses: '课程中心' };
 const PROVIDER_LABELS = { deepseek: 'DeepSeek', doubao: '豆包' };
 const isCloudModel = (engine) => ['deepseek', 'doubao'].includes(engine?.mode) && engine?.demo !== true;
 const providerLabel = (engine) => PROVIDER_LABELS[engine?.provider || engine?.mode] || '云端';
@@ -85,6 +89,7 @@ export default function App() {
   const sessionRef=useRef(null);
   const access=desktopAccess(session);
   const [page, setPage] = useState('workspace');
+  const [classroomSelection,setClassroomSelection]=useState(null);
   const [toast, setToast] = useState(null);
   const [aboutOpen, setAboutOpen] = useState(false);
   const [updateInfo, setUpdateInfo] = useState(null);
@@ -97,14 +102,14 @@ export default function App() {
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const toastTimer = useRef(null);
   function resetSession(message='') {
-    sessionRef.current=null;setSession(null);setAuthNotice(message);setInfo(old=>old?{...old,paths:{...old.paths,projects:null}}:old);setPage('workspace');setProjects([]);setCurrentId(null);setOpenRequest(null);setNewSessionNonce(0);setUserMenuOpen(false);setAboutOpen(false);setToast(null);
+    sessionRef.current=null;setSession(null);setAuthNotice(message);setInfo(old=>old?{...old,paths:{...old.paths,projects:null}}:old);setPage('workspace');setClassroomSelection(null);setProjects([]);setCurrentId(null);setOpenRequest(null);setNewSessionNonce(0);setUserMenuOpen(false);setAboutOpen(false);setToast(null);
   }
   function adoptSession(reply,{login=false}={}) {
     const next=normalizeSession(reply);
     if(!next)return false;
     sessionRef.current=next;setSession(next);setAuthNotice('');
     if(reply.storage)setInfo(old=>old?{...old,paths:{...old.paths,projects:reply.storage.projects||null},legacy_projects_pending:Boolean(reply.storage.legacy_projects_pending)}:old);
-    if(login)setPage(firstPage(desktopAccess(next)));
+    if(login){setClassroomSelection(null);setPage(firstPage(desktopAccess(next)));}
     else setPage(old=>desktopAccess(next)[old]===true?old:firstPage(desktopAccess(next)));
     return true;
   }
@@ -295,6 +300,8 @@ export default function App() {
           {access.workspace&&<div className="km-workspace-holder" style={{display:activePage==='workspace'?'flex':'none'}}>
             <Workspace key={String(sessionId)+':'+String(sessionEpoch)} session={session} access={access} user={user} notify={notify} engine={engine} onModelChange={setEngine} onOpenCommunity={access.community?()=>setPage('community'):null} onProjectsChange={(list,cid)=>{setProjects(list);setCurrentId(cid);}} newSessionNonce={newSessionNonce} openRequest={openRequest}/>
           </div>}
+          {activePage==='teacherPrep'&&access.teacherPrep&&<div className="km-legacy-page"><TeacherPrep key={`${sessionId}:${sessionEpoch}`} session={session} notify={notify} onOpenClassroom={access.teacherClassroom?(selection)=>{setClassroomSelection({...selection,nonce:Date.now()});setPage('teacherClassroom');}:null}/></div>}
+          {activePage==='teacherClassroom'&&access.teacherClassroom&&<div className="km-legacy-page"><TeacherClassroom key={`${sessionId}:${sessionEpoch}:${classroomSelection?.nonce||0}`} session={session} notify={notify} initialSelection={classroomSelection}/></div>}
           {activePage==='community'&&access.community&&<div className="km-legacy-page"><Community notify={notify} canCreate={access.workspace}/></div>}
           {activePage==='hackathon'&&access.hackathon&&<div className="km-legacy-page"><Hackathon notify={notify} session={session} access={access} onGoWorkspace={access.workspace?()=>setPage('workspace'):null}/></div>}
           {activePage==='courses'&&access.courses&&<div className="km-legacy-page"><Courses session={session} onGoWorkspace={access.workspace?()=>setPage('workspace'):null}/></div>}

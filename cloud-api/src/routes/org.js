@@ -465,12 +465,13 @@ export default async function orgRoutes(app, { db }) {
     const okCourse = course && course.status==='published' && (course.source === 'official' || course.source==='school' && Number(course.org_id)===orgId || (['school','plaza'].includes(course.source) && course.plaza_status==='approved'));
     if (!okCourse) throw new HttpError(403, '该课时对当前机构不可见', 'course_unavailable');
     if (lesson.status !== 'published') throw new HttpError(409, '该课时未发布或已归档', 'lesson_archived');
-    const cap = Math.max(1, Math.min(100, Number(b.cap_per_student) || 5));
-    let joinCode;
-    for (let i = 0; i < 20; i++) { joinCode = String(crypto.randomInt(100000, 999999)); if (!row(db, "SELECT id FROM meetings WHERE join_code = ? AND state = 'live'", [joinCode])) break; }
-    let id;
+    const cap = b.cap_per_student===undefined?5:b.cap_per_student;
+    if(!Number.isSafeInteger(cap)||cap<1||cap>100)throw new HttpError(400,'AI次数必须为1到100的整数','invalid_cap');
+    let joinCode,id;
     tx(db, () => {
-      run(db, "UPDATE meetings SET state = 'ended', ended_at = ? WHERE class_id = ? AND state = 'live'", [now(), cls.id]);
+      if(row(db,"SELECT id FROM meetings WHERE org_id=? AND class_id=? AND state='live'",[orgId,cls.id]))throw new HttpError(409,'本班已有进行中的课堂，请先结束或进入该课堂','class_in_meeting');
+      for(let attempt=0;attempt<20;attempt++){const candidate=String(crypto.randomInt(100000,1000000));if(!row(db,"SELECT id FROM meetings WHERE join_code=? AND state='live'",[candidate])){joinCode=candidate;break;}}
+      if(!joinCode)throw new HttpError(503,'暂时无法分配课堂码，请重试','join_code_unavailable');
       id = insertRow(db, 'meetings', { org_id: orgId, class_id: cls.id, lesson_id: lesson.id, opened_by: req.user.id, title: b.title || `${cls.name} · ${lesson.title}`, state: 'live', join_code: joinCode, cap_per_student: cap, revision: 1, started_at: now() });
       audit(req,'meeting.open','meeting',id,{class_id:cls.id});
     });
@@ -493,6 +494,57 @@ export default async function orgRoutes(app, { db }) {
     return { data: { ...meetingDto(m), context: meetingContext(m, req) } };
   }));
 
+  // 教师课堂工作台：仅当前任教班/本机构管理员；签到以真实加入记录为准。
+  // 当前名单不是开课时历史名单，移出班级的已签到学员仍保留为历史记录。
+  app.get('/api/org/meetings/:id/attendance', { preHandler: guard(db,['org_admin','teacher'],'meeting.read') }, staffWrap(async req=>{
+    const m=loadMeeting(req,req.params.id);
+    const members=rows(db,`WITH audience(user_id) AS (
+      SELECT user_id FROM class_members WHERE class_id=?
+      UNION SELECT user_id FROM meeting_members WHERE meeting_id=?
+    ), usage AS (
+      SELECT user_id,COUNT(*) AS used FROM usage_records WHERE org_id=? AND meeting_id=? GROUP BY user_id
+    )
+    SELECT u.id AS user_id,u.name,u.status,cm.user_id IS NOT NULL AS in_current_roster,
+      mm.user_id IS NOT NULL AS joined,mm.joined_at,COALESCE(x.used,0) AS used
+      FROM audience a JOIN users u ON u.id=a.user_id AND u.org_id=? AND u.role='student'
+      LEFT JOIN class_members cm ON cm.class_id=? AND cm.user_id=u.id
+      LEFT JOIN meeting_members mm ON mm.meeting_id=? AND mm.user_id=u.id
+      LEFT JOIN usage x ON x.user_id=u.id
+      ORDER BY in_current_roster DESC,joined DESC,u.id`,[m.class_id,m.id,m.org_id,m.id,m.org_id,m.class_id,m.id])
+      .map(x=>({...x,in_current_roster:Boolean(x.in_current_roster),joined:Boolean(x.joined),used:Number(x.used),
+        cap:Number(m.cap_per_student),remaining:Math.max(0,Number(m.cap_per_student)-Number(x.used))}));
+    return {data:{
+      meeting_id:m.id,class_id:m.class_id,state:m.state,revision:m.revision,cap_per_student:m.cap_per_student,
+      expected_scope:'current_roster',
+      current_roster_count:members.filter(x=>x.in_current_roster).length,
+      active_roster_count:members.filter(x=>x.in_current_roster&&x.status==='active').length,
+      joined_count:members.filter(x=>x.joined).length,
+      current_joined_count:members.filter(x=>x.in_current_roster&&x.status==='active'&&x.joined).length,
+      historical_joined_count:members.filter(x=>!x.in_current_roster&&x.joined).length,
+      members,
+    }};
+  }));
+
+  app.put('/api/org/meetings/:id/cap',{preHandler:guard(db,['org_admin','teacher'],'meeting.manage')},staffWrap(async req=>{
+    return tx(db,()=>{
+      const m=loadMeeting(req,req.params.id);
+      if(m.state!=='live'||!row(db,"SELECT id FROM classes WHERE id=? AND org_id=? AND status='active'",[m.class_id,m.org_id])) throw new HttpError(409,'课堂已结束或班级已归档','meeting_ended');
+      const b=req.body||{};
+      const cap=b.cap_per_student;
+      const revision=b.revision??b.expected_revision;
+      if(!Number.isSafeInteger(cap)||cap<1||cap>100)throw new HttpError(400,'AI次数必须为1到100的整数','invalid_cap');
+      if(!Number.isSafeInteger(revision)||revision<1||(b.revision!==undefined&&b.expected_revision!==undefined&&b.revision!==b.expected_revision))throw new HttpError(400,'缺少有效的课堂版本号','invalid_revision');
+      if(Number(m.revision)!==revision)throw new HttpError(409,'课堂已被更新，请刷新后再调整','stale_revision');
+      if(Number(m.cap_per_student)!==cap){
+        const changed=run(db,"UPDATE meetings SET cap_per_student=?,revision=revision+1 WHERE id=? AND org_id=? AND revision=? AND state='live'",[cap,m.id,m.org_id,revision]);
+        if(Number(changed.changes)!==1)throw new HttpError(409,'课堂已被更新，请刷新后再调整','stale_revision');
+        // 调低已用次数时只限制新的调用，不退积分、不清历史用量。
+        audit(req,'meeting.cap.update','meeting',m.id,{old_cap:Number(m.cap_per_student),new_cap:cap,revision:revision+1});
+      }
+      return {data:meetingDto(row(db,'SELECT * FROM meetings WHERE id=? AND org_id=?',[m.id,m.org_id]))};
+    });
+  }));
+
   app.post('/api/org/meetings/join', { preHandler: guard(db,['org_admin','teacher','student'],'meeting.read') }, anyWrap(async (req) => {
     const orgId = requireOrg(req); const code = String(req.body?.join_code || '').trim();
     const m = row(db, "SELECT * FROM meetings WHERE join_code = ? AND state = 'live' AND org_id = ?", [code, orgId]);
@@ -501,8 +553,9 @@ export default async function orgRoutes(app, { db }) {
       if (!classMember(m.class_id,req.user.id,orgId)) throw new HttpError(403, '你不在该班级，不能加入课堂', 'not_in_class');
     } else { loadMeeting(req,m.id); }
     if(!row(db,"SELECT id FROM classes WHERE id=? AND org_id=? AND status='active'",[m.class_id,orgId])) throw new HttpError(409,'班级未启用','class_archived');
-    run(db, 'INSERT OR IGNORE INTO meeting_members (meeting_id, user_id, joined_at) VALUES (?,?,?)', [m.id, req.user.id, now()]);
-    return { data: meetingContext(m, req) };
+    const context=meetingContext(m,req);
+    run(db,'INSERT OR IGNORE INTO meeting_members(meeting_id,user_id,joined_at) VALUES(?,?,?)',[m.id,req.user.id,now()]);
+    return {data:context};
   }));
 
   app.post('/api/org/meetings/:id/end', { preHandler: guard(db,['org_admin','teacher'],'meeting.manage') }, staffWrap(async (req) => {
@@ -679,7 +732,10 @@ export default async function orgRoutes(app, { db }) {
     if (req.user.role === 'teacher') {where.push(ownClassWork());params.push(req.user.id,req.user.id);}
     if (q.status && q.status !== 'all') { where.push('w.status = ?'); params.push(q.status); }
     if (q.kind && q.kind !== 'all') { where.push('w.kind = ?'); params.push(q.kind); }
-    if (q.class_id && q.class_id !== 'all') { where.push('w.class_id = ?'); params.push(Number(q.class_id)); }
+    if(q.class_id!==undefined&&q.class_id!==''&&q.class_id!=='all'){
+      const classId=Number(q.class_id);if(!Number.isSafeInteger(classId)||classId<1)throw new HttpError(400,'班级编号不合法','invalid_class');
+      const cls=loadClass(req,classId);where.push('w.class_id = ?');params.push(cls.id);
+    }
     if (q.user_id && q.user_id !== 'all') { where.push('w.user_id = ?'); params.push(Number(q.user_id)); }
     if (q.q) { where.push('w.title LIKE ?'); params.push(`%${q.q}%`); }
     const list = rows(db, `SELECT w.*, u.name AS user_name, c.name AS class_name, (SELECT COUNT(*) FROM work_revisions r WHERE r.work_id = w.id) AS revision_count

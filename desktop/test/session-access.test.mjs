@@ -50,3 +50,16 @@ test('403普通授权错误不令全局退出，401和机构停用/身份撤销�
   assert.equal(policy.desktopAllowed(server('student',['ai.use']).user,org,'ai.use'),true);
   assert.equal(policy.desktopAllowed(server('platform_admin',['ai.use']).user,null,'ai.use'),false);
 });
+test('教师专属工作台和课堂入口严格按角色与已验证能力开放',()=>{
+  const caps=['class.read','course.read','course.prepare','work.read','work.review','meeting.read','meeting.manage'];
+  const t=desktopAccess(normalizeSession(server('teacher',caps)));
+  assert.equal(t.teacherPrep,true);assert.equal(t.teacherClassroom,true);
+  for(const role of ['student','org_admin','platform_admin']){
+    const a=desktopAccess(normalizeSession(server(role,caps)));assert.equal(a.teacherPrep,false);assert.equal(a.teacherClassroom,false);
+  }
+  const partial=desktopAccess(normalizeSession(server('teacher',['class.read','meeting.read'])));
+  assert.equal(partial.teacherPrep,true);assert.equal(partial.teacherClassroom,false);
+  assert.equal(desktopAccess(normalizeSession(server('teacher',['course.read']))).teacherPrep,true);
+  assert.equal(desktopAccess(normalizeSession(server('teacher',['class.read','course.read','meeting.read']))).teacherClassroom,true);
+  const deny=desktopAccess(normalizeSession(server('teacher',[])));assert.equal(deny.teacherPrep,false);assert.equal(deny.teacherClassroom,false);
+});

@@ -26,6 +26,8 @@ export function desktopAccess(session){
   const classroomOnly=has('meeting.read')&&!has('class.read');
   return {
     platform,workspace,ai:workspace&&has('ai.use'),courses:has('course.read')&&!classroomOnly,
+    teacherPrep:role==='teacher'&&!classroomOnly&&(has('class.read')||has('course.read')),
+    teacherClassroom:role==='teacher'&&!classroomOnly&&has('class.read')&&has('course.read')&&has('meeting.read'),
     community:has('work.read')&&!classroomOnly,
     hackathon:!classroomOnly&&(has('hackathon.submit')||has('hackathon.review')||has('work.review')),
     submitHackathon:role==='student'&&has('hackathon.submit')&&!classroomOnly,
@@ -40,5 +42,5 @@ export function sessionFailure(result,path=''){
   return result?.status===401||(result?.status===403&&(path==='/api/auth/me'||IDENTITY_ERRORS.has(result.error?.code)));
 }
 export function firstPage(access){
-  return ['workspace','community','courses','hackathon'].find(k=>access?.[k]===true)||'unavailable';
+  return ['workspace','teacherPrep','teacherClassroom','community','courses','hackathon'].find(k=>access?.[k]===true)||'unavailable';
 }
