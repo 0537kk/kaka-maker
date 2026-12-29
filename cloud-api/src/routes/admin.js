@@ -6,6 +6,8 @@ import { HttpError, registerCrud, boolInt } from '../crud.js';
 import { payRechargeOrder } from '../billing.js';
 import { publicProviderConfig, saveProviderConfig, saveModelBinding, testProviderConnection, discoverProviderModels, ensureProvider, validateCodePrice } from '../ai-provider.js';
 
+import {publicAsrConfig,saveAsrConfig} from '../asr-service.js';
+
 export default async function adminRoutes(app, { db }) {
   const admin = guard(db, ['platform_admin'], 'platform.manage');
   ensureProvider(db);
@@ -199,11 +201,12 @@ export default async function adminRoutes(app, { db }) {
     filters: ['modality', 'enabled', 'provider'], searchFields: ['name', 'provider'], order: 'id ASC',
     hooks: {
       beforeCreate(data){
-        if(['kaka-code','kaka-vision'].includes(data.name))throw new HttpError(400,'独立模型槽由系统管理，请使用独立配置入口','reserved_model');
+        if(['kaka-code','kaka-vision','kaka-asr'].includes(data.name)||data.modality==='asr')throw new HttpError(400,'独立模型槽由系统管理，请使用独立配置入口','reserved_model');
       },
       beforeUpdate(data,req,existing){
+        if(existing.name==='kaka-asr'||data.name==='kaka-asr'||data.modality==='asr')throw new HttpError(400,'ASR 独立模型由专用入口管理','reserved_model');
         if(!['kaka-code','kaka-vision'].includes(existing.name)){
-          if(['kaka-code','kaka-vision'].includes(data.name))throw new HttpError(400,'独立模型槽名称不可占用','reserved_model');
+          if(['kaka-code','kaka-vision','kaka-asr'].includes(data.name)||data.modality==='asr')throw new HttpError(400,'独立模型槽名称不可占用','reserved_model');
           return;
         }
         for(const field of ['name','modality','provider','base_url'])if(data[field]!==undefined&&data[field]!==existing[field])throw new HttpError(400,'编程创作槽的真实模型绑定必须通过独立配置入口','reserved_model');
@@ -228,6 +231,14 @@ export default async function adminRoutes(app, { db }) {
     },
   });
 
+  const asrAdmin=guard(db,['platform_admin'],'ai.manage');
+  app.get('/api/admin/asr-config',{preHandler:asrAdmin,logLevel:'silent'},async()=>({data:publicAsrConfig(db)}));
+  app.put('/api/admin/asr-config',{preHandler:asrAdmin,logLevel:'silent'},async req=>{
+    const data=saveAsrConfig(db,req.body);
+    auditAction(db,req,{action:'ai.asr.update',target_type:'asr_model',target_id:'kaka-asr',detail:{enabled:data.enabled,revision:data.revision,price_per_minute:data.price_per_minute}});
+    return {data};
+  });
+
   // ---------- 真实大模型供应商（DeepSeek / 豆包）配置 ----------
   // API Key 只接受写入；GET 永远只返回是否已配置与末四位提示。
   app.get('/api/admin/ai-provider', { preHandler: admin }, async () => ({ data: publicProviderConfig(db) }));
@@ -236,7 +247,7 @@ export default async function adminRoutes(app, { db }) {
   // 输入 Key 自动获取模型：只返回目录与建议映射，不落库、不记 Key。
   app.post('/api/admin/ai-provider/discover', { preHandler: admin }, async (req) => ({ data: await discoverProviderModels(db, req.body || {}) }));
   // 每个模型行直接保存真实供应商/上游模型；识别出的 Key 加密保存，空 Key 沿用同供应商已存凭据。
-  app.put('/api/admin/ai-models/:id/integration', { preHandler: admin }, async (req) => {const data=saveModelBinding(db,{...(req.body||{}),id:req.params.id}); auditAction(db,req,{action:'ai.model.update',target_type:'model',target_id:req.params.id}); return {data};});
+  app.put('/api/admin/ai-models/:id/integration', { preHandler: admin }, async (req) => {if(row(db,'SELECT name FROM ai_models WHERE id=?',[req.params.id])?.name==='kaka-asr')throw new HttpError(400,'ASR 独立模型由专用入口管理','reserved_model');const data=saveModelBinding(db,{...(req.body||{}),id:req.params.id}); auditAction(db,req,{action:'ai.model.update',target_type:'model',target_id:req.params.id}); return {data};});
 
   // ---------- 平台设置（计费系数 / 短信 / 支付模式等） ----------
   app.get('/api/admin/settings', { preHandler: admin }, async () => {

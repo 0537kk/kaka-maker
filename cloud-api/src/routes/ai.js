@@ -14,7 +14,8 @@ import {
 import { generateImage, submitVideo, pollVideo, generateAudio } from '../ai-media.js';
 import { validateVisionImage } from '../vision-input.js';
 import { resolveKnowledgeReferences } from './knowledge.js';
-import { auditAction } from '../permissions.js';
+import { auditAction,identityError,hasPermission } from '../permissions.js';
+import {ASR_ID,ASR_PATH,ASR_BODY_LIMIT,asrModelForClient,getAsrRuntime,validateAsrRequest,validateAsrAudio,assertAsrBinding,asrPoints,rejectDuplicateAsr,claimAsr,failAsr,settleAsr,transcribeAsr} from '../asr-service.js';
 
 const estimateTokens = (s) => Math.max(1, Math.ceil([...String(s ?? '')].length / 2));
 
@@ -47,12 +48,13 @@ export default async function aiRoutes(app, { db }) {
 
   const resolveModel = (name, modality) => {
     if (name) {
+      if(name===ASR_ID)throw new HttpError(400,'语音转写模型必须使用独立入口','named_gateway_required');
       const m = row(db, 'SELECT * FROM ai_models WHERE name = ?', [name]);
       if (!m || !m.enabled) throw new HttpError(400, '模型不存在或未启用', 'invalid_model');
       if (m.modality !== modality) throw new HttpError(400, `模型 ${name} 不支持${modality === 'image' ? '图片' : modality === 'video' ? '视频' : '音频'}生成`, 'invalid_model_modality');
       return m;
     }
-    const m = row(db, 'SELECT * FROM ai_models WHERE modality = ? AND enabled = 1 ORDER BY is_default DESC, id LIMIT 1', [modality]);
+    const m = row(db, "SELECT * FROM ai_models WHERE modality = ? AND enabled = 1 AND name <> 'kaka-asr' ORDER BY is_default DESC, id LIMIT 1", [modality]);
     if (!m) throw new HttpError(503, '平台未启用该类型模型', 'no_model');
     return m;
   };
@@ -88,7 +90,7 @@ export default async function aiRoutes(app, { db }) {
     return Math.min(n,8192);
   };
   // 课堂上下文：属于机构、进行中、本人加入且仍是本班成员。
-  const checkMeeting = (meetingId, req) => {
+  const checkMeeting = (meetingId, req, reservedMeetingId=null) => {
     const m = row(db, 'SELECT * FROM meetings WHERE id = ?', [meetingId]);
     if (!m || Number(m.org_id) !== orgOf(req)) throw new HttpError(404, '课堂不存在', 'not_found');
     if (m.state !== 'live') throw new HttpError(409, '课堂已结束，请使用课后模式继续学习', 'meeting_ended');
@@ -104,17 +106,17 @@ export default async function aiRoutes(app, { db }) {
     if (req.user.role === 'student') {
       if(!row(db,'SELECT 1 AS ok FROM class_members WHERE class_id=? AND user_id=?',[m.class_id,req.user.id]))throw new HttpError(403,'你不在该班级','not_in_class');
       const used = Number(row(db, 'SELECT COUNT(*) AS n FROM usage_records WHERE meeting_id = ? AND user_id = ?', [m.id, req.user.id]).n);
-      if (used+(pendingMeeting.get(meetingKey(m.id,req.user.id))||0) >= Number(m.cap_per_student)) throw new HttpError(429, `本堂课 AI 对话次数已用完（上限 ${m.cap_per_student} 次），请完成作品或举手请老师调整`, 'meeting_cap_reached');
+      if (used+Math.max(0,(pendingMeeting.get(meetingKey(m.id,req.user.id))||0)-(reservedMeetingId===m.id?1:0)) >= Number(m.cap_per_student)) throw new HttpError(429, `本堂课 AI 对话次数已用完（上限 ${m.cap_per_student} 次），请完成作品或举手请老师调整`, 'meeting_cap_reached');
     }
     return m;
   };
-  const contextMeeting=(req,body={})=>{
+  const contextMeeting=(req,body={},reservedMeetingId=null)=>{
     const provided=body.meeting_id!==undefined&&body.meeting_id!==null;
     if(provided&&(!Number.isSafeInteger(Number(body.meeting_id))||Number(body.meeting_id)<1))throw new HttpError(400,'课堂编号不正确','invalid_meeting');
     if(req.auth?.scope==='meeting'){
       const id=Number(req.auth.meeting_id);
       if(provided&&Number(body.meeting_id)!==id)throw new HttpError(403,'课堂令牌不允许切换课堂','forbidden');
-      return checkMeeting(id,req);
+      return checkMeeting(id,req,reservedMeetingId);
     }
     // 老桌面/Hermes 不传 meeting_id，仍须结算已参加的正在进行课堂。
     if(req.user.role==='student'){
@@ -122,9 +124,9 @@ export default async function aiRoutes(app, { db }) {
         JOIN meeting_members mm ON mm.meeting_id=m.id JOIN class_members cm ON cm.class_id=c.id AND cm.user_id=mm.user_id
         WHERE m.org_id=? AND mm.user_id=? AND m.state='live' ORDER BY m.started_at DESC,m.id DESC`,[orgOf(req),req.user.id]);
       if(active.length&&provided&&Number(body.meeting_id)!==active[0].id)throw new HttpError(403,'当前课堂已确定，不能切换计费课堂','forbidden');
-      if(active.length)return checkMeeting(active[0].id,req);
+      if(active.length)return checkMeeting(active[0].id,req,reservedMeetingId);
     }
-    return provided?checkMeeting(Number(body.meeting_id),req):null;
+    return provided?checkMeeting(Number(body.meeting_id),req,reservedMeetingId):null;
   };
 
   // URL绑定课堂供 Hermes 工具续轮使用；即使后续请求不带 meeting_id，也不能退回个人计费。
@@ -140,13 +142,13 @@ export default async function aiRoutes(app, { db }) {
     orgOf(req);
     const list = rows(db, 'SELECT name, provider, modality, upstream_model, input_price, output_price, price_per_call, currency, enabled, is_default FROM ai_models WHERE enabled = 1 ORDER BY id');
     const cfg = runtimeConfigForClient(db);
-    return { data: list.filter(m=>m.name==='kaka-code'?cfg.named_models.some(x=>x.id===m.name):m.name==='kaka-vision'?Boolean(cfg.vision_model):true), mode: cfg.mode, default_model: cfg.default_model, models: cfg.models, named_models:cfg.named_models,vision_model:cfg.vision_model };
+    return { data: list.filter(m=>m.name==='kaka-asr'?false:m.name==='kaka-code'?cfg.named_models.some(x=>x.id===m.name):m.name==='kaka-vision'?Boolean(cfg.vision_model):true), mode: cfg.mode, default_model: cfg.default_model, models: cfg.models, named_models:cfg.named_models,vision_model:cfg.vision_model,asr_model:asrModelForClient(db) };
   });
 
   // 桌面端拿到的是“能用哪些模型”和本地代理路径，得到的不是 API Key，也不暴露上游 Base URL。
   app.get('/api/org/ai/runtime-config', { preHandler: orgAny }, async (req) => {
     orgOf(req);
-    return { data: runtimeConfigForClient(db) };
+    return { data: {...runtimeConfigForClient(db),asr_model:asrModelForClient(db)} };
   });
 
   const codeGateway='/api/org/ai/hermes/models/kaka-code';
@@ -165,7 +167,7 @@ export default async function aiRoutes(app, { db }) {
 
   app.post('/api/org/ai/chat', { preHandler: orgAny }, async (req) => {
     const orgId = orgOf(req); const b = req.body || {};
-    if(['kaka-code','kaka-vision'].includes(b.model))throw new HttpError(400,'此模型必须使用独立入口','named_gateway_required');
+    if(['kaka-code','kaka-vision','kaka-asr'].includes(b.model))throw new HttpError(400,'此模型必须使用独立入口','named_gateway_required');
     const messages = Array.isArray(b.messages) ? b.messages.filter(m => m && typeof m.content === 'string') : [];
     if (!messages.length) throw new HttpError(400, 'messages 不能为空', 'invalid_messages');
     if (messages.length > 60) throw new HttpError(400, '对话消息过多', 'too_many_messages');
@@ -251,7 +253,7 @@ export default async function aiRoutes(app, { db }) {
     const body=classroomRouteBody(req,(req.body&&typeof req.body==='object')?req.body:{});
     // 在查供应商或请求上游之前就确认严格课堂；旧接口保持兼容。
     const boundMeeting=req.params?.meetingId!==undefined?contextMeeting(req,body):null;
-    if(!named&&['kaka-code','kaka-vision'].includes(body.model))throw new HttpError(400,'此模型必须使用独立入口','named_gateway_required');
+    if(!named&&['kaka-code','kaka-vision','kaka-asr'].includes(body.model))throw new HttpError(400,'此模型必须使用独立入口','named_gateway_required');
     const rt=named?getNamedRuntime(db,'kaka-code'):getActiveRuntime(db);
     if(named&&!rt.active)throw new HttpError(503,'编程创作入口尚未配置或已停用，请联系平台管理员','model_not_configured');
     if (!rt.active) {
@@ -422,6 +424,50 @@ export default async function aiRoutes(app, { db }) {
   };
   app.post('/api/org/ai/vision-analyze',{preHandler:orgAny},visionAnalyze);
   app.post('/api/org/ai/vision-analyze/meetings/:meetingId',{preHandler:orgAny},visionAnalyze);
+  // Speech recognition is independent of media generation/chat. Reserve the
+  // same per-org budget and classroom cap used by all other AI routes.
+  const asrTranscribe=async req=>{
+    const orgId=orgOf(req),userId=req.user.id,b=req.body;
+    validateAsrRequest(b);
+    rejectDuplicateAsr(db,orgId,userId,b.request_id);
+    const scoped=classroomRouteBody(req,b),meeting=contextMeeting(req,scoped),meetingId=meeting?.id??null;
+    const rt=getAsrRuntime(db);assertAsrBinding(rt,b);
+    const audio=validateAsrAudio(b.audio_data_uri),points=asrPoints(rt,audio);
+    const release=reserve(req,orgId,meeting,points);
+    let id;
+    const validateContext=()=>{
+      const current=row(db,'SELECT * FROM users WHERE id=?',[userId]);
+      if(!current||current.status!=='active'||current.org_id!==orgId||current.role!==req.user.role||Number(current.token_version||0)!==req.auth.tv||req.auth.exp<=Math.floor(Date.now()/1000)||identityError(db,current)||!hasPermission(current,'ai.use'))throw new HttpError(401,'会话已失效','session_revoked');
+      const active=contextMeeting(req,scoped,meetingId);
+      if(req.auth.scope==='meeting'&&(req.auth.meeting_id!==meetingId||Number(active?.class_id)!==req.auth.class_id))throw new HttpError(401,'课堂交接会话已失效','session_revoked');
+      if((active?.id??null)!==meetingId)throw new HttpError(409,'当前课堂已变更，请重新确认','meeting_changed');
+    };
+    try{
+      id=claimAsr(db,{orgId,userId,meetingId,requestId:b.request_id,rt,audio,points});
+      let text;
+      try{
+        text=await transcribeAsr(rt,audio,()=>{
+          validateContext();assertAsrBinding(getAsrRuntime(db),b);
+          const balance=Number(row(db,'SELECT balance_points FROM orgs WHERE id=?',[orgId])?.balance_points||0);
+          if(balance<(pendingOrg.get(orgId)||0))throw new HttpError(402,'机构积分余额不足','insufficient_points');
+        });
+      }catch(e){
+        if(e instanceof HttpError)throw e;
+        throw new HttpError(502,'语音转写供应商请求失败，未扣除机构积分','upstream_error');
+      }
+      // A revoked identity or ended classroom cannot receive the result or
+      // settle a request as a different meeting. Charge only valid text.
+      validateContext();
+      const billed=settleAsr(db,{id,orgId,userId,meetingId,rt,audio,points,revalidate:validateContext});
+      return {data:{text,model:ASR_ID,provider:rt.provider,provider_label:rt.providerLabel,upstream_model:rt.upstreamModel,request_id:b.request_id,
+        usage:{duration_ms:audio.duration_ms,points},balance_points:billed.balance_points,
+        meeting:meeting?{id:meeting.id,cap_per_student:meeting.cap_per_student}:null}};
+    }catch(e){if(id)failAsr(db,id);throw e;}
+    finally{release();}
+  };
+  app.post(ASR_PATH,{preHandler:orgAny,bodyLimit:ASR_BODY_LIMIT,logLevel:'silent'},asrTranscribe);
+  app.post(ASR_PATH+'/meetings/:meetingId',{preHandler:orgAny,bodyLimit:ASR_BODY_LIMIT,logLevel:'silent'},asrTranscribe);
+
 
 
   // A separate one-shot answer: retrieved documents are untrusted quoted data,

@@ -1,6 +1,7 @@
 // 平台管理端 · 计费与模型 / 用量记录 / 在线充值（原创本地实现）
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import CodeModelPanel from './CodeModelPanel.jsx';
+import AsrConfigPanel from './AsrConfigPanel.jsx';
 import { INDEPENDENT_MODEL_NAMES, legacySharedIndependentChanges } from './code-model.js';
 import {
   CircleDollarSign, Settings2, Cpu, Save, Plus, Pencil, Trash2, RefreshCw, Activity, Coins, Receipt, Wallet,
@@ -27,6 +28,7 @@ export function SuperBilling() {
   const providerQ = useAsync(() => api('/admin/ai-provider'), []);
   const { orgMap } = useOrgs();
   const [tab, setTab] = useState('models');
+  const [asrRefresh,setAsrRefresh]=useState(0);
   const [form, setForm] = useState({ name: '', points_per_yuan: 100, region: 80, seat: 90, rate: 60, sms: 'dev', ai: 'demo', notice: '', platformName: '咔咔创客' });
   const [saved, setSaved] = useState(false); const [saving, setSaving] = useState(false);
   useEffect(() => {
@@ -229,7 +231,7 @@ export function SuperBilling() {
 
   return (
     <>
-      <PageHeader title="计费与模型" icon={CircleDollarSign} sub="分别管理四个现有真实模型以及独立 kaka-code、kaka-vision。四槽自动识别不影响独立绑定；同一供应商的连接凭据由对应模型共用。" actions={<Button variant="outline" icon={RefreshCw} onClick={() => { settingsQ.reload().catch(() => {}); modelsQ.reload().catch(() => {}); providerQ.reload().catch(() => {}); }}>刷新</Button>} />
+      <PageHeader title="计费与模型" icon={CircleDollarSign} sub="分别管理四个现有真实模型、独立 kaka-code、kaka-vision 和语音转文字 kaka-asr。ASR 独立连接与按分钟积分，不影响其他模型。" actions={<Button variant="outline" icon={RefreshCw} onClick={() => { settingsQ.reload().catch(() => {}); modelsQ.reload().catch(() => {}); providerQ.reload().catch(() => {}); setAsrRefresh(v=>v+1); }}>刷新</Button>} />
       <div className="card pad-0 mb16">
         <div style={{ padding: '8px 14px 0' }}><Tabs value={tab} onChange={setTab} tabs={[{ key: 'models', label: 'AI 模型与计费单价', icon: Cpu, count: models.length }, { key: 'settings', label: '平台运营设置', icon: Settings2 }]} /></div>
         {tab === 'models' ? (
@@ -241,6 +243,7 @@ export function SuperBilling() {
                 const next = models.some(m=>String(m.id)===String(result.model.id)) ? models.map(m=>String(m.id)===String(result.model.id)?result.model:m) : [...models,result.model];
                 modelsQ.setData(next); providerQ.setData(result.config); void reloadModels().catch(()=>{});
               }} />)}
+            <AsrConfigPanel refreshNonce={asrRefresh}/>
             <DataTable loading={modelsQ.loading} rows={legacyModels} emptyText="还没有配置 AI 模型" emptyDesc="点击下方按钮添加模型。" columns={[
               { key: 'name', title: '模型', render: (m) => <div><div className="row" style={{ gap: 6 }}><b className="mono">{m.name}</b>{m.is_default ? <Badge tone="purple"><BadgeCheck size={11} />默认</Badge> : null}</div><div className="small muted" style={{ marginTop: 3 }}>{isKakaRow(m) ? (m.provider === 'doubao' ? '豆包' : ['deepseek', 'doubao'].includes(m.provider) ? 'DeepSeek' : '未绑定供应商') : (m.provider || '—')} · <span className="mono">{m.base_url || '未设置地址'}</span>{isKakaRow(m) ? <> · 实际调用 <span className="mono">{m.upstream_model || '未设置'}</span></> : null}</div></div> },
               { key: 'modality', title: '能力类型', render: (m) => <Badge tone={MODALITY_TONE[m.modality] || 'gray'}>{modalityLabel(m.modality)}</Badge> },
@@ -254,7 +257,7 @@ export function SuperBilling() {
                 <Button size="sm" variant="ghost-danger" icon={Trash2} onClick={() => removeModel(m)}>删除</Button>
               </div> },
             ]} />
-            <div className="row wrap" style={{ gap: 8, marginTop: 12 }}><Button icon={Plus} onClick={() => openModel(null)}>添加模型</Button><span className="small muted">对话 / 代码 / 视觉模型按 Token 用量计费；生图 / 视频 / 音频模型按次计费。</span></div>
+            <div className="row wrap" style={{ gap: 8, marginTop: 12 }}><Button icon={Plus} onClick={() => openModel(null)}>添加模型</Button><span className="small muted">对话 / 代码 / 视觉模型按 Token 用量计费；生图 / 视频 / 配音模型按次计费；语音转文字按分钟积分独立计费。</span></div>
           </div>
         ) : (
           <div style={{ padding: '16px 18px 18px' }}>

@@ -14,6 +14,7 @@ const {accountStorage,safeAccountPath,assertCleanTree,anonymousRuntime,legacyPro
 const {classroomSource,classroomFromContext,checkClassroomContext,meetingGatewayPath}=require('./classroom-project.cjs');
 const {CODE_MODEL_ID,CODE_GATEWAY,CODE_MEETING_TEMPLATE,validUpstreamModelId,namedGatewayPath}=require('./named-model.cjs');
 const {VISION_PATH,normalizeVisionBinding,validateVisionPayload,matchesVisionBinding,visionMeetingPath}=require('./vision-policy.cjs');
+const {ASR_PATH,normalizeAsrBinding,validateAsrRequest,asrPoints,matchesAsrBinding,asrMeetingPath,assertAsrResult}=require('./asr-policy.cjs');
 const {ROOT:KNOWLEDGE_ROOT,ANSWER_PATH:KNOWLEDGE_ANSWER,normalizeKnowledgeModels,validateKnowledgeSend,assertResolvedReferences,assertKnowledgeAnswer,samePin,knowledgeAnswerPath}=require('./knowledge-policy.cjs');
 const {ROOT:TEACHING_ROOT,MCP_PATH,PROTOCOL:MCP_PROTOCOL,SKILLS:TEACHING_SKILLS,normalizeCatalog:normalizeTeachingCatalog,intersectMcpTools,prepareToolArguments,normalizeToolResult,normalizeSkill}=require('./teaching-policy.cjs');
 const {ROOT:SHARE_ROOT,CAP:SHARE_CAP,MAX_SHARE_PNG,SHARE_PNG_PREFIX,assertOwnedWork,assertPublishedRevision,validateShareScreenshot,prepareShareRequest,normalizeShareDto,prepareShareIssue,safePublicShareUrl}=require('./public-share-policy.cjs');
@@ -59,6 +60,7 @@ let appliedModelSignature = null;
 let runtimeMeetingId=null; // 全部真实模型续轮使用检查过的课堂路径，下一次个人创作先恢复默认路径。
 let engineStartOperation=null;
 let visionOperation=null;
+let asrOperation=null;
 let teachingOperation=null;
 let sharingOperation=null;
 let refreshingModels = false;
@@ -383,7 +385,7 @@ function clearSession() {
   activeAccount=null;projectsRoot=null;
   sessionEpoch+=1;activeRunProject=null;activationSequence++;activationPending=null;usedRunIds.clear();
   pythonRunDrain=stopProjectRunsForProject(null,'session_revoked');
-  runtimeMeetingId=null;engineStartOperation=null;visionOperation=null;teachingOperation=null;sharingOperation=null;
+  runtimeMeetingId=null;engineStartOperation=null;visionOperation=null;asrOperation=null;teachingOperation=null;sharingOperation=null;
   checkpointOperation=null;syncLeases.clear();projectGenerations.clear();deferredRuntime=false;deferredRuntimeStage='下次创作将启动新会话';engineTaskBindings.clear();
   session = { token: null, user: null, org: null };
   cloudModelCatalog = localModelCatalog('signed-out');
@@ -431,7 +433,7 @@ function requireFileGeneration(id,expected){
 }
 function checkpointIdle({allowOwn=null}={}){
   return (!checkpointOperation||checkpointOperation===allowOwn)&&!activationPending&&!projectRuns.size&&!engineStartOperation&&!hermesRuntime?.active&&
-    !modelSelectionOperation&&!refreshingModels&&!visionOperation&&!pendingProjectWrites.size&&!syncLeases.size;
+    !modelSelectionOperation&&!refreshingModels&&!visionOperation&&!asrOperation&&!pendingProjectWrites.size&&!syncLeases.size;
 }
 function requireCheckpointIdle(options){
   if(!checkpointIdle(options))throw checkpointError('请先停止运行/创作，完成文件保存、媒体生成或云同步，再进行检查点操作。');
@@ -698,6 +700,72 @@ async function cloudFetch(method, apiPath, body, timeoutMs = 20000, authToken = 
 }
 
 // ---------------------------------------------------------------------------
+// Independent speech-to-text. Its only outbound audio is the exact local
+// canonical WAV the owner confirmed. Provider routing is server-controlled;
+// a renderer cannot select a host/path, upload a directory or open a mic.
+const asrError=(message,code='asr_unavailable',status=409)=>Object.assign(Error(message),{code,status});
+const asrFailure=e=>({ok:false,status:e.status||409,error:{code:e.code||'asr_unavailable',message:e.message||'语音转写未完成，请核对状态。'}});
+function asrProject(projectId,epoch,generation){
+  runIdentity(epoch,generation,projectId);requireProject('ai.use');
+  if(!sameRunProject(projectId,epoch,generation))throw asrError('请在当前打开的本人作品中使用语音转文字。','activation_changed');
+  const meta=requireExistingProject(projectId);
+  runIdentity(epoch,generation,projectId);
+  if(!sameRunProject(projectId,epoch,generation))throw asrError('作品或会话版本已经变化，请重新选择语音。','activation_changed');
+  if(checkpointOperation)throw asrError('作品恢复或会话归档正在进行。','asr_busy');
+  return meta;
+}
+async function readAsrBinding(projectId,epoch,generation){
+  asrProject(projectId,epoch,generation);
+  const r=await cloudFetch('GET','/api/org/ai/runtime-config',undefined,3500,undefined,{noRedirect:true});
+  asrProject(projectId,epoch,generation);
+  if(!r.ok)throw asrError(r.error?.message||'无法核对最新语音转写服务。',r.error?.code||'network_error',r.status||503);
+  return normalizeAsrBinding(r.data?.data?.asr_model);
+}
+async function asrConfig(envelope={}){
+  if(!envelope||typeof envelope!=='object'||Array.isArray(envelope)||Object.keys(envelope).some(k=>!['projectId','expectedEpoch','expectedGeneration'].includes(k)))
+    return asrFailure(asrError('语音转写配置请求包含未知字段。','invalid_asr_request',400));
+  const {projectId,expectedEpoch,expectedGeneration}=envelope;
+  try{return {ok:true,data:{asr_model:await readAsrBinding(projectId,expectedEpoch,expectedGeneration)}};}
+  catch(e){return expectedEpoch!==sessionEpoch?changedSession():asrFailure(e);}
+}
+async function asrTranscribe(envelope={}){
+  if(!envelope||typeof envelope!=='object'||Array.isArray(envelope)||Object.keys(envelope).some(k=>!['projectId','expectedEpoch','expectedGeneration','input','expectedAudioHash','expectedQuote'].includes(k)))
+    return asrFailure(asrError('语音请求包含未知字段。','invalid_asr_request',400));
+  const {projectId,expectedEpoch,expectedGeneration,input,expectedAudioHash,expectedQuote}=envelope;
+  if(!chatIdle())return asrFailure(asrError('请先结束正在进行的创作、语音、文件或课堂工具操作。','asr_busy'));
+  let op;
+  try{
+    const meta=asrProject(projectId,expectedEpoch,expectedGeneration);
+    const parsed=validateAsrRequest(input,expectedAudioHash);
+    const source=classroomSource(meta);
+    if(session.user?.role==='student'&&!signedIn('class.read')&&!source)
+      throw asrError('课堂短时会话只能对当前课堂绑定作品使用语音转文字。','forbidden',403);
+    if(!expectedQuote||typeof expectedQuote!=='object'||Array.isArray(expectedQuote)||Object.keys(expectedQuote).sort().join(',')!=='estimated_points,price_per_minute,provider_host,provider_label')
+      throw asrError('请重新核对实际服务商和预计积分后确认。','asr_quote_changed',409);
+    op={projectId,epoch:expectedEpoch,generation:expectedGeneration};asrOperation=op;
+    if(source)await validateProjectClassroom(source,expectedEpoch,{needsQuota:true});
+    asrProject(projectId,expectedEpoch,expectedGeneration);
+    const binding=await readAsrBinding(projectId,expectedEpoch,expectedGeneration);
+    if(!binding)throw asrError('语音转写服务尚未配置或已停用，不会回退到其他模型。','model_not_configured',503);
+    if(!matchesAsrBinding(parsed.body,binding))throw asrError('语音转写模型的服务商、模型或计费绑定已变化，请刷新并重新确认。','asr_model_changed');
+    if(expectedQuote.provider_host!==binding.provider_host||expectedQuote.provider_label!==binding.provider_label||
+       expectedQuote.price_per_minute!==binding.price_per_minute||expectedQuote.estimated_points!==asrPoints(binding,parsed.sampleCount))
+      throw asrError('已确认的服务商或预计积分与最新配置不一致，请重新确认。','asr_quote_changed');
+    const latest=classroomSource(asrProject(projectId,expectedEpoch,expectedGeneration));
+    if(JSON.stringify([source?.meetingId,source?.classId,source?.lessonId])!==JSON.stringify([latest?.meetingId,latest?.classId,latest?.lessonId]))
+      throw asrError('作品课堂来源变化，请重新打开语音转写。','invalid_classroom');
+    const path=source?asrMeetingPath(source.meetingId):ASR_PATH;
+    const body={...parsed.body,...(source?{meeting_id:source.meetingId}:{})};
+    const r=await cloudFetch('POST',path,body,120000,undefined,{noRedirect:true});
+    if(expectedEpoch!==sessionEpoch)return changedSession();
+    asrProject(projectId,expectedEpoch,expectedGeneration);
+    if(!r.ok)return r;
+    return {ok:true,data:assertAsrResult(r.data,parsed,binding,source)};
+  }catch(e){return expectedEpoch!==sessionEpoch?changedSession():asrFailure(e);}
+  finally{if(asrOperation===op)asrOperation=null;}
+}
+
+
 // Owner-only reviewed public showcase. No renderer-selected work ID, arbitrary
 // endpoint, filesystem path, raw source snapshot, or external link destination.
 const shareError=(message,code='share_unavailable',status=409)=>Object.assign(new Error(message),{code,status});
@@ -939,9 +1007,9 @@ function normalizeNamedModels(raw){
 function normalizeCloudModelCatalog(raw, source = 'cloud') {
   if (!raw || typeof raw !== 'object')return localModelCatalog(source);
   const named=(raw.mode==='demo'||isRealProviderMode(raw.mode))?normalizeNamedModels(raw):[];
-  const vision=normalizeVisionBinding(raw.vision_model);
+  const vision=normalizeVisionBinding(raw.vision_model),asr=normalizeAsrBinding(raw.asr_model);
   const knowledge=normalizeKnowledgeModels(raw);
-  const local=()=>{const c=localModelCatalog(source);return {...c,models:[...c.models,...named],vision_model:vision,knowledge_models:knowledge};};
+  const local=()=>{const c=localModelCatalog(source);return {...c,models:[...c.models,...named],vision_model:vision,asr_model:asr,knowledge_models:knowledge};};
   if (!isRealProviderMode(raw.mode)) return local();
   const provider = raw.mode;
   const providerLabel = REAL_PROVIDER_LABELS[provider];
@@ -976,7 +1044,7 @@ function normalizeCloudModelCatalog(raw, source = 'cloud') {
   const defaultUpstream = real.find(m => m.id === defaultModel)?.upstream_model;
   return {
     mode: provider, source, default_model: defaultModel, upstream_model: defaultUpstream,
-    gateway_path: gatewayPath, allow_demo_fallback: allowDemo, provider_configured: true, models,vision_model:vision,knowledge_models:knowledge,error: null,
+    gateway_path: gatewayPath, allow_demo_fallback: allowDemo, provider_configured: true, models,vision_model:vision,asr_model:asr,knowledge_models:knowledge,error: null,
   };
 }
 
@@ -1110,7 +1178,7 @@ function publicModelCatalog() {
       description: m.description,
     })),
     modelCatalogMode: c.mode, modelCatalogSource: c.source, modelCatalogError: c.error || null,
-    visionModel:c.error?null:c.vision_model||null,knowledgeModels:c.error?[]:c.knowledge_models||[],
+    visionModel:c.error?null:c.vision_model||null,asrModel:c.error?null:c.asr_model||null,knowledgeModels:c.error?[]:c.knowledge_models||[],
     allowDemoFallback: isRealProviderMode(c.mode) ? !!c.allow_demo_fallback : true,
     providerConfigured: !!c.provider_configured,
   };
@@ -1406,6 +1474,7 @@ function registerIpc() {
       return leasedCloudWrite(endpoint,body,projectId,expectedEpoch,lockId);
     // RAG answers must use the project/session-bound agent bridge, not a
     // generic cloud request that could bypass the explicit model/refs consent.
+    if(endpoint===ASR_PATH||endpoint.startsWith(ASR_PATH+'/'))return {ok:false,status:403,error:{code:'asr_ipc_required',message:'语音转写必须使用当前作品专用的音频确认操作。'}};
     if(endpoint===SHARE_ROOT||endpoint.startsWith(SHARE_ROOT+'/'))return {ok:false,status:403,error:{code:'share_ipc_required',message:'公开分享必须从已验证的本人作品操作。'}};
     if(endpoint===MCP_PATH||endpoint.startsWith(MCP_PATH+'/')||endpoint===TEACHING_ROOT||endpoint.startsWith(TEACHING_ROOT+'/'))return {ok:false,status:403,error:{code:'teaching_ipc_required',message:'教学工具必须通过当前作品的官方只读抽屉访问。'}};
     if(endpoint===KNOWLEDGE_ANSWER||endpoint.startsWith(KNOWLEDGE_ANSWER+'/'))return {ok:false,status:403,error:{code:'agent_send_required',message:'请通过知识库引用问答确认后发送。'}};
@@ -1416,6 +1485,7 @@ function registerIpc() {
       if(String(method).toUpperCase()!=='POST'||!Number.isSafeInteger(expectedEpoch))return {ok:false,status:400,error:{code:'invalid_vision_request',message:'图片理解必须使用当前登录会话确认。'}};
       if(typeof projectId!=='string'||!/^[a-z0-9][a-z0-9-]{0,63}$/.test(projectId))return {ok:false,status:400,error:{code:'project_required',message:'请先打开本人作品，再使用图片理解。'}};
       if(checkpointOperation||projectRuns.size)return checkpointFailure(checkpointError('检查点恢复或 Python 运行正在进行，暂不可调用图片理解。'));
+      if(asrOperation)return asrFailure(asrError('语音转写正在进行，请稍候。','asr_busy'));
       if(visionOperation)return {ok:false,status:409,error:{code:'vision_busy',message:'上一张图片仍在分析，请勿重复提交。'}};
       const epoch=sessionEpoch,op={epoch,projectId};visionOperation=op;
       try{
@@ -1452,6 +1522,7 @@ function registerIpc() {
     }
     const mediaCreate=['/api/org/ai/image-generate','/api/org/ai/video-generate','/api/org/ai/audio-generate'].includes(endpoint)&&String(method).toUpperCase()==='POST';
     if(mediaCreate){
+      if(asrOperation)return asrFailure(asrError('语音转写正在进行，请稍候。','asr_busy'));
       if(typeof projectId!=='string'||!/^[a-z0-9][a-z0-9-]{0,63}$/.test(projectId))return {ok:false,status:400,error:{code:'project_required',message:'请先打开合法的作品，再生成媒体。'}};
       const epoch=sessionEpoch;let write;
       try{
@@ -1708,6 +1779,9 @@ function registerIpc() {
   for(const action of ['list','create','preview','restore'])ipcMain.handle('checkpoints:'+action,(_e,envelope)=>checkpointRequest(action,envelope));
   for(const action of ['current','list','read','startNew'])ipcMain.handle('chats:'+action,(_e,envelope)=>chatRequest(action,envelope));
 
+  ipcMain.handle('asr:config',(_e,envelope)=>asrConfig(envelope));
+  ipcMain.handle('asr:transcribe',(_e,envelope)=>asrTranscribe(envelope));
+
   // ---- owner-only reviewed public sharing ----
   for(const operation of ['list','request','preview','issue','revoke'])ipcMain.handle('sharing:'+operation,(_e,envelope)=>sharingRequest(operation,envelope));
 
@@ -1769,7 +1843,7 @@ function registerIpc() {
     if(!Number.isSafeInteger(expectedEpoch)||expectedEpoch!==sessionEpoch)return {ok:false,code:'session_changed',error:'登录会话已变更，请重新确认引用。'};
     if(!signedIn('knowledge.search')||!signedIn('ai.use')||!signedIn('work.manage'))return {ok:false,code:'forbidden',error:'当前账号未开通知识引用或 AI 创作权限。'};
     if(typeof projectId!=='string'||!/^[a-z0-9][a-z0-9-]{0,63}$/.test(projectId)||typeof requestId!=='string'||!/^[-A-Za-z0-9._:]{1,120}$/.test(requestId))return {ok:false,code:'project_required',error:'请在当前作品中明确选择引用。'};
-    if(checkpointOperation||projectRuns.size||engineStartOperation||refreshingModels||modelSelectionOperation||hermesRuntime?.active)return {ok:false,code:'engine_busy',error:'请先完成正在进行的创作或模型切换。'};
+    if(checkpointOperation||projectRuns.size||asrOperation||engineStartOperation||refreshingModels||modelSelectionOperation||hermesRuntime?.active)return {ok:false,code:'engine_busy',error:'请先完成正在进行的创作或模型切换。'};
     try{requireFileGeneration(projectId,expectedGeneration);}catch(e){return {ok:false,code:e.code,error:e.message};}
     const epoch=sessionEpoch,op={epoch,projectId,requestId,cancelled:false,kind:'knowledge'};engineStartOperation=op;
     const current=()=>engineStartOperation===op&&!op.cancelled&&epoch===sessionEpoch&&signedIn('knowledge.search')&&signedIn('ai.use')&&signedIn('work.manage');
@@ -1821,7 +1895,7 @@ function registerIpc() {
     if(expectedEpoch!=null&&expectedEpoch!==sessionEpoch)return {ok:false,code:'session_changed',error:'登录会话已变更，已停止操作。'};
     if(!signedIn('ai.use')||!signedIn('work.manage'))return aiDenied();
     if(cloudModelCatalog.source==='unavailable'&&preferredModelId!==CODE_MODEL_ID)return {ok:false,code:'models_unavailable',error:'尚未取得云端模型权限配置，刷新模型后重试。'};
-    if(checkpointOperation||projectRuns.size||engineStartOperation||refreshingModels||modelSelectionOperation||hermesRuntime?.active)return {ok:false,code:'engine_busy',error:'阿飞正在处理上一个创作任务，请稍等。'};
+    if(checkpointOperation||projectRuns.size||asrOperation||engineStartOperation||refreshingModels||modelSelectionOperation||hermesRuntime?.active)return {ok:false,code:'engine_busy',error:'阿飞正在处理上一个创作任务，请稍等。'};
     try{projectWriter(projectId,expectedEpoch,expectedGeneration);}catch(e){return {ok:false,code:e.code||'project_unavailable',error:e.message};}
     if(requestId!==undefined&&(typeof requestId!=='string'||!/^[-A-Za-z0-9._:]{1,120}$/.test(requestId)))return {ok:false,code:'request_invalid',error:'创作请求标识不合法。'};
     const op={epoch:sessionEpoch,projectId,generation:generationFor(projectId),requestId:requestId||'request-native-'+crypto.randomBytes(16).toString('hex'),cancelled:false,pipeline:null,terminal:false};

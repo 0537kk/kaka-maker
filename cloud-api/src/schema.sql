@@ -219,3 +219,20 @@ WHEN NEW.org_id IS NOT OLD.org_id OR NEW.owner_id IS NOT OLD.owner_id OR NEW.own
 BEGIN
   UPDATE public_work_shares SET status='revoked',revoked_at=datetime('now'),revocation_reason='已审核的静态展示内容已变更',revision=revision+1 WHERE id=OLD.id AND status IN ('pending','approved');
 END;
+
+-- v7: independent speech recognition, no persisted audio or transcript.
+CREATE TABLE IF NOT EXISTS asr_config (
+ id INTEGER PRIMARY KEY CHECK(id=1), provider_label TEXT NOT NULL DEFAULT '', base_url TEXT NOT NULL DEFAULT '',
+ upstream_model TEXT NOT NULL DEFAULT '', api_key_enc TEXT, key_last4 TEXT,
+ enabled INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN (0,1)), compatible_confirmed INTEGER NOT NULL DEFAULT 0 CHECK(compatible_confirmed IN (0,1)),
+ price_per_minute INTEGER NOT NULL DEFAULT 0 CHECK(price_per_minute BETWEEN 0 AND 1000000),
+ revision INTEGER NOT NULL DEFAULT 1, updated_at TEXT
+);
+INSERT OR IGNORE INTO asr_config(id) VALUES(1);
+CREATE TABLE IF NOT EXISTS asr_requests (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, org_id INTEGER NOT NULL, user_id INTEGER NOT NULL, meeting_id INTEGER,
+ request_id TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN ('pending','succeeded','failed')),
+ binding_version TEXT NOT NULL, sample_count INTEGER NOT NULL CHECK(sample_count BETWEEN 16000 AND 960000),
+ points INTEGER NOT NULL CHECK(points BETWEEN 1 AND 1000000), usage_id INTEGER, created_at TEXT NOT NULL, finished_at TEXT,
+ UNIQUE(org_id,user_id,request_id)
+);

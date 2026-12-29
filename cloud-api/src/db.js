@@ -61,7 +61,7 @@ function migrateRbac(db) {
   db.exec('BEGIN IMMEDIATE');
   try {
     const version = Number(db.prepare('PRAGMA user_version').get().user_version);
-    if (version > 6) throw new Error('数据库版本超出当前服务端支持范围');
+    if (version > 7) throw new Error('数据库版本超出当前服务端支持范围');
     db.exec(fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8'));
     if (version === 0) {
       const columns = new Set(db.prepare('PRAGMA table_info(handoffs)').all().map(c => c.name));
@@ -147,6 +147,11 @@ function migrateRbac(db) {
       // Pre-v6 partial records cannot prove valid review/public activation. Preserve history, retire them.
       db.exec("UPDATE public_work_shares SET status='revoked',revoked_at=datetime('now'),revocation_reason='旧分享需重新审核',revision=revision+1 WHERE status IN ('pending','approved')");
       db.exec('PRAGMA user_version = 6');
+    }
+    if(version<7){
+      db.exec("UPDATE asr_config SET enabled=0,compatible_confirmed=0,revision=revision+1 WHERE enabled<>0 OR compatible_confirmed<>0");
+      db.exec("UPDATE ai_models SET enabled=0,is_default=0 WHERE name='kaka-asr'");
+      db.exec('PRAGMA user_version = 7');
     }
     db.exec('COMMIT');
   } catch (err) {

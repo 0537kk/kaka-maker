@@ -174,7 +174,7 @@ function catalogForProvider(p) {
 
 function chatModels(db, provider) {
   // 仅对话类模型参与桌面模型目录/真实聊天；生图、视频、语音槽即使已映射到同一供应商也不混入。
-  return rows(db, "SELECT * FROM ai_models WHERE provider = ? AND modality = 'chat' AND name NOT IN ('kaka-code','kaka-vision') ORDER BY is_default DESC, id ASC", [provider]);
+  return rows(db, "SELECT * FROM ai_models WHERE provider = ? AND modality = 'chat' AND name NOT IN ('kaka-code','kaka-vision','kaka-asr') ORDER BY is_default DESC, id ASC", [provider]);
 }
 
 function publicProfile(db, p) {
@@ -602,7 +602,7 @@ export async function testProviderConnection(db, provider = selectedProviderId(d
 export function runtimeConfigForClient(db) {
   ensureProvider(db);
   const provider = selectedProviderId(db); const p = getProviderState(db, provider); const def = providerDefaults(provider);
-  const models = rows(db, "SELECT * FROM ai_models WHERE provider = ? AND modality = 'chat' AND name NOT IN ('kaka-code','kaka-vision') AND enabled = 1 ORDER BY is_default DESC, id ASC", [provider]);
+  const models = rows(db, "SELECT * FROM ai_models WHERE provider = ? AND modality = 'chat' AND name NOT IN ('kaka-code','kaka-vision','kaka-asr') AND enabled = 1 ORDER BY is_default DESC, id ASC", [provider]);
   const upstreamModelOf = (m) => m.upstream_model || p.upstream_model || def.defaultUpstream || '';
   const active = Boolean(p.enabled && p.apiKey && models.some(m => upstreamModelOf(m)));
   const local = { id: LOCAL_MODEL_ID, label: 'kaka-local', provider: 'local', description: '本地离线演示模型（不联网、不消耗外部 API）', demo: true, supports_thinking: false, reasoning_efforts: [] };
@@ -623,7 +623,7 @@ export function runtimeConfigForClient(db) {
 export function getActiveRuntime(db) {
   ensureProvider(db);
   const provider = selectedProviderId(db); const p = getProviderState(db, provider); const def = providerDefaults(provider);
-  const models = rows(db, "SELECT * FROM ai_models WHERE provider = ? AND modality = 'chat' AND name NOT IN ('kaka-code','kaka-vision') AND enabled = 1 ORDER BY is_default DESC, id ASC", [provider]);
+  const models = rows(db, "SELECT * FROM ai_models WHERE provider = ? AND modality = 'chat' AND name NOT IN ('kaka-code','kaka-vision','kaka-asr') AND enabled = 1 ORDER BY is_default DESC, id ASC", [provider]);
   const usable = models.filter(m => m.upstream_model || p.upstream_model || def.defaultUpstream);
   const active = Boolean(p.enabled && p.apiKey && usable.length);
   if (!active) return { active: false, reason: p.keyError || (!p.apiKey ? 'not_configured' : (!p.enabled ? 'disabled' : 'no_model')) };
