@@ -61,7 +61,7 @@ function migrateRbac(db) {
   db.exec('BEGIN IMMEDIATE');
   try {
     const version = Number(db.prepare('PRAGMA user_version').get().user_version);
-    if (version > 4) throw new Error('数据库版本超出当前服务端支持范围');
+    if (version > 5) throw new Error('数据库版本超出当前服务端支持范围');
     db.exec(fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8'));
     if (version === 0) {
       const columns = new Set(db.prepare('PRAGMA table_info(handoffs)').all().map(c => c.name));
@@ -134,6 +134,14 @@ function migrateRbac(db) {
       db.exec("UPDATE knowledge_bases SET agent_enabled=0,student_visible=0,student_approved_at=NULL,student_approved_by=NULL,revision=revision+1 WHERE agent_enabled<>0 OR student_visible<>0 OR student_approved_at IS NOT NULL OR student_approved_by IS NOT NULL");
       db.exec('CREATE INDEX IF NOT EXISTS idx_knowledge_scope ON knowledge_bases(org_id,status,agent_enabled,student_visible); CREATE INDEX IF NOT EXISTS idx_knowledge_docs_kb ON knowledge_docs(kb_id,id);');
       db.exec('PRAGMA user_version = 4');
+    }
+    if(version<5){
+      // Historical external addresses/commands are retained but never enabled or executed.
+      // Pre-v5 policy flags cannot represent a trusted explicit first-party authorization.
+      db.exec("UPDATE mcp_connectors SET enabled=0 WHERE enabled IS NOT 0");
+      db.exec("UPDATE teaching_feature_platform SET enabled=0,revision=revision+1 WHERE enabled<>0");
+      db.exec("UPDATE teaching_feature_org SET enabled=0,student_enabled=0,revision=revision+1 WHERE enabled<>0 OR student_enabled<>0");
+      db.exec('PRAGMA user_version = 5');
     }
     db.exec('COMMIT');
   } catch (err) {

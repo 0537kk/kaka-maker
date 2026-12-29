@@ -334,7 +334,7 @@ export default async function adminRoutes(app, { db }) {
 
   registerCrud(app, db, { base: '/api/admin/teacher-trainings', table: 'teacher_trainings', preHandler: admin, allowed: ['org_id', 'title', 'description', 'cover', 'minutes', 'status', 'created_by'], filters: ['status', 'org_id'], searchFields: ['title'], touch: true });
   registerCrud(app, db, { base: '/api/admin/training-lessons', table: 'training_lessons', preHandler: admin, allowed: ['training_id', 'position', 'title', 'summary', 'minutes', 'resource_url'], filters: ['training_id'], searchFields: ['title'], order: 'position ASC, id ASC' });
-  registerCrud(app, db, { base: '/api/admin/mcp-connectors', table: 'mcp_connectors', preHandler: admin, allowed: ['name', 'description', 'category', 'transport', 'endpoint', 'enabled'], filters: ['category', 'enabled'], searchFields: ['name', 'description'], order: 'id ASC' });
+
   registerCrud(app, db, { base: '/api/admin/mp-visitors', table: 'mp_visitors', preHandler: admin, readOnly: true, filters: ['city'], searchFields: ['nickname', 'city'], order: 'id DESC' });
   registerCrud(app, db, { base: '/api/admin/access-events', table: 'access_events', preHandler: admin, readOnly: true, filters: ['kind', 'org_id', 'region'], searchFields: ['detail', 'ip'], order: 'id DESC' });
   registerCrud(app, db, { base: '/api/admin/rate-limits', table: 'rate_limits', preHandler: admin, allowed: ['org_id', 'scope', 'max_per_minute', 'enabled'], filters: ['org_id', 'enabled'], searchFields: ['scope'], touch: true });

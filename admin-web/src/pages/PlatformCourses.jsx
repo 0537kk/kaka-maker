@@ -1,5 +1,6 @@
 import { canDuplicateCourse } from '../permissions.js';
 import { useAuth } from '../api.js';
+import TeachingFeaturesManager from './TeachingFeaturesManager.jsx';
 // 平台管理端 · 课程 / 课程广场审核 / 师资培训 / 官方连接器（原创本地实现）
 import React, { useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
@@ -369,79 +370,10 @@ export function SuperTrainingDetail() {
    官方连接器（MCP）
 ============================================================ */
 export function SuperConnectors() {
-  const toast = useToast();
-  const q = useAsync(() => api('/admin/mcp-connectors?page_size=100'), []);
-  const all = q.data || [];
-  const [qSearch, setQSearch] = useState(''); const [cat, setCat] = useState('');
-  const [modal, setModal] = useState(null); const [form, setForm] = useState({}); const [err, setErr] = useState(''); const [busy, setBusy] = useState(false); const [toggleId, setToggleId] = useState(null);
-  const cats = Array.from(new Set(all.map((c) => c.category).filter(Boolean)));
-  const rows = all.filter((c) => { if (cat && c.category !== cat) return false; if (qSearch.trim()) { const k = qSearch.trim().toLowerCase(); return `${c.name || ''}${c.description || ''}${c.endpoint || ''}${c.category || ''}`.toLowerCase().includes(k); } return true; });
-  const open = (conn) => { setErr(''); setForm(conn ? { name: conn.name || '', category: conn.category || '', transport: conn.transport || 'http', endpoint: conn.endpoint || '', description: conn.description || '', enabled: !!conn.enabled } : { name: '', category: '通用', transport: 'http', endpoint: '', description: '', enabled: true }); setModal({ mode: conn ? 'edit' : 'create', conn }); };
-  const save = async () => {
-    setErr(''); if (!form.name?.trim()) { setErr('请填写连接器名称'); return; }
-    setBusy(true);
-    const body = { name: form.name.trim(), category: form.category || '', transport: form.transport || 'http', endpoint: form.endpoint || '', description: form.description || '', enabled: form.enabled ? 1 : 0 };
-    try {
-      if (modal.mode === 'create') await api('/admin/mcp-connectors', { method: 'POST', body }); else await api(`/admin/mcp-connectors/${modal.conn.id}`, { method: 'PUT', body });
-      toast.success(modal.mode === 'create' ? '连接器已添加' : '连接器已保存'); setModal(null); await q.reload(true);
-    } catch (e) { setErr(e.message); } finally { setBusy(false); }
-  };
-  const toggle = async (c) => { setToggleId(c.id); try { await api(`/admin/mcp-connectors/${c.id}`, { method: 'PUT', body: { enabled: c.enabled ? 0 : 1 } }); toast.success(c.enabled ? '连接器已停用' : '连接器已启用'); await q.reload(true); } catch (e) { toast.error(e); } finally { setToggleId(null); } };
-  const remove = async (c) => { try { await api(`/admin/mcp-connectors/${c.id}`, { method: 'DELETE' }); toast.success('连接器已删除'); await q.reload(true); } catch (e) { toast.error(e); } };
-  const transportLabel = { http: 'HTTP', sse: 'SSE', stdio: 'STDIO', streamable_http: 'Streamable HTTP', websocket: 'WebSocket' };
-  return (
-    <>
-      <PageHeader title="官方连接器" icon={Plug} sub="平台为阿飞（AI 引擎）配置的官方 MCP 工具连接器清单：用于向引擎暴露搜索、课件读取、联网等外部能力。可在这里维护连接器的开关、分类与地址。" actions={<><Button variant="outline" icon={RefreshCw} onClick={() => q.reload().catch(() => {})}>刷新</Button><Button icon={Plus} onClick={() => open(null)}>添加连接器</Button></>} />
-      <div className="grid g3 mb16">
-        <StatCard label="连接器总数" value={fmtNum(all.length)} icon={Plug} tone="purple" hint={`${cats.length} 个分类`} />
-        <StatCard label="已启用" value={fmtNum(all.filter((c) => c.enabled).length)} icon={CheckCircle2} tone="green" hint="对引擎开放使用" />
-        <StatCard label="已停用" value={fmtNum(all.filter((c) => !c.enabled).length)} icon={XCircle} tone="gray" hint="保留配置但不开放" />
-      </div>
-      <div className="card pad-0">
-        <div className="filter-bar" style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center', padding: '14px 16px' }}>
-          <SearchBox value={qSearch} onChange={setQSearch} placeholder="搜索连接器名称、描述或地址…" width={250} />
-          <Select value={cat} onChange={(e) => setCat(e.target.value)} placeholder="全部分类" options={cats.map((c) => ({ value: c, label: c }))} style={{ width: 'auto', minWidth: 130 }} />
-          <div className="spacer" /><span className="small muted">共 {rows.length} 个连接器</span>
-        </div>
-        {q.loading && !q.data ? <Loading text="正在加载连接器…" /> : rows.length === 0 ? <EmptyState icon={Plug} title={all.length === 0 ? '还没有配置连接器' : '没有符合条件的连接器'} desc="连接器只是本地演示配置，不会真正连接外部服务。" action={<Button icon={Plus} onClick={() => open(null)}>添加连接器</Button>} /> : (
-          <div className="grid g2" style={{ padding: 16, gap: 14 }}>
-            {rows.map((c) => (
-              <div key={c.id} className="card" style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 9 }}>
-                <div className="row between" style={{ gap: 10 }}>
-                  <div className="row" style={{ gap: 10, minWidth: 0 }}>
-                    <div style={{ width: 40, height: 40, borderRadius: 12, background: c.enabled ? '#eef0ff' : '#f2f4f8', color: c.enabled ? '#5b4bd6' : '#9aa1b8', display: 'flex', alignItems: 'center', justifyContent: 'center', flex: '0 0 auto' }}><Server size={19} /></div>
-                    <div style={{ minWidth: 0 }}><div className="row wrap" style={{ gap: 6 }}><b style={{ fontSize: 14.5 }}>{c.name}</b><Badge tone="gray">{c.category || '未分类'}</Badge></div><div className="small muted" style={{ marginTop: 2 }}>{transportLabel[c.transport] || c.transport || '—'} · 连接器 ID #{c.id}</div></div>
-                  </div>
-                  <Switch checked={!!c.enabled} disabled={toggleId === c.id} onChange={() => toggle(c)} />
-                </div>
-                <div className="small" style={{ color: 'var(--ink-2)', lineHeight: 1.65, minHeight: 34 }}>{c.description || '暂无描述'}</div>
-                <div className="code-box small mono" style={{ padding: '8px 10px', borderRadius: 10, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{c.endpoint || '未配置地址（本地内置）'}</div>
-                <div className="row wrap" style={{ gap: 6, marginTop: 'auto' }}>
-                  <Badge tone={c.enabled ? 'green' : 'gray'} dot>{c.enabled ? '已启用' : '已停用'}</Badge>
-                  <div className="spacer" />
-                  <Button size="sm" variant="ghost" icon={Pencil} onClick={() => open(c)}>编辑</Button>
-                  <Button size="sm" variant="ghost-danger" icon={Trash2} onClick={() => remove(c)}>删除</Button>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-      <Modal open={!!modal} title={modal?.mode === 'create' ? '添加连接器' : `编辑连接器 · ${modal?.conn?.name || ''}`} onClose={() => setModal(null)} width={520}
-        footer={<><Button variant="outline" onClick={() => setModal(null)}>取消</Button><Button icon={Save} onClick={save} loading={busy}>{modal?.mode === 'create' ? '添加' : '保存修改'}</Button></>}>
-        {err ? <div className="login-err">{err}</div> : null}
-        <div className="stack" style={{ gap: 12 }}>
-          <div className="form-grid">
-            <Field label="连接器名称" required><Input value={form.name || ''} onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))} placeholder="例如：网页搜索" /></Field>
-            <Field label="分类"><Input value={form.category || ''} onChange={(e) => setForm((f) => ({ ...f, category: e.target.value }))} placeholder="例如：搜索 / 文件 / 效率" /></Field>
-            <Field label="传输方式"><Select value={form.transport || 'http'} onChange={(e) => setForm((f) => ({ ...f, transport: e.target.value }))} options={[{ value: 'http', label: 'HTTP' }, { value: 'sse', label: 'SSE' }, { value: 'stdio', label: 'STDIO（本地进程）' }, { value: 'streamable_http', label: 'Streamable HTTP' }]} /></Field>
-            <Field label="状态"><Select value={form.enabled ? '1' : '0'} onChange={(e) => setForm((f) => ({ ...f, enabled: e.target.value === '1' }))} options={[{ value: '1', label: '启用' }, { value: '0', label: '停用' }]} /></Field>
-          </div>
-          <Field label="服务地址 / 启动命令"><Input value={form.endpoint || ''} onChange={(e) => setForm((f) => ({ ...f, endpoint: e.target.value }))} placeholder="http://127.0.0.1:PORT/mcp 或本地启动命令" /></Field>
-          <Field label="功能描述"><Textarea rows={2} value={form.description || ''} onChange={(e) => setForm((f) => ({ ...f, description: e.target.value }))} placeholder="这个连接器能帮老师和学员完成什么？" /></Field>
-          <div className="notice info" style={{ marginBottom: 0 }}><AlertTriangle size={15} /><span>本页面仅维护平台侧的连接器配置清单，用于在本地演示环境展示与编辑；不会实际连接或调用外部 MCP 服务。</span></div>
-        </div>
-      </Modal>
-    </>
-  );
+  const {user}=useAuth();
+  return <TeachingFeaturesManager scope="admin" user={user}/>;
+}
+export function OrgTeachingTools() {
+  const {user}=useAuth();
+  return <TeachingFeaturesManager scope="org" user={user}/>;
 }

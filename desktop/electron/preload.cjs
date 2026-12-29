@@ -49,6 +49,7 @@ contextBridge.exposeInMainWorld('kaka', {
     readSnapshot: invoke('projects:read-snapshot'),
   },
   agent: { send: invoke('agent:send') },
+  teaching: { catalog: invoke('teaching:catalog'),call: invoke('teaching:call'),skill: invoke('teaching:skill') },
   engine: {
     status: invoke('engine:status'),
     start: invoke('engine:start'),

@@ -142,3 +142,17 @@ CREATE INDEX IF NOT EXISTS idx_assignments_org_class ON assignments(org_id,class
 CREATE INDEX IF NOT EXISTS idx_assignments_lesson ON assignments(lesson_id);
 CREATE INDEX IF NOT EXISTS idx_assignment_recipients_student ON assignment_recipients(org_id,student_id,assignment_id);
 CREATE INDEX IF NOT EXISTS idx_assignment_submissions_work ON assignment_submissions(work_id,work_revision_id);
+
+-- Controlled first-party teaching features. No server address, command, code or arbitrary schema is configurable.
+CREATE TABLE IF NOT EXISTS teaching_feature_platform (
+  item_key TEXT PRIMARY KEY CHECK(item_key IN ('course_lesson_outline','classroom_timer','storyboard_plan','debug_reflection','lesson_reflection')),
+  enabled INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN (0,1)), revision INTEGER NOT NULL DEFAULT 1,
+  updated_at TEXT, updated_by INTEGER
+);
+CREATE TABLE IF NOT EXISTS teaching_feature_org (
+  org_id INTEGER NOT NULL, item_key TEXT NOT NULL CHECK(item_key IN ('course_lesson_outline','classroom_timer','storyboard_plan','debug_reflection','lesson_reflection')),
+  enabled INTEGER NOT NULL DEFAULT 0 CHECK(enabled IN (0,1)), student_enabled INTEGER NOT NULL DEFAULT 0 CHECK(student_enabled IN (0,1)),
+  revision INTEGER NOT NULL DEFAULT 1, updated_at TEXT, updated_by INTEGER,
+  PRIMARY KEY(org_id,item_key), CHECK(student_enabled<=enabled)
+);
+CREATE INDEX IF NOT EXISTS idx_teaching_feature_org_key ON teaching_feature_org(item_key,org_id);

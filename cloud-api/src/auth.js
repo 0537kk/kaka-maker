@@ -79,7 +79,7 @@ export function publicUser(u, auth = {}) {
 export function sessionCapabilities(user, auth={}) {
   const caps=capabilitiesFor(user);
   if (auth.scope !== 'meeting') return caps;
-  return caps.filter(c=>['meeting.read','work.manage','work.read','ai.use','knowledge.search'].includes(c));
+  return caps.filter(c=>['meeting.read','work.manage','work.read','ai.use','knowledge.search','teaching_tools.use'].includes(c));
 }
 const deny = (reply,status,code,message) => reply.code(status).send({error:{message,type:status===401?'authentication_error':'permission_error',code}});
 function isMeetingRoute(req, meetingId) {
@@ -87,7 +87,8 @@ function isMeetingRoute(req, meetingId) {
   if (path==='/api/auth/me' || path==='/api/auth/logout' || path==='/api/org/meetings/current') return true;
   if (path===`/api/org/meetings/${meetingId}` || path===`/api/org/meetings/${meetingId}/prompts`) return true;
   const knowledgePaths=['/api/org/knowledge/libraries','/api/org/knowledge/search','/api/org/knowledge/resolve','/api/org/knowledge/answer',`/api/org/knowledge/answer/meetings/${meetingId}`];
-  return path.startsWith('/api/org/ai/') || path==='/api/org/cloud/works' || path.startsWith('/api/org/cloud/works/') || knowledgePaths.includes(path);
+  const teachingPaths=['/api/org/mcp','/api/org/teaching-features/catalog','/api/org/teaching-features/skills/storyboard_plan','/api/org/teaching-features/skills/debug_reflection','/api/org/teaching-features/skills/lesson_reflection'];
+  return path.startsWith('/api/org/ai/') || path==='/api/org/cloud/works' || path.startsWith('/api/org/cloud/works/') || knowledgePaths.includes(path) || teachingPaths.includes(path);
 }
 export function guard(db, roles = null, permissions = null) {
   return async (req, reply) => {

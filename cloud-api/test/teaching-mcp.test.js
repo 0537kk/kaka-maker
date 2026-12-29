@@ -1,0 +1,104 @@
+import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {DatabaseSync} from 'node:sqlite';
+import {openDb,insertRow,row,run} from '../src/db.js';import {buildApp} from '../src/app.js';import {signToken} from '../src/auth.js';
+const platformBase='/api/admin/teaching-features',orgBase='/api/org/teaching-features',catalog=orgBase+'/catalog',MCP='/api/org/mcp',V='2025-06-18';
+const course='course_lesson_outline',timer='classroom_timer',skill='storyboard_plan';
+async function fixture(t){
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'kaka-tools-')),db=openDb(':memory:');
+ const a=insertRow(db,'orgs',{name:'A',code:'XA'}),b=insertRow(db,'orgs',{name:'B',code:'XB'});
+ let n=0;const u=(role,org_id)=>insertRow(db,'users',{org_id,role,status:'active',phone:'1398333'+String(++n).padStart(4,'0'),name:'Synthetic member',password_hash:'fixture'});
+ const platform=u('platform_admin',null),admin=u('org_admin',a),teacher=u('teacher',a),peer=u('teacher',a),student=u('student',a),absent=u('student',a),otherAdmin=u('org_admin',b),otherStudent=u('student',b);
+ const c=insertRow(db,'classes',{org_id:a,teacher_id:teacher,name:'Class'}),c2=insertRow(db,'classes',{org_id:a,teacher_id:peer,name:'Peer class'});
+ const series=(org_id,source,status='published')=>insertRow(db,'course_series',{org_id,source,status,title:'Course title',plaza_status:'approved'});
+ const makeLesson=(sid,status='published')=>insertRow(db,'lessons',{series_id:sid,title:'Synthetic lesson',summary:'Simple educational overview',minutes:40,status});
+ const l=makeLesson(series(a,'school')),official=makeLesson(series(null,'official')),foreign=makeLesson(series(b,'school')),draft=makeLesson(series(a,'school'),'draft'),plaza=makeLesson(series(null,'plaza'));
+ insertRow(db,'lesson_assets',{lesson_id:l,title:'Safe slide',kind:'ppt',group:'课件',file_path:'/private/hidden/file',url:'https://outside.invalid/private',content:'secret full text',meta_json:'{"key":"private"}'});
+ const m=insertRow(db,'meetings',{org_id:a,class_id:c,lesson_id:l,opened_by:teacher,state:'live',started_at:new Date(Date.now()-30000).toISOString().slice(0,19).replace('T',' ')});
+ const m2=insertRow(db,'meetings',{org_id:a,class_id:c2,lesson_id:l,opened_by:peer,state:'live'});
+ insertRow(db,'class_members',{class_id:c,user_id:student});insertRow(db,'meeting_members',{meeting_id:m,user_id:student});insertRow(db,'class_members',{class_id:c,user_id:absent});
+ const legacyId=insertRow(db,'mcp_connectors',{name:'legacy',description:'historical item',transport:'stdio',endpoint:'dangerous command -key private-credential',enabled:1});
+ const app=await buildApp({db,cloudDir:dir});t.after(async()=>{await app.close();db.close();fs.rmSync(dir,{recursive:true,force:true});});
+ const call=async(uid,method,url,body,status=200,scope,headers={})=>{const r=await app.inject({method,url,payload:body,headers:{authorization:'Bearer '+signToken(row(db,'SELECT * FROM users WHERE id=?',[uid]),scope),...headers}});assert.equal(r.statusCode,status,r.body);return r.body?r.json():null;};
+ const rpc=async(uid,method,params,status=200,scope,extra={},id=1)=>call(uid,'POST',MCP,{jsonrpc:'2.0',...(id===null?{}:{id}),method,...(params===undefined?{}:{params})},status,scope,{accept:'application/json, text/event-stream','mcp-protocol-version':V,...extra});
+ const listPlatform=()=>call(platform,'GET',platformBase).then(x=>x.data);
+ const listOrg=(uid=admin)=>call(uid,'GET',orgBase).then(x=>x.data);
+ const enablePlatform=async(key,enabled=true)=>{const p=(await listPlatform()).find(x=>x.key===key);return call(platform,'PUT',platformBase+'/'+key,{enabled,revision:p.revision}).then(x=>x.data);};
+ const enableOrg=async(key,students=true,uid=admin)=>{const p=(await listOrg(uid)).find(x=>x.key===key);return call(uid,'PUT',orgBase+'/'+key,{enabled:true,student_enabled:students,revision:p.revision,confirm_student_use:students}).then(x=>x.data);};
+ return {db,a,b,platform,admin,teacher,peer,student,absent,otherAdmin,otherStudent,c,c2,l,official,foreign,draft,plaza,m,m2,legacyId,call,rpc,listPlatform,listOrg,enablePlatform,enableOrg};
+}
+test('fixed tools and skills default disabled; role scoped enabling and student confirmation; platform revoke never silently restores',async t=>{
+ const f=await fixture(t);const p=await f.listPlatform();assert.equal(p.length,5);assert.ok(p.every(x=>x.enabled===false));
+ const empty=(await f.call(f.student,'GET',catalog)).data;assert.deepEqual(empty.tools,[]);assert.deepEqual(empty.skills,[]);
+ await f.call(f.teacher,'GET',orgBase,undefined,403);await f.call(f.admin,'GET',platformBase,undefined,403);
+ const item=(await f.listOrg()).find(x=>x.key===course);
+ await f.call(f.admin,'PUT',orgBase+'/'+course,{enabled:true,student_enabled:false,revision:item.revision},409);
+ await f.enablePlatform(course);
+ await f.call(f.admin,'PUT',orgBase+'/'+course,{enabled:true,student_enabled:true,revision:item.revision},400);
+ await f.enableOrg(course,false);
+ assert.equal((await f.call(f.teacher,'GET',catalog)).data.tools.length,1);assert.equal((await f.call(f.student,'GET',catalog)).data.tools.length,0);
+ await f.enableOrg(course,true);
+ assert.equal((await f.call(f.student,'GET',catalog)).data.tools[0].key,course);
+ assert.equal((await f.call(f.otherStudent,'GET',catalog)).data.tools.length,0);
+ await f.enablePlatform(course,false);assert.equal((await f.call(f.student,'GET',catalog)).data.tools.length,0);
+ await f.enablePlatform(course,true);const fresh=(await f.listOrg()).find(x=>x.key===course);assert.equal(fresh.enabled,false);assert.equal(fresh.student_enabled,false);
+});
+test('MCP fixed version authenticated handshake, notifications and strict origins/batches/IDs/args',async t=>{
+ const f=await fixture(t);await f.enablePlatform(course);await f.enableOrg(course);
+ const init=await f.rpc(f.student,'initialize',{protocolVersion:V,capabilities:{},clientInfo:{name:'test',version:'1'}});
+ assert.equal(init.result.protocolVersion,V);assert.equal(init.jsonrpc,'2.0');assert.equal(init.id,1);
+ assert.equal(await f.rpc(f.student,'notifications/initialized',undefined,202,undefined,{},null),null);
+ const list=await f.rpc(f.student,'tools/list',{});assert.deepEqual(list.result.tools.map(x=>x.name),[course]);
+ await f.rpc(f.student,'tools/list',{},400,undefined,{'mcp-protocol-version':'2025-03-26'});
+ await f.rpc(f.student,'tools/list',{},403,undefined,{origin:'http://attacker.invalid',host:'attacker.invalid'});
+ await f.rpc(f.student,'tools/list',{},200,undefined,{origin:'http://localhost',host:'localhost'});
+ await f.call(f.student,'POST',MCP,[{jsonrpc:'2.0',method:'tools/list',id:1}],400,undefined,{accept:'application/json, text/event-stream','mcp-protocol-version':V});
+ await f.rpc(f.student,'tools/list',{},400,undefined,{},'x'.repeat(100));
+ await f.rpc(f.student,'tools/list',null,400);
+ await f.rpc(f.student,'tools/call',{name:course,arguments:null},400);
+ await f.rpc(f.student,'tools/call',{name:'arbitrary_shell',arguments:{}},400);
+ await f.rpc(f.student,'tools/call',{name:course,arguments:{lesson_id:f.l,url:'https://external.invalid'}},400);
+ await f.call(f.student,'GET',MCP,undefined,405);
+});
+test('course outline returns safe metadata only and strict lesson/meeting constraints, no draft/foreign/plaza access',async t=>{
+ const f=await fixture(t);await f.enablePlatform(course);await f.enableOrg(course);
+ const get=(uid,l,status=200,extra={},scope)=>f.rpc(uid,'tools/call',{name:course,arguments:{lesson_id:l,...extra}},status,scope);
+ run(f.db,"UPDATE lessons SET summary='材料（/private/actual-secret.html） https://outside.invalid/secret' WHERE id=?",[f.l]);
+ const r=await get(f.student,f.l);
+ assert.equal(r.result.structuredContent.lesson_id,f.l);assert.equal(r.result.structuredContent.materials[0].title,'Safe slide');
+ assert.ok(!JSON.stringify(r).includes('secret full text')&&!JSON.stringify(r).includes('outside.invalid')&&!JSON.stringify(r).includes('/private/hidden')&&!JSON.stringify(r).includes('actual-secret.html'));
+ await get(f.student,f.official);for(const id of [f.foreign,f.plaza,f.draft])await get(f.student,id,404);
+ await get(f.student,f.l,200,{meeting_id:f.m});
+ await get(f.student,f.official,403,{meeting_id:f.m});
+ await get(f.absent,f.l,403,{meeting_id:f.m});
+ const scope={meeting_id:f.m,class_id:f.c};await get(f.student,f.l,200,{},scope);await get(f.student,f.official,403,{},scope);
+ run(f.db,"UPDATE meetings SET state='ended' WHERE id=?",[f.m]);
+ await get(f.student,f.l,409,{meeting_id:f.m});
+ await get(f.student,f.l,401,{},scope);
+});
+test('timer verifies current class role, attendance, lesson duration and live state; skills are explicit read-only templates',async t=>{
+ const f=await fixture(t);for(const key of [timer,skill]){await f.enablePlatform(key);await f.enableOrg(key);}
+ const get=(uid,id,status=200)=>f.rpc(uid,'tools/call',{name:timer,arguments:{meeting_id:id}},status);
+ const d=(await get(f.student,f.m)).result.structuredContent;assert.equal(d.planned_minutes,40);assert.ok(d.elapsed_seconds>=29&&d.remaining_seconds<=2371);assert.equal(d.class_id,f.c);assert.ok(!('join_code' in d));
+ await get(f.teacher,f.m);await get(f.teacher,f.m2,403);await get(f.absent,f.m,403);
+ const res=(await f.call(f.student,'GET',orgBase+'/skills/'+skill)).data;assert.equal(res.key,skill);assert.equal(typeof res.template,'string');assert.ok(res.template.length>20);
+ await f.call(f.otherStudent,'GET',orgBase+'/skills/'+skill,undefined,403);
+ run(f.db,"UPDATE meetings SET state='ended' WHERE id=?",[f.m]);
+ await get(f.student,f.m,409);
+ await f.enablePlatform(timer,false);
+ await get(f.teacher,f.m2,403);
+ assert.ok(!JSON.stringify(f.db.prepare('SELECT detail_json FROM permission_audit_logs').all()).includes('Safe slide'));
+});
+test('legacy connectors only redacted records, no arbitrary endpoint registration or execution',async t=>{
+ const f=await fixture(t);const x=(await f.call(f.platform,'GET','/api/admin/mcp-connectors')).data.find(x=>x.id===f.legacyId);
+ assert.equal(x.legacy,true);assert.equal(x.enabled,0);assert.ok(!JSON.stringify(x).includes('private-credential')&&!('endpoint' in x));
+ await f.call(f.platform,'PUT','/api/admin/mcp-connectors/'+x.id,{enabled:1},403);
+ await f.call(f.platform,'POST','/api/admin/mcp-connectors',{name:'arbitrary',endpoint:'https://evil.invalid'},403);
+ await f.call(f.platform,'DELETE','/api/admin/mcp-connectors/'+x.id,undefined,403);
+ assert.equal(row(f.db,'SELECT endpoint FROM mcp_connectors WHERE id=?',[x.id]).endpoint,'dangerous command -key private-credential');
+});
+test('old v4 database with enabled legacy connector migrates safely and preserves recorded endpoint',t=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'kaka-tools-migration-')),file=path.join(dir,'legacy.sqlite');t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+ let db=openDb(file);const id=insertRow(db,'mcp_connectors',{name:'Legacy',endpoint:'https://example.invalid/path?token=unshareable',enabled:1});
+ db.exec('PRAGMA user_version=4');db.close();db=openDb(file);
+ assert.equal(row(db,'PRAGMA user_version').user_version,5);assert.equal(row(db,'SELECT enabled FROM mcp_connectors WHERE id=?',[id]).enabled,0);
+ assert.equal(row(db,'SELECT endpoint FROM mcp_connectors WHERE id=?',[id]).endpoint,'https://example.invalid/path?token=unshareable');db.close();
+});

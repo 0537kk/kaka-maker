@@ -12,6 +12,7 @@ import orgRoutes from './routes/org.js';
 import worksRoutes from './routes/works.js';
 import assignmentRoutes from './routes/assignments.js';
 import knowledgeRoutes from './routes/knowledge.js';
+import teachingFeatureRoutes from './routes/teaching-features.js';
 import aiRoutes from './routes/ai.js';
 import { runtimeConfigForClient } from './ai-provider.js';
 import { HttpError } from './crud.js';
@@ -82,6 +83,7 @@ export async function buildApp({ db, cloudDir = CLOUD_DIR, logger = false } = {}
     await worksRoutes(instance, { db: database, cloudDir });
     await assignmentRoutes(instance, { db: database, cloudDir });
     await knowledgeRoutes(instance,{db:database});
+    await teachingFeatureRoutes(instance,{db:database});
     await aiRoutes(instance, { db: database });
   });
 

@@ -15,6 +15,7 @@ const {classroomSource,classroomFromContext,checkClassroomContext,meetingGateway
 const {CODE_MODEL_ID,CODE_GATEWAY,CODE_MEETING_TEMPLATE,validUpstreamModelId,namedGatewayPath}=require('./named-model.cjs');
 const {VISION_PATH,normalizeVisionBinding,validateVisionPayload,matchesVisionBinding,visionMeetingPath}=require('./vision-policy.cjs');
 const {ROOT:KNOWLEDGE_ROOT,ANSWER_PATH:KNOWLEDGE_ANSWER,normalizeKnowledgeModels,validateKnowledgeSend,assertResolvedReferences,assertKnowledgeAnswer,samePin,knowledgeAnswerPath}=require('./knowledge-policy.cjs');
+const {ROOT:TEACHING_ROOT,MCP_PATH,PROTOCOL:MCP_PROTOCOL,SKILLS:TEACHING_SKILLS,normalizeCatalog:normalizeTeachingCatalog,intersectMcpTools,prepareToolArguments,normalizeToolResult,normalizeSkill}=require('./teaching-policy.cjs');
 
 const APP_ROOT = path.join(__dirname, '..');
 const RENDERER_DIST = path.join(APP_ROOT, 'dist');
@@ -54,6 +55,7 @@ let appliedModelSignature = null;
 let runtimeMeetingId=null; // 全部真实模型续轮使用检查过的课堂路径，下一次个人创作先恢复默认路径。
 let engineStartOperation=null;
 let visionOperation=null;
+let teachingOperation=null;
 let refreshingModels = false;
 const engineDir = () => process.env.KAKA_ENGINE_DIR || (app.isPackaged ? path.join(activeRuntimeEnv?.engineRoot || path.join(userData || '', 'runtime-env', 'engine'), 'kaka') : path.join(DEV_ENGINE_ROOT, 'kaka'));
 const engineRootDir = () => process.env.KAKA_ENGINE_ROOT || (app.isPackaged ? (activeRuntimeEnv?.engineRoot || path.join(userData || '', 'runtime-env', 'engine')) : DEV_ENGINE_ROOT);
@@ -281,7 +283,7 @@ function clearSession() {
   sessionVerified = false;
   activeAccount=null;projectsRoot=null;
   sessionEpoch+=1;stopProjectRunsForProject(null);
-  runtimeMeetingId=null;engineStartOperation=null;visionOperation=null;
+  runtimeMeetingId=null;engineStartOperation=null;visionOperation=null;teachingOperation=null;
   session = { token: null, user: null, org: null };
   cloudModelCatalog = localModelCatalog('signed-out');
   preferredModelId = null;namedSelectionRequired=false;modelSelectionOperation=null;refreshingModels=false;catalogRefreshSequence++;
@@ -376,6 +378,54 @@ async function cloudFetch(method, apiPath, body, timeoutMs = 20000, authToken = 
   return { ok: true, status: res.status, data: parsed };
 }
 
+// ---------------------------------------------------------------------------
+// Official MCP read-only teaching client. No arbitrary destination, custom
+// session, headers, protocol method, process or external MCP connector.
+const TEACHING_CAP='teaching_tools.use';
+function teachingProject(projectId,expectedEpoch){
+  if(!Number.isSafeInteger(expectedEpoch)||expectedEpoch!==sessionEpoch)throw Object.assign(new Error('登录会话已变更，请重新打开教学工具。'),{code:'session_changed',status:409});
+  requireProject('work.read',TEACHING_CAP);
+  return requireExistingProject(safeProjectId(projectId));
+}
+const teachingError=e=>({ok:false,code:e.code||'teaching_unavailable',status:e.status||409,error:e.message||'教学工具暂不可用。'});
+async function mcpRequest(method,params,epoch,{initial=false,notification=false}={}){
+  // Call sites below are exclusively the fixed official MCP handshake/list/call.
+  if(!['initialize','notifications/initialized','tools/list','tools/call'].includes(method))throw Object.assign(new Error('不支持该教学协议方法。'),{code:'tool_not_allowed',status:403});
+  ensureSameSession(epoch,'work.read',TEACHING_CAP);
+  const token=session.token,id=notification?undefined:'kaka-'+crypto.randomBytes(10).toString('hex');
+  const payload={jsonrpc:'2.0',...(notification?{}:{id}),method,...(params===undefined?{}:{params})};
+  let response;
+  try{
+    response=await fetch(API_BASE+MCP_PATH,{method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json',Accept:'application/json, text/event-stream',...(initial?{}:{'MCP-Protocol-Version':MCP_PROTOCOL})},body:JSON.stringify(payload),signal:AbortSignal.timeout(15000)});
+  }catch(e){ensureSameSession(epoch,'work.read',TEACHING_CAP);throw Object.assign(new Error('暂时无法连接到官方教学工具。'),{code:'network_error',status:503});}
+  ensureSameSession(epoch,'work.read',TEACHING_CAP);
+  const raw=await response.text();
+  ensureSameSession(epoch,'work.read',TEACHING_CAP);
+  let data=null;try{if(raw)data=JSON.parse(raw);}catch{/* fixed JSON-only response; never interpret SSE or HTML */}
+  if(!response.ok||data?.error){
+    const fault=data?.error||{},error={code:typeof fault.data?.code==='string'?fault.data.code:typeof fault.code==='string'?fault.code:'tool_unavailable',message:typeof fault.message==='string'?fault.message:'教学工具当前不可用。'};
+    if(token===session.token&&epoch===sessionEpoch&&sessionFailure({status:response.status,error},MCP_PATH))expireSession({status:response.status,error});
+    throw Object.assign(new Error(error.message),{code:error.code,status:response.status>=400?response.status:409});
+  }
+  if(notification){
+    if(response.status!==202||raw.trim())throw Object.assign(new Error('教学工具初始化通知未确认。'),{code:'mcp_protocol_error',status:502});
+    return null;
+  }
+  if(raw.length>300000||!data||data.jsonrpc!=='2.0'||data.id!==id||!data.result||typeof data.result!=='object')throw Object.assign(new Error('官方教学工具返回的协议响应无法确认。'),{code:'mcp_protocol_error',status:502});
+  return data.result;
+}
+async function listOfficialMcp(epoch){
+  const init=await mcpRequest('initialize',{protocolVersion:MCP_PROTOCOL,capabilities:{},clientInfo:{name:'Kaka Maker Desktop',version:String(app.getVersion()).slice(0,40)}},epoch,{initial:true});
+  if(init?.protocolVersion!==MCP_PROTOCOL||!init.capabilities?.tools)throw Object.assign(new Error('官方教学协议版本不一致。'),{code:'mcp_protocol_error',status:502});
+  await mcpRequest('notifications/initialized',undefined,epoch,{notification:true});
+  return mcpRequest('tools/list',{},epoch);
+}
+async function teachingCatalog(epoch){
+  const response=await cloudFetch('GET',TEACHING_ROOT+'/catalog');
+  ensureSameSession(epoch,'work.read',TEACHING_CAP);
+  if(!response.ok)throw Object.assign(new Error(response.error?.message||'无法读取教学工具目录。'),{code:response.error?.code,status:response.status});
+  return normalizeTeachingCatalog(response.data);
+}
 // ---------------------------------------------------------------------------
 // 本机引擎：上游 hermes-agent 网关 + 本地 OpenAI-compatible 演示模型
 // ---------------------------------------------------------------------------
@@ -881,6 +931,7 @@ function registerIpc() {
     catch{return {ok:false,status:400,error:{code:'invalid_path',message:'接口地址不正确。'}};}
     // RAG answers must use the project/session-bound agent bridge, not a
     // generic cloud request that could bypass the explicit model/refs consent.
+    if(endpoint===MCP_PATH||endpoint.startsWith(MCP_PATH+'/')||endpoint===TEACHING_ROOT||endpoint.startsWith(TEACHING_ROOT+'/'))return {ok:false,status:403,error:{code:'teaching_ipc_required',message:'教学工具必须通过当前作品的官方只读抽屉访问。'}};
     if(endpoint===KNOWLEDGE_ANSWER||endpoint.startsWith(KNOWLEDGE_ANSWER+'/'))return {ok:false,status:403,error:{code:'agent_send_required',message:'请通过知识库引用问答确认后发送。'}};
     if(endpoint.startsWith(KNOWLEDGE_ROOT+'/')&&!signedIn('knowledge.search'))return {ok:false,status:403,error:{code:'forbidden',message:'当前账号未开通知识库检索权限。'}};
     // Vision is an independent one-shot request. The renderer cannot select
@@ -1152,6 +1203,55 @@ function registerIpc() {
       files.push({ path: f.path, size: stat.size, content: fs.readFileSync(abs, 'utf8') });
     }
     return files;
+  });
+
+  // ---- official teaching tools and inert skill templates ----
+  ipcMain.handle('teaching:catalog',async(_e,{projectId,expectedEpoch}={})=>{
+    try{
+      teachingProject(projectId,expectedEpoch);
+      const catalog=await teachingCatalog(expectedEpoch);
+      let data;
+      try{const listed=await listOfficialMcp(expectedEpoch);data=intersectMcpTools(catalog,listed);}
+      catch(e){ensureSameSession(expectedEpoch,'work.read',TEACHING_CAP);data={...catalog,tools:[],toolsError:e.message||'官方 MCP 列表无法读取。'};}
+      teachingProject(projectId,expectedEpoch);
+      return {ok:true,data};
+    }catch(e){return teachingError(e);}
+  });
+  ipcMain.handle('teaching:skill',async(_e,{projectId,expectedEpoch,key}={})=>{
+    try{
+      teachingProject(projectId,expectedEpoch);
+      if(!TEACHING_SKILLS.has(key))throw Object.assign(new Error('只允许查看官方文本技能。'),{code:'skill_unavailable',status:404});
+      const response=await cloudFetch('GET',TEACHING_ROOT+'/skills/'+key);
+      teachingProject(projectId,expectedEpoch);
+      if(!response.ok)throw Object.assign(new Error(response.error?.message||'技能当前不可用。'),{code:response.error?.code,status:response.status});
+      return {ok:true,data:normalizeSkill(response.data,key)};
+    }catch(e){return teachingError(e);}
+  });
+  ipcMain.handle('teaching:call',async(_e,{projectId,expectedEpoch,name,args,confirmed}={})=>{
+    if(teachingOperation)return {ok:false,code:'tool_busy',status:409,error:'正在读取上一项教学工具，请稍候。'};
+    const op={epoch:expectedEpoch,projectId};teachingOperation=op;
+    try{
+      const meta=teachingProject(projectId,expectedEpoch),source=classroomSource(meta);
+      const callArgs=prepareToolArguments(name,args,confirmed,source);
+      if(source){
+        // Read-only means quota and ai.use are not required. Membership and an
+        // active classroom are still mandatory, and the server checks again
+        // using the strictly injected meeting ID at dispatch.
+        const ctx=await currentClassroom(expectedEpoch);
+        ensureSameSession(expectedEpoch,'work.read',TEACHING_CAP,'meeting.read');
+        checkClassroomContext(ctx,source,session.org.id,{needsQuota:false});
+      }
+      const catalog=await teachingCatalog(expectedEpoch);
+      if(!catalog.tools.some(t=>t.key===name))throw Object.assign(new Error('此官方教学工具已停用或当前无权限，请刷新列表。'),{code:'tool_unavailable',status:403});
+      const listed=intersectMcpTools(catalog,await listOfficialMcp(expectedEpoch));
+      if(!listed.tools.some(t=>t.key===name))throw Object.assign(new Error('此官方教学工具已停用，请刷新列表。'),{code:'tool_unavailable',status:403});
+      const latest=classroomSource(teachingProject(projectId,expectedEpoch));
+      if(JSON.stringify([latest?.meetingId,latest?.classId,latest?.lessonId])!==JSON.stringify([source?.meetingId,source?.classId,source?.lessonId]))throw Object.assign(new Error('项目课堂来源变化，请重新选择。'),{code:'invalid_classroom',status:409});
+      const result=await mcpRequest('tools/call',{name,arguments:callArgs},expectedEpoch);
+      teachingProject(projectId,expectedEpoch);
+      return {ok:true,data:normalizeToolResult(name,result,callArgs,source)};
+    }catch(e){return teachingError(e);}
+    finally{if(teachingOperation===op)teachingOperation=null;}
   });
 
   // ---- one-shot knowledge answer (never the Hermes file/tool session) ----
