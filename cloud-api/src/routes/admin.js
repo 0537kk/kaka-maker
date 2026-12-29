@@ -53,10 +53,18 @@ export default async function adminRoutes(app, { db }) {
   registerCrud(app, db, {
     base: '/api/admin/orgs', table: 'orgs', preHandler: admin, atomic: true,
     softDelete: () => ({status:'closed'}),
-    allowed: ['name', 'code', 'contact', 'phone', 'region', 'address', 'status', 'plan', 'seats_teacher', 'seats_student', 'balance_points', 'contract_start', 'contract_end', 'notes'],
+    allowed: ['name', 'code', 'contact', 'phone', 'region', 'address', 'status', 'plan', 'seats_teacher', 'seats_student', 'contract_start', 'contract_end', 'notes'],
     filters: ['status', 'region', 'plan'], searchFields: ['name', 'code', 'contact', 'phone'],
     hooks: {
+      beforeCreate(data) {
+        return {...data,balance_points:0};
+      },
       validate(data, req, existing) {
+        if (Object.hasOwn(req.body || {},'balance_points')) {
+          if (existing) throw new HttpError(400,'机构可用积分由积分流水管理，不能通过编辑档案覆盖','balance_read_only');
+          const initial=req.body.balance_points;
+          if (!Number.isSafeInteger(initial)||initial<0) throw new HttpError(400,'初始积分必须为非负安全整数','invalid_initial_balance');
+        }
         if (!String(data.name ?? existing?.name ?? '').trim()) throw new HttpError(400, '请填写机构名称', 'invalid_name');
         if (!ORG_STATUSES.includes(data.status ?? existing?.status ?? 'active')) throw new HttpError(400,'机构状态不合法','invalid_status');
         if (!existing && req.body?.admin_phone) {
@@ -65,6 +73,11 @@ export default async function adminRoutes(app, { db }) {
         }
       },
       afterCreate(org, req) {
+        const initial=req.body?.balance_points ?? 0;
+        if(initial>0){
+          org.balance_points=addPoints(db,org.id,{kind:'initial_grant',points:initial,note:'新建机构初始积分发放',refType:'org',refId:org.id});
+          auditAction(db,req,{action:'billing.initial_grant',target_type:'org',target_id:org.id,org_id:org.id,detail:{points:initial}});
+        }
         run(db, 'INSERT OR IGNORE INTO account_policies (org_id, unified_activation, updated_at) VALUES (?, 0, ?)', [org.id, now()]);
         run(db, 'INSERT OR IGNORE INTO hackathon_settings (org_id, season, reward_points, student_entry_enabled, status, updated_at) VALUES (?, ?, 100, 1, \'active\', ?)', [org.id, `${new Date().getFullYear()} 创意黑客松`, now()]);
         run(db, 'INSERT OR IGNORE INTO org_notify_settings (org_id, master_enabled, bound, updated_at) VALUES (?, 0, 0, ?)', [org.id, now()]);

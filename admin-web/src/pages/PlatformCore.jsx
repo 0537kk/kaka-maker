@@ -134,7 +134,7 @@ export function SuperOrgs() {
     { key: 'status', label: '合作状态', type: 'select', options: [{ value: 'active', label: '合作中' }, { value: 'suspended', label: '已暂停' }, { value: 'closed', label: '已终止' }] },
     { key: 'seats_teacher', label: '教师席位数', type: 'number' },
     { key: 'seats_student', label: '学员席位数', type: 'number' },
-    { key: 'balance_points', label: '初始积分余额', type: 'number' },
+    { key: 'balance_points', label: '初始积分余额', type: 'number', createOnly: true, hint:'仅创建时发放，记录积分流水。档案编辑不能调整余额。' },
     { key: 'contract_start', label: '合同开始日期', placeholder: 'YYYY-MM-DD' },
     { key: 'contract_end', label: '合同结束日期', placeholder: 'YYYY-MM-DD' },
     { key: 'address', label: '详细地址', span: 2 },
@@ -148,14 +148,14 @@ export function SuperOrgs() {
       name: String(form.name || '').trim(), code: form.code || '', contact: form.contact || '', phone: form.phone || '', region: form.region || '',
       address: form.address || '', status: form.status || 'active', plan: form.plan || 'standard', notes: form.notes || '',
       contract_start: form.contract_start || null, contract_end: form.contract_end || null,
-      seats_teacher: num(form.seats_teacher) ?? 0, seats_student: num(form.seats_student) ?? 0, balance_points: num(form.balance_points) ?? 0,
+      seats_teacher: num(form.seats_teacher) ?? 0, seats_student: num(form.seats_student) ?? 0,
     };
-    if (!editing) { out.admin_name = form.admin_name || ''; out.admin_phone = String(form.admin_phone || '').trim(); out.admin_password = form.admin_password || ''; }
+    if (!editing) { out.balance_points = num(form.balance_points) ?? 0; out.admin_name = form.admin_name || ''; out.admin_phone = String(form.admin_phone || '').trim(); out.admin_password = form.admin_password || ''; }
     return out;
   };
   return (
     <CrudPage
-      title="机构管理" sub="维护平台上的合作机构及其套餐、席位、合同与余额。新建机构时可同时开通首个机构管理员账号，进入机构详情还能查看积分台账并追加管理员。" icon={Building2}
+      title="机构管理" sub="维护平台上的合作机构及其套餐、席位、服务期限。积分余额由台账管理，档案编辑不会改写。新建机构时可同时开通首个机构管理员账号，进入机构详情还能查看积分台账并追加管理员。" icon={Building2}
       endpoint="/admin/orgs" itemLabel="机构" fields={fields} toPayload={toPayload}
       defaultValues={{ plan: 'standard', status: 'active', seats_teacher: 5, seats_student: 100, balance_points: 0 }}
       filterFields={[{ key: 'status', label: '状态', options: [{ value: 'active', label: '合作中' }, { value: 'suspended', label: '已暂停' }, { value: 'closed', label: '已终止' }] }, { key: 'plan', label: '套餐', options: [{ value: 'standard', label: '标准版' }, { value: 'flagship', label: '旗舰版' }, { value: 'trial', label: '试用版' }] }]}

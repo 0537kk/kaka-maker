@@ -269,6 +269,7 @@ export function CrudPage({
     if (toPayload) return toPayload(form, modal?.editing);
     const out = {};
     for (const f of fields) {
+      if (modal?.editing && f.createOnly) continue;
       let v = form[f.key];
       if (f.type === 'number') v = v === '' || v === null ? null : Number(v);
       if (f.type === 'switch') v = v ? 1 : 0;
@@ -279,6 +280,7 @@ export function CrudPage({
   const save = async () => {
     setErr('');
     for (const f of fields) {
+      if (modal?.editing && f.createOnly) continue;
       if (f.required && !(f.type === 'checkboxgroup' ? form[f.key]?.length : String(form[f.key] ?? '').trim())) {
         setErr(`请填写「${f.label}」`); return;
       }
@@ -357,7 +359,7 @@ export function CrudPage({
         footer={<><Button variant="outline" onClick={() => setModal(null)}>取消</Button><Button onClick={save} loading={saving}>{modal?.editing ? '保存' : '创建'}</Button></>}>
         {err ? <div className="login-err">{err}</div> : null}
         <div className="form-grid">
-          {fields.map((f) => {
+          {fields.filter(f => !modal?.editing || !f.createOnly).map((f) => {
             const val = form[f.key];
             const set = (v) => setForm((s) => ({ ...s, [f.key]: v }));
             return (
