@@ -42,7 +42,7 @@ test('真实主进程与 checkpoint core：恢复锁、运行/同步/在途媒�
  const cp=(n,p={})=>call('checkpoints:'+n,{...env,...p});
  assert.equal((await cp('list',{expectedEpoch:undefined})).ok,false);
  await write('old file');
- await call('projects:saveMessages',{...fileEnv,messages:[{role:'user',content:'retain this chat'}]});
+ await call('projects:saveMessages',{...fileEnv,messages:[{role:'user',content:'retain this chat',at:'2026-12-29T12:00:00Z'}]});
  await call('projects:setCloud',{...fileEnv,cloudWorkId:42,cloudRevision:2,cloudPublishedRevision:1,cloudStatus:'published'});
  assert.equal((await cp('create',{label:'x',reason:'pre-restore'})).ok,false);
  const a=await cp('create',{label:'原版'});assert.equal(a.ok,true);const checkpointId=a.data.id;

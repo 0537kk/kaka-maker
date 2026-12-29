@@ -16,7 +16,7 @@ function Source({item,children}){
    <pre>{item.excerpt}</pre>
  </article>;
 }
-export default function KnowledgeTool({session,projectId,projectTitle,model,initialQuestion='',notify,onClose,onModelChange}){
+export default function KnowledgeTool({session,projectId,expectedGeneration,projectTitle,model,initialQuestion='',notify,onClose,onModelChange}){
  const [libraries,setLibraries]=useState([]),[libLoading,setLibLoading]=useState(true),[libError,setLibError]=useState('');
  const [library,setLibrary]=useState(''),[query,setQuery]=useState(''),[results,setResults]=useState(null),[searching,setSearching]=useState(false),[searchError,setSearchError]=useState('');
  const [selected,setSelected]=useState([]),[question,setQuestion]=useState(String(initialQuestion||'')),[confirmed,setConfirmed]=useState(false);
@@ -27,7 +27,7 @@ export default function KnowledgeTool({session,projectId,projectTitle,model,init
  const currentRequest=id=>alive.current&&requestRef.current===id;
  function cancelPending(){
    const id=requestRef.current;requestRef.current=null;
-   if(id)k.engine?.cancel?.({requestId:id,expectedEpoch:epoch}).catch(()=>{});
+   if(id)k.engine?.cancel?.({requestId:id,expectedEpoch:epoch,projectId,expectedGeneration}).catch(()=>{});
  }
  async function loadLibraries(){
    const seq=++librarySeq.current;
@@ -79,7 +79,7 @@ export default function KnowledgeTool({session,projectId,projectTitle,model,init
    requestRef.current=token;setBusy(true);setConfirmed(false);setError('');setAnswer(null);
    try{
      if(typeof k.agent?.send!=='function')throw Error('桌面应用暂不支持知识引用问答，请更新应用。');
-     const response=await k.agent.send({projectId,expectedEpoch:epoch,requestId:token,instruction:prompt,refs:chosen.map(x=>x.ref),confirmed:true,
+     const response=await k.agent.send({projectId,expectedEpoch:epoch,expectedGeneration,requestId:token,instruction:prompt,refs:chosen.map(x=>x.ref),confirmed:true,
        confirmedModel:{id:model.id,provider:model.provider,upstream_model:model.upstream_model,binding_version:model.binding_version}});
      if(!currentRequest(token))return;
      if(!response?.ok)throw Object.assign(new Error(typeof response?.error==='string'?response.error:response?.error?.message||'引用问答失败。'),{code:response?.code||response?.error?.code,engineStatus:response?.engineStatus});

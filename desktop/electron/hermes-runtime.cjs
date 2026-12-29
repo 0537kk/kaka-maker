@@ -427,7 +427,7 @@ class HermesRuntime {
       // session.title 是 Hermes 自己维护的标题，不参与当前对话流
       return;
     }
-    const base = { task: active.taskId, projectId: active.projectId, sessionId: sid };
+    const base = { task: active.taskId, projectId: active.projectId, sessionId: sid, ...active.context };
     switch (type) {
       case 'message.start':
         this._emit({ ...base, type: 'status', text: '阿飞正在思考…' });
@@ -491,10 +491,13 @@ class HermesRuntime {
   _failActive(message) {
     if (!this.active) return;
     const a = this.active; this.active = null;
-    this._emit({ type: 'error', task: a.taskId, projectId: a.projectId, sessionId: a.sessionId, message });
+    this._emit({ type: 'error', task: a.taskId, projectId: a.projectId, sessionId: a.sessionId, ...a.context,message });
   }
 
-  async submit({ projectId, projectPath, title, text, shouldContinue = () => true }) {
+  async submit({ projectId, projectPath, title, text, epoch, generation, requestId, shouldContinue = () => true }) {
+    // Context is supplied by native main, not by the remote model or current
+    // renderer. Every event belongs to the exact submitted local turn.
+    const context={epoch,generation,requestId};
     const canceled=()=>!shouldContinue()||this.stopping;
     const canceledResult=()=>({ok:false,code:"cancelled",error:"本次创作已取消。"});
     if(canceled())return canceledResult();
@@ -531,9 +534,9 @@ class HermesRuntime {
       }
       if(canceled())return canceledResult();
       const taskId = `${projectId}-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
-      this.active = { taskId, projectId, sessionId: sess.sessionId, text: instruction, liveText: '', startedAt: nowIso(), interrupted: false, thinkingNoticeShown: false };
+      this.active = { taskId, projectId, sessionId: sess.sessionId, text: instruction, liveText: '', startedAt: nowIso(), interrupted: false, thinkingNoticeShown: false,context };
       const modelMeta = this._modelMeta();
-      this._emit({ type: 'started', task: taskId, projectId, sessionId: sess.sessionId, mode: 'hermes-agent', ...modelMeta });
+      this._emit({ type: 'started', task: taskId, projectId, sessionId: sess.sessionId, mode: 'hermes-agent', ...modelMeta,...context });
       if(canceled()){this.active=null;return canceledResult();}
       const r = await this._rpc('prompt.submit', { session_id: sess.sessionId, text: instruction }, 30000);
       if (!r || !['streaming', 'ok', 'queued'].includes(r.status)) {
@@ -543,7 +546,7 @@ class HermesRuntime {
     } catch (e) {
       const message = `无法提交给 Hermes Agent：${e.message}`;
       if (this.active && this.active.projectId === projectId) this._failActive(message);
-      else this._emit({ type: 'error', projectId, message });
+      else this._emit({ type: 'error',projectId,...context,message });
       return { ok: false, error: message };
     }
   }
@@ -557,7 +560,7 @@ class HermesRuntime {
     for (let i = 0; i < 12 && this.active === a; i++) await sleep(80);
     if (this.active === a) {
       this.active = null;
-      this._emit({ type: 'cancelled', task: a.taskId, projectId: a.projectId, sessionId: a.sessionId });
+      this._emit({ type: 'cancelled',task:a.taskId,projectId:a.projectId,sessionId:a.sessionId,...a.context });
     }
     return { ok: true };
   }
@@ -612,7 +615,7 @@ class HermesRuntime {
     this.state = 'stopping';
     if (this.active) {
       const a = this.active; this.active = null;
-      this._emit({ type: 'cancelled', task: a.taskId, projectId: a.projectId });
+      this._emit({ type: 'cancelled',task:a.taskId,projectId:a.projectId,sessionId:a.sessionId,...a.context });
     }
     try { if (this.ws && this.wsOpen) this.ws.close(); } catch { /* ignore */ }
     try { this.ws?.terminate(); } catch { /* ignore */ }

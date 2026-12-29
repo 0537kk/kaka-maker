@@ -182,6 +182,23 @@ try {
     const oldInput=await call('writeRun',{runId:stopId,projectId:id,expectedEpoch:sessionEpoch,expectedGeneration:generation,text:'late'});assert.ok(!oldInput.ok||!oldInput.value.ok);
     await activate(id,generation);pass('教学模式禁止文件IO，切换项目停止旧Python且旧输入拒绝');
   }
+  // Explicit new chat uses the currently activated project and persisted chat hash.
+  const chatEpoch=await epoch(),chatGen=restored.data.fileGeneration,chatEnv={projectId:id,expectedEpoch:chatEpoch,expectedGeneration:chatGen};
+  const chatCall=(op,args)=>page.evaluate(async({op,args})=>window.kaka.chats[op](args),{op,args});
+  const activated=await call('activate',{id,expectedEpoch:chatEpoch,expectedGeneration:chatGen});assert.ok(activated.ok&&activated.value.ok);
+  const chatMessages=[{role:'user',content:'Synthetic old conversation',at:'2026-01-01T00:00:00.000Z'},{role:'assistant',content:'Synthetic old reply',at:'2026-01-01T00:00:01.000Z'}];
+  const saved=await call('saveMessages',{id,messages:chatMessages,expectedEpoch:chatEpoch,expectedGeneration:chatGen});assert.ok(saved.ok&&saved.value.ok);
+  const chatCurrent=await chatCall('current',chatEnv);assert.ok(chatCurrent.ok);assert.equal(chatCurrent.data.messageCount,2);
+  const requestChat={...chatEnv,label:'Synthetic archived conversation',expectedCurrentHash:chatCurrent.data.currentHash,confirmed:true};
+  const rejectedChat=await chatCall('startNew',{...requestChat,expectedCurrentHash:'0'.repeat(64)});assert.equal(rejectedChat.ok,false);
+  const archived=await chatCall('startNew',requestChat);assert.ok(archived.ok,archived.error?.message);assert.equal(archived.data.fileGeneration,chatGen+1);assert.equal(archived.data.messageCount,0);
+  const fresh=await call('get',{id,expectedEpoch:chatEpoch});assert.ok(fresh.ok);assert.deepEqual(fresh.value.messages,[]);assert.equal(fs.readFileSync(fileA,'utf8'),sentinel);
+  const archiveId=archived.data.archive.id,newChatEnv={...chatEnv,expectedGeneration:chatGen+1};
+  const newActive=await call('activate',{id,expectedEpoch:chatEpoch,expectedGeneration:chatGen+1});assert.ok(newActive.ok&&newActive.value.ok);
+  const history=await chatCall('read',{...newChatEnv,archiveId});assert.ok(history.ok);assert.deepEqual(history.data.messages,chatMessages);
+  const oldSave=await call('saveMessages',{id,messages:chatMessages,expectedEpoch:chatEpoch,expectedGeneration:chatGen});assert.ok(!oldSave.ok||!oldSave.value.ok);
+  assert.deepEqual((await call('get',{id,expectedEpoch:chatEpoch})).value.messages,[]);
+  pass('真实Electron显式归档旧聊天并开启空上下文；旧代际拒绝且作品文件保持');
   assert.ok((await logout()).ok);
   assert.equal((await info()).paths.projects,null);
   assert.equal((await call('read',{id,path:'index.html'})).ok,false);
@@ -194,6 +211,7 @@ try {
     assert.ok(!(await list()).some(x=>x.id===id));
     assert.equal((await call('get',{id})).ok,false);
     assert.equal((await cpCall('list',{projectId:id,expectedEpoch:await epoch()})).ok,false);
+    assert.equal((await chatCall('read',{projectId:id,expectedEpoch:await epoch(),expectedGeneration:0,archiveId})).ok,false);
     assert.equal((await call('read',{id,path:'index.html'})).ok,false);
     assert.equal((await call('delete',{id})).ok,false);
     const deniedPreview=await preview(id);assert.ok([403,404].includes(deniedPreview.status));assert.notEqual(deniedPreview.text,sentinel);

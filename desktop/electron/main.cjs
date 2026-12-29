@@ -19,6 +19,7 @@ const {ROOT:TEACHING_ROOT,MCP_PATH,PROTOCOL:MCP_PROTOCOL,SKILLS:TEACHING_SKILLS,
 const {ROOT:SHARE_ROOT,CAP:SHARE_CAP,MAX_SHARE_PNG,SHARE_PNG_PREFIX,assertOwnedWork,assertPublishedRevision,validateShareScreenshot,prepareShareRequest,normalizeShareDto,prepareShareIssue,safePublicShareUrl}=require('./public-share-policy.cjs');
 const {listCheckpoints,createCheckpoint,previewCheckpoint,restoreCheckpoint,hasPendingCheckpointRecovery,recoverCheckpointRestore,recoverAccountCheckpoints}=require('./checkpoint-storage.cjs');
 const {EDUCATION_LIMITS,NATIVE_LIMITS,readBoundedSource,buildPythonLaunch,minimalPythonEnv,ManagedPythonRun}=require('./python-execution.cjs');
+const {CHAT_ARCHIVE_LIMITS,encodeCurrentMessages,currentChatState,readCurrentChat,listChatArchives,readChatArchive,startNewChat,hasPendingChatArchive,recoverChatArchive,recoverAccountChatArchives}=require('./chat-archives.cjs');
 
 const APP_ROOT = path.join(__dirname, '..');
 const RENDERER_DIST = path.join(APP_ROOT, 'dist');
@@ -74,7 +75,8 @@ let sessionEpoch=0;
 let authOperation=0;
 let runtimeDrain=Promise.resolve();
 const retiredRuntimes=new Set(),retiringRuntimePromises=new Map();
-let deferredRuntime=false;
+let deferredRuntime=false,deferredRuntimeStage='下次创作将启动新会话';
+const engineTaskBindings=new Map(),teachingReadOperations=new Set(),mediaPollOperations=new Set();
 let hermesRuntime = null;
 let shuttingDown = false;
 const projectRuns = new Map();
@@ -153,11 +155,26 @@ function mimeOf(file) {
 // 项目存储（只允许经 /me 确认的服务器、机构、账号对应根；旧共同目录不读取、不迁移）
 // ---------------------------------------------------------------------------
 const nowIso = () => new Date().toISOString();
-function readMeta(id) {
-  if(activeAccount&&hasPendingCheckpointRecovery(activeAccount,safeProjectId(id))){
+function invalidateRecoveredProject(id){
+  projectGenerations.set(id,generationFor(id)+1);
+  if(activeRunProject?.id===id)activeRunProject=null;
+  // A recovered journal may have committed a tree or conversation change.
+  // Never resume any pre-recovery Hermes context on that project.
+  deferredRuntime=true;deferredRuntimeStage='已恢复本机记录，下次创作将启动新会话';runtimeMeetingId=null;engineTaskBindings.clear();
+}
+function recoverProjectLocalRecords(id){
+  const rid=safeProjectId(id);if(!activeAccount)return;
+  if(hasPendingCheckpointRecovery(activeAccount,rid)){
     if(!checkpointIdle())throw checkpointError('作品恢复尚未完成，当前仍有写入任务；暂时禁止访问。','checkpoint_recovery_required');
-    recoverCheckpointRestore(activeAccount,id);
+    if(recoverCheckpointRestore(activeAccount,rid))invalidateRecoveredProject(rid);
   }
+  if(hasPendingChatArchive(activeAccount,rid)){
+    if(!chatIdle())throw chatFailureError('会话归档尚未完成，当前仍有写入任务；暂时禁止访问。','chat_archive_recovery_required');
+    if(recoverChatArchive(activeAccount,rid))invalidateRecoveredProject(rid);
+  }
+}
+function readMeta(id) {
+  recoverProjectLocalRecords(id);
   const file=projectPath(path.join(projectDir(id),'meta.json'));
   try {
     const meta=JSON.parse(fs.readFileSync(file,'utf8'));
@@ -320,11 +337,9 @@ function moveProjectFileToTrash(id, rel) {
   return { ok: true, path: rel, trashed: true };
 }
 function readChats(id) {
-  const file=projectPath(path.join(projectDir(id),'chats.json'));
-  try {
-    const list=JSON.parse(fs.readFileSync(file,'utf8'));
-    return Array.isArray(list) ? list : [];
-  } catch { return []; }
+  // Invalid or incomplete history is never silently interpreted as an empty
+  // conversation that the next renderer save could overwrite.
+  return readCurrentChat(activeAccount,safeProjectId(id)).messages;
 }
 function moveProjectToTrash(id) {
   const dir = projectDir(id);
@@ -369,7 +384,7 @@ function clearSession() {
   sessionEpoch+=1;activeRunProject=null;activationSequence++;activationPending=null;usedRunIds.clear();
   pythonRunDrain=stopProjectRunsForProject(null,'session_revoked');
   runtimeMeetingId=null;engineStartOperation=null;visionOperation=null;teachingOperation=null;sharingOperation=null;
-  checkpointOperation=null;syncLeases.clear();projectGenerations.clear();deferredRuntime=false;
+  checkpointOperation=null;syncLeases.clear();projectGenerations.clear();deferredRuntime=false;deferredRuntimeStage='下次创作将启动新会话';engineTaskBindings.clear();
   session = { token: null, user: null, org: null };
   cloudModelCatalog = localModelCatalog('signed-out');
   preferredModelId = null;namedSelectionRequired=false;modelSelectionOperation=null;refreshingModels=false;catalogRefreshSequence++;
@@ -422,12 +437,15 @@ function requireCheckpointIdle(options){
   if(!checkpointIdle(options))throw checkpointError('请先停止运行/创作，完成文件保存、媒体生成或云同步，再进行检查点操作。');
 }
 function rejectCheckpointWriter(){
-  if(checkpointOperation)throw checkpointError('作品检查点操作正在进行，请等待恢复完成。');
+  if(checkpointOperation)throw checkpointError(checkpointOperation.kind==='chat'?'正在归档并开启新会话，请等待完成。':'作品检查点操作正在进行，请等待恢复完成。');
 }
 function projectWriter(id,epoch,generation,{allowSync=false}={}){
   requireExpectedEpoch(epoch);requireProject('work.manage');
   const rid=safeProjectId(id);
-  rejectCheckpointWriter();requireFileGeneration(rid,generation);
+  rejectCheckpointWriter();
+  // A pending crash journal can be discovered on this very call; ensure
+  // recovery has advanced the file generation BEFORE accepting any write.
+  recoverProjectLocalRecords(rid);requireFileGeneration(rid,generation);
   if(projectRuns.size)throw checkpointError('本机 Python 正在运行或等待退出，请先停止。','python_busy');
   if(!allowSync&&syncLeases.has(rid))throw checkpointError('作品正在同步或发布，请等待操作完成。','project_sync_busy');
   return rid;
@@ -462,7 +480,7 @@ async function checkpointRequest(action,envelope={}){
       const fresh=previewCheckpoint(storage,projectId,checkpointId);
       if(fresh.currentTreeHash!==expectedTreeHash||fresh.checkpointTreeHash!==expectedCheckpointHash)
         throw checkpointError('自上次预览后，项目或检查点文件已发生变化；请重新比较。','checkpoint_conflict');
-      deferredRuntime=true;runtimeMeetingId=null;
+      deferredRuntime=true;deferredRuntimeStage='旧创作会话已停止，等待本机恢复结果';runtimeMeetingId=null;
       const stopped=await restartRuntimePipeline({start:false});
       if(checkpointOperation!==op||expectedEpoch!==sessionEpoch||storage!==activeAccount)return changedSession();
       if(!stopped.ok)throw checkpointError(stopped.error||'无法确认 Hermes 已退出，未恢复文件。','runtime_exit_unconfirmed');
@@ -472,13 +490,84 @@ async function checkpointRequest(action,envelope={}){
       try{data=restoreCheckpoint(storage,projectId,checkpointId,{expectedTreeHash,expectedCheckpointHash});}
       catch(e){if(e.code==='checkpoint_recovery_required')projectGenerations.set(projectId,generationFor(projectId)+1);throw e;}
       const fileGeneration=generationFor(projectId)+1;projectGenerations.set(projectId,fileGeneration);
-      data={...data,fileGeneration};
+      data={...data,fileGeneration};deferredRuntimeStage='本机文件已恢复，下次创作将启动新会话';
       // Keep the engine stopped. A further explicit engine:start, and only
       // that action, may open a new runtime/session on the recovered tree.
       emitEngine({type:'gateway',state:'idle',stage:'本机文件已恢复，下次创作将启动新会话',error:null,...modelDisplayMeta(effectiveModelConfig())});
     }
     return {ok:true,data};
   }catch(e){return expectedEpoch!==sessionEpoch?changedSession():checkpointFailure(e);}
+  finally{if(checkpointOperation===op)checkpointOperation=null;}
+}
+
+
+// Same exclusive writer gate as a checkpoint, but only the current persisted
+// chats.json is journaled. A new conversation does not alter source files,
+// title, cloud IDs/revisions or classroom association.
+const chatFailureError=(message,code='chat_busy',status=409)=>Object.assign(new Error(message),{code,status});
+const chatFailure=e=>({ok:false,status:e.status||409,error:{code:e.code||'chat_unavailable',message:e.message||'本机会话操作未完成。'}});
+function chatIdle(options){
+  return checkpointIdle(options)&&!sharingOperation&&!teachingOperation&&!teachingReadOperations.size&&!mediaPollOperations.size;
+}
+function requireChatIdle(options){
+  if(!chatIdle(options))throw chatFailureError('请先完成创作、Python 运行、文件保存、媒体、同步或分享操作，再开启新对话。');
+}
+function chatProject(projectId,epoch,generation){
+  runIdentity(epoch,generation,projectId);
+  if(!sameRunProject(projectId,epoch,generation))throw chatFailureError('当前作品或会话版本已变化，请重新打开作品。','activation_changed');
+  const meta=requireExistingProject(projectId);
+  // readMeta may have completed a pending transaction and revoked the old
+  // project's activation. Never return or operate on its new state as though
+  // the caller still held the old generation.
+  runIdentity(epoch,generation,projectId);
+  if(!sameRunProject(projectId,epoch,generation))throw chatFailureError('当前作品或会话版本已变化，请重新打开作品。','activation_changed');
+  return meta;
+}
+function recoverAccountLocalRecords(storage){
+  const files=recoverAccountCheckpoints(storage),chats=recoverAccountChatArchives(storage);
+  for(const id of new Set([...files.recovered,...chats.recovered]))invalidateRecoveredProject(id);
+  return {blocked:[...files.blocked,...chats.blocked]};
+}
+async function chatRequest(action,envelope={}){
+  const fields={current:[],list:[],read:['archiveId'],startNew:['label','expectedCurrentHash','confirmed']};
+  if(!envelope||typeof envelope!=='object'||Array.isArray(envelope)||Object.keys(envelope).some(key=>!['projectId','expectedEpoch','expectedGeneration',...fields[action]].includes(key)))
+    return chatFailure(chatFailureError('会话请求包含不合法字段。','chat_archive_invalid',400));
+  const {projectId,expectedEpoch,expectedGeneration,archiveId,label,expectedCurrentHash,confirmed}=envelope;
+  let op;
+  try{
+    requireChatIdle();chatProject(projectId,expectedEpoch,expectedGeneration);
+    const storage=activeAccount;
+    if(action==='current')return {ok:true,data:currentChatState(storage,projectId)};
+    if(action==='list')return {ok:true,data:listChatArchives(storage,projectId)};
+    if(action==='read')return {ok:true,data:readChatArchive(storage,projectId,archiveId)};
+    if(confirmed!==true||typeof expectedCurrentHash!=='string'||!/^[a-f0-9]{64}$/.test(expectedCurrentHash)||
+       typeof label!=='string'||!label.trim()||label.trim().length>80||/[\x00-\x1f\x7f]/.test(label))
+      throw chatFailureError('请填写有效的单行会话名称，并在查看当前落盘记录后明确确认。','chat_archive_invalid',400);
+    // The renderer's previous successful save and current-state read must
+    // describe this exact persisted transcript. Never archive stale UI data.
+    const fresh=currentChatState(storage,projectId);
+    if(fresh.currentHash!==expectedCurrentHash)throw chatFailureError('自上次确认后，当前聊天记录已经变化，请重新预览。','chat_archive_conflict');
+    // Reuse all existing checkpoint write/AI/Python/sync gates while waiting
+    // for actual Hermes children to terminate, not just a session.close RPC.
+    op={kind:'chat',projectId,epoch:expectedEpoch,generation:expectedGeneration};checkpointOperation=op;
+    deferredRuntime=true;deferredRuntimeStage='正在安全结束旧创作会话';runtimeMeetingId=null;
+    const stopped=await restartRuntimePipeline({start:false});
+    if(checkpointOperation!==op||storage!==activeAccount||expectedEpoch!==sessionEpoch)return changedSession();
+    if(!stopped.ok){deferredRuntimeStage='旧创作引擎尚未确认退出，聊天未变更';throw chatFailureError(stopped.error||'无法确认旧 Hermes 已退出，当前聊天未归档。','runtime_exit_unconfirmed');}
+    chatProject(projectId,expectedEpoch,expectedGeneration);requireChatIdle({allowOwn:op});
+    let result;
+    try{result=startNewChat(storage,projectId,{label:label.trim(),expectedCurrentHash});}
+    catch(e){
+      deferredRuntimeStage='本机会话未完成归档，请刷新并确认';
+      if(e.code==='chat_archive_recovery_required'){projectGenerations.set(projectId,generationFor(projectId)+1);activeRunProject=null;}
+      throw e;
+    }
+    const fileGeneration=generationFor(projectId)+1;projectGenerations.set(projectId,fileGeneration);
+    activeRunProject=null;activationSequence++;activationPending=null;
+    deferredRuntimeStage='已开启新对话，下次创作将启动全新 Hermes 会话';
+    emitEngine({type:'gateway',state:'idle',stage:deferredRuntimeStage,error:null,...modelDisplayMeta(effectiveModelConfig())});
+    return {ok:true,data:{...result,fileGeneration}};
+  }catch(e){return expectedEpoch!==sessionEpoch?changedSession():chatFailure(e);}
   finally{if(checkpointOperation===op)checkpointOperation=null;}
 }
 
@@ -614,6 +703,7 @@ async function cloudFetch(method, apiPath, body, timeoutMs = 20000, authToken = 
 const shareError=(message,code='share_unavailable',status=409)=>Object.assign(new Error(message),{code,status});
 const sharePositive=v=>Number.isSafeInteger(v)&&v>0;
 function sharingProject(projectId,epoch,workId){
+  if(checkpointOperation?.kind==='chat')throw shareError('正在归档并开启新会话，请稍候。','chat_busy');
   if(!Number.isSafeInteger(epoch)||epoch!==sessionEpoch)throw shareError('登录会话已变更，请重新打开公开分享。','session_changed');
   if(!signedIn(SHARE_CAP)||!signedIn('class.read'))throw shareError('当前账号没有公开分享权限，课堂短时交接不能公开分享。','forbidden',403);
   requireProject('work.read','work.manage',SHARE_CAP);
@@ -730,6 +820,7 @@ async function sharingRequest(operation,envelope={}){
 // session, headers, protocol method, process or external MCP connector.
 const TEACHING_CAP='teaching_tools.use';
 function teachingProject(projectId,expectedEpoch){
+  if(checkpointOperation?.kind==='chat')throw Object.assign(new Error('正在归档并开启新会话，请稍候。'),{code:'chat_busy',status:409});
   if(!Number.isSafeInteger(expectedEpoch)||expectedEpoch!==sessionEpoch)throw Object.assign(new Error('登录会话已变更，请重新打开教学工具。'),{code:'session_changed',status:409});
   requireProject('work.read',TEACHING_CAP);
   return requireExistingProject(safeProjectId(projectId));
@@ -780,6 +871,27 @@ function emitEngine(evt) {
   try { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('engine:event', evt); } catch { /* ignore */ }
 }
 function runtimeVerbose() { return process.env.KAKA_HERMES_LOG === '1' || process.env.KAKA_HERMES_LOG === 'true'; }
+
+function emitBoundRuntimeEvent(evt,epoch,pipeline){
+  if(!evt||typeof evt!=='object')return;
+  if(!evt.projectId&&!evt.task){if(evt.type==='gateway'||evt.type==='bootstrap')emitEngine(evt);return;}
+  if(evt.epoch!==epoch||evt.epoch!==sessionEpoch||!Number.isSafeInteger(evt.generation)||generationFor(evt.projectId)!==evt.generation||
+     typeof evt.requestId!=='string'||!/^[-A-Za-z0-9._:]{1,120}$/.test(evt.requestId))return;
+  const matches=ctx=>ctx&&ctx.pipeline===pipeline&&ctx.epoch===evt.epoch&&ctx.projectId===evt.projectId&&ctx.generation===evt.generation&&ctx.requestId===evt.requestId;
+  const op=engineStartOperation;
+  if(evt.type==='started'){
+    if(!matches(op)||op.kind==='knowledge'||op.cancelled||typeof evt.task!=='string'||!evt.task)return;
+    engineTaskBindings.set(evt.task,{pipeline,epoch,projectId:evt.projectId,generation:evt.generation,requestId:evt.requestId});
+  }else if(evt.task){
+    if(!matches(engineTaskBindings.get(evt.task)))return;
+  }else if(evt.type!=='error'||!matches(op)||op.kind==='knowledge')return;
+  if(['done','error','cancelled'].includes(evt.type)){
+    if(evt.task)engineTaskBindings.delete(evt.task);
+    if(matches(op))op.terminal=true;
+  }
+  emitEngine(evt);
+}
+
 
 // ---------------------------------------------------------------------------
 // 模型选择：云端只下发“可用模型目录 + 代理路径”，供应商 API Key 永远留云端。
@@ -1071,7 +1183,7 @@ function bootstrapForPackage() {
 function currentEngineStatus() {
   const cfg=effectiveModelConfig();
   if(cfg.unavailable)return {...modelDisplayMeta(cfg),...publicModelCatalog(),state:'idle',stage:cfg.error,error:cfg.error,ready:false,version:'0.18.21',active:null,bootstrap:null};
-  if(deferredRuntime&&!hermesRuntime)return decorateEngineStatus({state:'idle',ready:false,stage:'本机文件已恢复，下次创作将启动新会话',error:null,version:'0.18.21',active:null,deferredRuntime:true,bootstrap:null});
+  if(deferredRuntime&&!hermesRuntime)return decorateEngineStatus({state:'idle',ready:false,stage:deferredRuntimeStage,error:null,version:'0.18.21',active:null,deferredRuntime:true,bootstrap:null});
   const bootstrap = bootstrapRuntime ? bootstrapRuntime.status() : null;
   if (hermesRuntime) {
     const s = hermesRuntime.status();
@@ -1098,7 +1210,7 @@ function initRuntimePipeline() {
   if(deferredRuntime)return Promise.resolve();
   if (pipelinePromise) return pipelinePromise;
   const generation = ++pipelineGeneration,epoch=sessionEpoch;
-  const emitCurrent=evt=>{if(generation===pipelineGeneration&&epoch===sessionEpoch&&!shuttingDown)emitEngine(evt);};
+  const emitCurrent=evt=>{if(generation===pipelineGeneration&&epoch===sessionEpoch&&!shuttingDown)emitBoundRuntimeEvent(evt,epoch,generation);};
   pipelinePromise = (async () => {
     try {
       const initialConfig=effectiveModelConfig();
@@ -1157,7 +1269,7 @@ function retireRuntime(runtime){
 }
 async function restartRuntimePipeline({start=true}={}) {
   const oldRuntime=hermesRuntime,oldPromise=pipelinePromise;
-  hermesRuntime=null;activeRuntimeEnv=null;pipelinePromise=null;appliedModelSignature=null;
+  hermesRuntime=null;activeRuntimeEnv=null;pipelinePromise=null;appliedModelSignature=null;engineTaskBindings.clear();
   const generation=++pipelineGeneration,epoch=sessionEpoch;
   try{bootstrapRuntime?.cancel();}catch{/* ignore */}
   if(oldRuntime)retiredRuntimes.add(oldRuntime);
@@ -1203,12 +1315,12 @@ function registerIpc() {
     };
   });
   ipcMain.handle('app:update-info', () => readUpdateInfo());
-  ipcMain.handle('app:open-projects-dir', async () => { try { requireProject('work.manage');requireCheckpointIdle();const repaired=recoverAccountCheckpoints(activeAccount);if(repaired.blocked.length)throw checkpointError('有作品恢复尚未完成，请先处理检查点记录。','checkpoint_recovery_required'); await shell.openPath(projectPath(projectsRoot,{mustExist:true})); return { ok: true }; } catch (e) { return { ok: false, error: e.message }; } });
+  ipcMain.handle('app:open-projects-dir', async () => { try { requireProject('work.manage');requireChatIdle();const repaired=recoverAccountLocalRecords(activeAccount);if(repaired.blocked.length)throw checkpointError('有作品恢复尚未完成，请先处理检查点记录。','checkpoint_recovery_required'); await shell.openPath(projectPath(projectsRoot,{mustExist:true})); return { ok: true }; } catch (e) { return { ok: false, error: e.message }; } });
   ipcMain.handle('app:show-item', (_e, rel) => {
     try { requireProject('work.manage');
       const r = safeRel(rel);
       if(r!=='projects')return {ok:false};
-      requireCheckpointIdle();if(recoverAccountCheckpoints(activeAccount).blocked.length)return {ok:false};
+      requireChatIdle();if(recoverAccountLocalRecords(activeAccount).blocked.length)return {ok:false};
       shell.openPath(projectPath(projectsRoot,{mustExist:true}));
       return { ok: true };
     } catch { return { ok: false }; }
@@ -1307,7 +1419,7 @@ function registerIpc() {
       if(visionOperation)return {ok:false,status:409,error:{code:'vision_busy',message:'上一张图片仍在分析，请勿重复提交。'}};
       const epoch=sessionEpoch,op={epoch,projectId};visionOperation=op;
       try{
-        requireProject('ai.use','work.manage');
+        requireProject('ai.use','work.manage');requireFileGeneration(projectId,expectedGeneration);
         const source=classroomSource(requireExistingProject(projectId));
         const clean=validateVisionPayload(body);
         const canonical=source?visionMeetingPath(source.meetingId):VISION_PATH;
@@ -1328,10 +1440,15 @@ function registerIpc() {
         // model/credential/price changes after the preceding GET.
         const response=await cloudFetch('POST',canonical,clean,120000);
         if(epoch!==sessionEpoch)return changedSession();
-        ensureSameSession(epoch,'ai.use','work.manage');requireExistingProject(projectId);
+        ensureSameSession(epoch,'ai.use','work.manage');requireFileGeneration(projectId,expectedGeneration);requireExistingProject(projectId);
         return response;
       }catch(e){return epoch!==sessionEpoch?changedSession():classroomFailure(e);}
       finally{if(visionOperation===op)visionOperation=null;}
+    }
+    if(String(method).toUpperCase()==='GET'&&/^\/api\/org\/ai\/video-generate\/[^/]+$/.test(endpoint)){
+      if(checkpointOperation?.kind==='chat')return chatFailure(chatFailureError('正在归档并开启新会话，暂停媒体状态读取。'));
+      const poll={epoch:sessionEpoch};mediaPollOperations.add(poll);
+      try{return await cloudFetch(method,apiPath,body);}finally{mediaPollOperations.delete(poll);}
     }
     const mediaCreate=['/api/org/ai/image-generate','/api/org/ai/video-generate','/api/org/ai/audio-generate'].includes(endpoint)&&String(method).toUpperCase()==='POST';
     if(mediaCreate){
@@ -1354,7 +1471,7 @@ function registerIpc() {
   // ---- projects ----
   ipcMain.handle('projects:list', () => {
     requireProject('work.read');
-    const blocked=new Set(checkpointIdle()?recoverAccountCheckpoints(activeAccount).blocked.map(x=>x.projectId):[]);
+    const blocked=new Set(chatIdle()?recoverAccountLocalRecords(activeAccount).blocked.map(x=>x.projectId):[]);
     const list = [];
     try {
       for (const entry of fs.readdirSync(projectPath(projectsRoot,{mustExist:true}), { withFileTypes: true })) {
@@ -1531,15 +1648,24 @@ function registerIpc() {
     meta.updatedAt = nowIso(); writeMeta(rid, meta);
     return { ok: true, path: r };
   });
-  ipcMain.handle('projects:saveMessages', (_e, { id, messages,expectedEpoch,expectedGeneration } = {}) => {
-    projectWriter(id,expectedEpoch,expectedGeneration);
-    const rid = safeProjectId(id); const meta = readMeta(rid); if (!meta) throw new Error('项目不存在');
-    const clean = (Array.isArray(messages) ? messages : []).slice(-200).map((m) => ({
-      role: m.role === 'user' ? 'user' : 'assistant', content: String(m.content || '').slice(0, 20000), at: typeof m.at === 'string' ? m.at : nowIso(),
-    }));
-    atomicWrite(projectPath(path.join(projectDir(rid),'chats.json')),JSON.stringify(clean,null,2));
-    meta.updatedAt = nowIso(); writeMeta(rid, meta);
-    return { ok: true, updatedAt: meta.updatedAt };
+  ipcMain.handle('projects:saveMessages', (_e, {id,messages,expectedEpoch,expectedGeneration} = {}) => {
+    requireProject('work.manage','work.read');runIdentity(expectedEpoch,expectedGeneration,id);
+    const rid=projectWriter(id,expectedEpoch,expectedGeneration),meta=requireExistingProject(rid);
+    if(!Array.isArray(messages)||messages.length>CHAT_ARCHIVE_LIMITS.messageCount)throw chatFailureError('会话消息数量超过安全上限；尚未保存，不会自动截断。','chat_archive_limit',400);
+    const allowed=['role','content','at','modelLabel','error','interrupted','suggested'];
+    const clean=messages.map(m=>{
+      if(!m||typeof m!=='object'||Array.isArray(m)||Object.keys(m).some(k=>!allowed.includes(k))||!['user','assistant'].includes(m.role)||typeof m.content!=='string'||typeof m.at!=='string')
+        throw chatFailureError('会话消息格式不合法；尚未保存。','chat_archive_invalid',400);
+      return {role:m.role,content:m.content,at:m.at};
+    });
+    const encoded=encodeCurrentMessages(clean),current=readCurrentChat(activeAccount,rid);
+    if(JSON.stringify(clean)===JSON.stringify(current.messages))return {ok:true,currentHash:current.currentHash,messageCount:current.messageCount,updatedAt:meta.updatedAt};
+    // Reject corrupt/preparing history instead of treating it as empty.
+    atomicWrite(projectPath(path.join(projectDir(rid),'chats.json')),encoded);
+    const persisted=currentChatState(activeAccount,rid),expectedHash=crypto.createHash('sha256').update(encoded).digest('hex');
+    if(persisted.currentHash!==expectedHash||persisted.messageCount!==clean.length)throw chatFailureError('聊天落盘后校验失败，请重新查看本机记录。','chat_archive_conflict');
+    meta.updatedAt=nowIso();writeMeta(rid,meta);
+    return {ok:true,currentHash:persisted.currentHash,messageCount:persisted.messageCount,updatedAt:meta.updatedAt};
   });
   ipcMain.handle('projects:setCloud', (_e, { id, cloudWorkId, cloudRevision, cloudPublishedRevision, cloudStatus,expectedEpoch,expectedGeneration } = {}) => {
     projectWriter(id,expectedEpoch,expectedGeneration,{allowSync:true});
@@ -1580,12 +1706,14 @@ function registerIpc() {
     endLease(l);return {ok:true};
   });
   for(const action of ['list','create','preview','restore'])ipcMain.handle('checkpoints:'+action,(_e,envelope)=>checkpointRequest(action,envelope));
+  for(const action of ['current','list','read','startNew'])ipcMain.handle('chats:'+action,(_e,envelope)=>chatRequest(action,envelope));
 
   // ---- owner-only reviewed public sharing ----
   for(const operation of ['list','request','preview','issue','revoke'])ipcMain.handle('sharing:'+operation,(_e,envelope)=>sharingRequest(operation,envelope));
 
   // ---- official teaching tools and inert skill templates ----
   ipcMain.handle('teaching:catalog',async(_e,{projectId,expectedEpoch}={})=>{
+    const operation={projectId,epoch:expectedEpoch};teachingReadOperations.add(operation);
     try{
       teachingProject(projectId,expectedEpoch);
       const catalog=await teachingCatalog(expectedEpoch);
@@ -1595,8 +1723,10 @@ function registerIpc() {
       teachingProject(projectId,expectedEpoch);
       return {ok:true,data};
     }catch(e){return teachingError(e);}
+    finally{teachingReadOperations.delete(operation);}
   });
   ipcMain.handle('teaching:skill',async(_e,{projectId,expectedEpoch,key}={})=>{
+    const operation={projectId,epoch:expectedEpoch};teachingReadOperations.add(operation);
     try{
       teachingProject(projectId,expectedEpoch);
       if(!TEACHING_SKILLS.has(key))throw Object.assign(new Error('只允许查看官方文本技能。'),{code:'skill_unavailable',status:404});
@@ -1605,6 +1735,7 @@ function registerIpc() {
       if(!response.ok)throw Object.assign(new Error(response.error?.message||'技能当前不可用。'),{code:response.error?.code,status:response.status});
       return {ok:true,data:normalizeSkill(response.data,key)};
     }catch(e){return teachingError(e);}
+    finally{teachingReadOperations.delete(operation);}
   });
   ipcMain.handle('teaching:call',async(_e,{projectId,expectedEpoch,name,args,confirmed}={})=>{
     if(teachingOperation)return {ok:false,code:'tool_busy',status:409,error:'正在读取上一项教学工具，请稍候。'};
@@ -1634,11 +1765,12 @@ function registerIpc() {
   });
 
   // ---- one-shot knowledge answer (never the Hermes file/tool session) ----
-  ipcMain.handle('agent:send',async(_e,{projectId,expectedEpoch,requestId,instruction,refs,confirmed,confirmedModel}={})=>{
+  ipcMain.handle('agent:send',async(_e,{projectId,expectedEpoch,expectedGeneration,requestId,instruction,refs,confirmed,confirmedModel}={})=>{
     if(!Number.isSafeInteger(expectedEpoch)||expectedEpoch!==sessionEpoch)return {ok:false,code:'session_changed',error:'登录会话已变更，请重新确认引用。'};
     if(!signedIn('knowledge.search')||!signedIn('ai.use')||!signedIn('work.manage'))return {ok:false,code:'forbidden',error:'当前账号未开通知识引用或 AI 创作权限。'};
     if(typeof projectId!=='string'||!/^[a-z0-9][a-z0-9-]{0,63}$/.test(projectId)||typeof requestId!=='string'||!/^[-A-Za-z0-9._:]{1,120}$/.test(requestId))return {ok:false,code:'project_required',error:'请在当前作品中明确选择引用。'};
     if(checkpointOperation||projectRuns.size||engineStartOperation||refreshingModels||modelSelectionOperation||hermesRuntime?.active)return {ok:false,code:'engine_busy',error:'请先完成正在进行的创作或模型切换。'};
+    try{requireFileGeneration(projectId,expectedGeneration);}catch(e){return {ok:false,code:e.code,error:e.message};}
     const epoch=sessionEpoch,op={epoch,projectId,requestId,cancelled:false,kind:'knowledge'};engineStartOperation=op;
     const current=()=>engineStartOperation===op&&!op.cancelled&&epoch===sessionEpoch&&signedIn('knowledge.search')&&signedIn('ai.use')&&signedIn('work.manage');
     const stopped=()=>({ok:false,code:epoch===sessionEpoch?'cancelled':'session_changed',error:'引用问答已停止；已发送的请求无法保证撤回。'});
@@ -1691,9 +1823,10 @@ function registerIpc() {
     if(cloudModelCatalog.source==='unavailable'&&preferredModelId!==CODE_MODEL_ID)return {ok:false,code:'models_unavailable',error:'尚未取得云端模型权限配置，刷新模型后重试。'};
     if(checkpointOperation||projectRuns.size||engineStartOperation||refreshingModels||modelSelectionOperation||hermesRuntime?.active)return {ok:false,code:'engine_busy',error:'阿飞正在处理上一个创作任务，请稍等。'};
     try{projectWriter(projectId,expectedEpoch,expectedGeneration);}catch(e){return {ok:false,code:e.code||'project_unavailable',error:e.message};}
-    const op={epoch:sessionEpoch,projectId,requestId:typeof requestId==='string'&&requestId.length<=120?requestId:null,cancelled:false};
+    if(requestId!==undefined&&(typeof requestId!=='string'||!/^[-A-Za-z0-9._:]{1,120}$/.test(requestId)))return {ok:false,code:'request_invalid',error:'创作请求标识不合法。'};
+    const op={epoch:sessionEpoch,projectId,generation:generationFor(projectId),requestId:requestId||'request-native-'+crypto.randomBytes(16).toString('hex'),cancelled:false,pipeline:null,terminal:false};
     engineStartOperation=op;
-    const current=()=>engineStartOperation===op&&!op.cancelled&&op.epoch===sessionEpoch&&signedIn('ai.use')&&signedIn('work.manage');
+    const current=()=>engineStartOperation===op&&!op.cancelled&&op.epoch===sessionEpoch&&generationFor(projectId)===op.generation&&signedIn('ai.use')&&signedIn('work.manage');
     const stopped=()=>({ok:false,code:op.epoch===sessionEpoch?'cancelled':'session_changed',error:'本次创作已停止，请在当前作品中重新发送。'});
     try {
       const rid=safeProjectId(projectId),meta=requireExistingProject(rid),source=classroomSource(meta);
@@ -1738,26 +1871,32 @@ function registerIpc() {
       // 不接受启动中途的模型替换或错误的旧网关配置。
       if(runtimeSignature(effectiveModelConfig())!==appliedModelSignature)return {ok:false,code:'runtime_not_ready',error:'课堂网关尚未就绪，请稍候重试。'};
       const workdir=assertCleanTree(activeAccount,projectDir(rid));
-      const result=await runtime.submit({projectId:rid,projectPath:workdir,title:meta.title,text:instruction,shouldContinue:()=>current()&&runtime===hermesRuntime});
+      op.pipeline=pipelineGeneration;
+      const context={projectId:rid,epoch:op.epoch,generation:op.generation,requestId:op.requestId};
+      const result=await runtime.submit({...context,projectPath:workdir,title:meta.title,text:instruction,shouldContinue:()=>current()&&runtime===hermesRuntime});
       if(!current()||epoch!==sessionEpoch||runtime!==hermesRuntime){
         if(result?.taskId)runtime.interrupt(result.taskId).catch(()=>{});
         return stopped();
       }
-      return result;
+      if(result?.ok&&typeof result.taskId==='string'&&!op.terminal&&!engineTaskBindings.has(result.taskId))
+        engineTaskBindings.set(result.taskId,{...context,pipeline:op.pipeline});
+      return result?.ok?{...result,...context}:result;
     } catch(e) {return current()?{ok:false,code:e.code||'engine_error',error:e.message}:stopped();}
     finally{if(engineStartOperation===op)engineStartOperation=null;}
   });
-  ipcMain.handle('engine:cancel', async (_e,{taskId,requestId,expectedEpoch}={})=>{
+  ipcMain.handle('engine:cancel', async (_e,{taskId,requestId,expectedEpoch,projectId,expectedGeneration}={})=>{
     if(expectedEpoch!=null&&expectedEpoch!==sessionEpoch)return {ok:true,ignored:true};
     if(!signedIn('ai.use')||!signedIn('work.manage'))return aiDenied();
     const op=engineStartOperation;
-    if(op&&op.epoch===sessionEpoch&&op.requestId&&requestId===op.requestId){
+    if(op&&op.epoch===sessionEpoch&&op.requestId&&requestId===op.requestId&&(projectId===undefined||projectId===op.projectId)&&(expectedGeneration===undefined||expectedGeneration===op.generation)){
       op.cancelled=true;
       const active=hermesRuntime?.active;
       if(active&&active.projectId===op.projectId&&(!taskId||taskId===active.taskId))return hermesRuntime.interrupt(active.taskId);
       return {ok:true};
     }
     if(!taskId||!hermesRuntime?.active||hermesRuntime.active.taskId!==taskId)return {ok:true,ignored:true};
+    const bound=engineTaskBindings.get(taskId),active=hermesRuntime.active;
+    if(projectId!==undefined&&projectId!==active.projectId||expectedGeneration!==undefined&&expectedGeneration!==(bound?.generation??active.context?.generation)||requestId!==undefined&&requestId!==(bound?.requestId??active.context?.requestId))return {ok:true,ignored:true};
     return hermesRuntime.interrupt(taskId);
   });
   ipcMain.handle('engine:restart', async () => {

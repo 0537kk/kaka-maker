@@ -22,13 +22,13 @@ function normalizeResult(reply,binding){
 }
 const message=e=>e?.message||'请求暂未完成，请稍后确认。';
 
-export default function VisionTool({session,projectId,projectTitle,notify,onClose}){
+export default function VisionTool({session,projectId,expectedGeneration,projectTitle,notify,onClose}){
  const [binding,setBinding]=useState(null),[loading,setLoading]=useState(true),[bindingError,setBindingError]=useState('');
  const [image,setImage]=useState(null),[preparing,setPreparing]=useState(false),[imageError,setImageError]=useState('');
  const [question,setQuestion]=useState(''),[confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false),[result,setResult]=useState(null),[error,setError]=useState('');
  const alive=useRef(true),selectionSeq=useRef(0),bindingSeq=useRef(0),requestLock=useRef(false);
  const epoch=session?.epoch;
- const request=(path,opts={})=>requestWorkspaceCloud(k,path,{...opts,expectedEpoch:epoch});
+ const request=(path,opts={})=>requestWorkspaceCloud(k,path,{...opts,expectedEpoch:epoch,...(opts.projectId?{expectedGeneration}:{})});
  async function loadBinding(){
    const seq=++bindingSeq.current;
    setLoading(true);setBinding(null);setConfirmed(false);setBindingError('');

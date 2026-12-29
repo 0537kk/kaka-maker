@@ -51,6 +51,7 @@ contextBridge.exposeInMainWorld('kaka', {
     beginSync:invoke('projects:begin-sync'),endSync:invoke('projects:end-sync'),
   },
   checkpoints:{list:invoke('checkpoints:list'),create:invoke('checkpoints:create'),preview:invoke('checkpoints:preview'),restore:invoke('checkpoints:restore')},
+  chats:{current:invoke('chats:current'),list:invoke('chats:list'),read:invoke('chats:read'),startNew:invoke('chats:startNew')},
   agent: { send: invoke('agent:send') },
   sharing: {list:invoke('sharing:list'),request:invoke('sharing:request'),preview:invoke('sharing:preview'),issue:invoke('sharing:issue'),revoke:invoke('sharing:revoke')},
   teaching: { catalog: invoke('teaching:catalog'),call: invoke('teaching:call'),skill: invoke('teaching:skill') },
