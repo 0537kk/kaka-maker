@@ -9,6 +9,7 @@
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
     "seed": "node src/seed.js --force",
+    "backup": "node scripts/backup.mjs",
     "test": "node --test test/*.test.js"
   },
   "dependencies": {
