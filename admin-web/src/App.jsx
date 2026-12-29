@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { AuthContext, api, auth } from './api.js';
 import { canAccessRoute, filteredNav, firstAllowedRoute, normalizeSessionUser } from './permissions.js';
+import {AdminWechatNotify} from './pages/GuardianNoticePage.jsx';
 import {OrgGuardianLinks,GuardianPortal,AdminGuardianSummary} from './pages/GuardianPages.jsx';
 import {OrgContracts,AdminContracts} from './pages/ContractPages.jsx';
 import {OrgInvoices,AdminInvoices} from './pages/InvoicePages.jsx';
@@ -67,7 +68,7 @@ const NAV_ORG = [
       { to: '/org/invoices', label: '发票申请', icon: FileText },
       { to: '/org/contracts', label: '合同内容核对', icon: FileText },
       { to: '/org/promo-materials', label: '宣传物料', icon: Megaphone },
-      { to: '/org/mp-notify', label: '小程序通知', icon: BellRing },
+      { to: '/org/mp-notify', label: '家长站内提醒', icon: BellRing },
       { to: '/org/permission-audit-logs', label: '权限审计日志', icon: ShieldCheck },
     ],
   },
@@ -121,8 +122,8 @@ const NAV_ADMIN = [
     items: [
       { to: '/admin/login-logs', label: '登录日志', icon: ScrollText },
       { to: '/admin/permission-audit-logs', label: '权限审计日志', icon: ShieldCheck },
-      { to: '/admin/mp-visitors', label: '微信访客', icon: Smartphone },
-      { to: '/admin/wechat-mini', label: '小程序码', icon: Globe2 },
+      { to: '/admin/mp-visitors', label: '历史访客登记', icon: Smartphone },
+      { to: '/admin/wechat-mini', label: '微信通道状态', icon: Globe2 },
       { to: '/admin/region-watch', label: '区域预警', icon: AlertTriangle },
       { to: '/admin/course-access-anomalies', label: '访问异常', icon: Network },
       { to: '/admin/risk-disabled-users', label: '风控禁用', icon: UserX },
@@ -281,7 +282,7 @@ export default function App() {
               <Route path="login-logs" element={<SuperLoginLogs />} />
               <Route path="permission-audit-logs" element={<PermissionAuditPage scope="admin" />} />
               <Route path="mp-visitors" element={<SuperMp mode="visitors" />} />
-              <Route path="wechat-mini" element={<SuperMp mode="mini" />} />
+              <Route path="wechat-mini" element={<AdminWechatNotify />} />
               <Route path="region-watch" element={<SuperRegionWatch />} />
               <Route path="course-access-anomalies" element={<SuperAccessAnomalies />} />
               <Route path="risk-disabled-users" element={<SuperRisk />} />

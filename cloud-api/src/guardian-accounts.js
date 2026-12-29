@@ -92,15 +92,15 @@ function sessionIssue(db,a,l,child,loginId){
  insertRow(db,'guardian_sessions',{account_id:a.id,link_id:l.id,token_digest:digest,issued_ms:now,expires_ms:now+SESSION_MS});
  return {login_id:loginId,session_token:token,expires_at:iso(now+SESSION_MS),relationship:l.relationship,scope:SCOPE,student_name:label(child)};
 }
-function sessionDigest(req){
- noQuery(req);
+function sessionDigest(req,{allowQuery=false}={}){
+ if(!allowQuery)noQuery(req);
  const raw=req.raw?.rawHeaders,duplicates=Array.isArray(raw)?raw.filter((v,index)=>index%2===0&&String(v).toLowerCase()==='authorization').length!==1:false;
  const token=duplicates?null:parseGuardianAuthorization(req.headers),digest=guardianTokenDigest(token,'session');
  if(!digest)throw authFailed();
  return digest;
 }
-function sessionProof(db,req){
- config();const digest=sessionDigest(req);
+function sessionProof(db,req,{allowQuery=false}={}){
+ config();const digest=sessionDigest(req,{allowQuery});
  const s=row(db,'SELECT * FROM guardian_sessions WHERE token_digest=?',[digest]),now=Date.now();
  if(!s||s.revoked_ms!==null||!validId(s.issued_ms)||!validId(s.expires_ms)||s.issued_ms>now||s.expires_ms<=now||s.expires_ms>s.issued_ms+SESSION_MS)throw authFailed();
  const a=row(db,'SELECT id,link_id,created_ms,consent_scope FROM guardian_accounts WHERE id=?',[s.account_id]),p=accountProof(db,a,now);
@@ -231,3 +231,6 @@ export function createGuardianManager(db){
   }
  };
 }
+
+// Shared internal authorization proof for strictly scoped guardian notices.
+export { sessionProof as requireGuardianSession, verifyOrgAdmin as verifyGuardianOrgAdmin, accountProof as guardianAccountProof, label as guardianStudentLabel };

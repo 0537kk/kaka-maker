@@ -1,0 +1,68 @@
+<view class="page">
+  <view class="intro">
+    <view class="mark">K</view>
+    <view class="brand"><text class="title">咔咔创客 · 家长学习摘要</text><text class="sub">独立监护授权 · 只读摘要</text></view>
+  </view>
+  <view class="card status-card">
+    <view class="row"><text class="heading">家长服务</text><text class="badge {{available ? 'green' : ''}}">{{statusLoading ? '核对中' : available ? '已开放' : '未开放'}}</text></view>
+    <text wx:if="{{!configured}}" class="description">接入准备版本尚未配置可信的服务域名，不能登录或认领。不会连接外部服务。</text>
+    <text wx:elif="{{!secureTransport}}" class="description">当前客户端不支持已核验的安全连接方式，登录已停用。请使用支持安全重定向拦截的微信版本。</text>
+    <text wx:else class="description">请在机构当面核验监护授权后，使用独立的家长登录ID或一次性关联码。</text>
+    <button wx:if="{{configured && secureTransport}}" class="secondary compact" bindtap="refreshStatus" disabled="{{busy || reading || statusLoading}}">刷新服务状态</button>
+  </view>
+  <view class="card wechat-card">
+    <view class="row"><text class="heading">正式微信订阅消息</text><text class="badge">未连接</text></view>
+    <text class="description">{{wechatStatusText}}。目前仅支持站内提醒。没有微信登录、绑定及发送功能。</text>
+    <text class="note">未来须由监护人在正式小程序内主动点击、同意真实一次性模板，并完成服务端及真机核验。当前不能订阅，不会自动发送微信消息。</text>
+  </view>
+  <view wx:if="{{error}}" class="notice" role="alert">{{error}}</view>
+  <view wx:if="{{available && !loggedIn}}" class="card form-card">
+    <view class="tabs"><button class="{{mode === 'login' ? 'primary' : 'secondary'}}" bindtap="switchToLogin" disabled="{{busy || statusLoading}}">家长登录</button><button class="{{mode === 'claim' ? 'primary' : 'secondary'}}" bindtap="switchToClaim" disabled="{{busy || statusLoading}}">关联码认领</button></view>
+    <block wx:if="{{mode === 'claim'}}">
+      <text class="heading">认领本人监护授权</text>
+      <text class="description">关联码仅可使用一次，24小时内有效。请使用机构线下核验后安全交付的原码。</text>
+      <text class="label">一次性关联码</text><input class="field" password value="{{inviteCode}}" maxlength="43" bindinput="setInviteCode" disabled="{{busy}}" placeholder="输入关联码"/>
+      <text class="label">设置独立家长密码</text><input class="field" password value="{{password}}" maxlength="128" bindinput="setPassword" disabled="{{busy}}" placeholder="10–128字符"/>
+      <text class="label">再次输入密码</text><input class="field" password value="{{repeatPassword}}" maxlength="128" bindinput="setRepeatPassword" disabled="{{busy}}" placeholder="再次核对密码"/>
+      <checkbox-group bindchange="setConsent"><label class="consent"><checkbox value="scope" checked="{{consent}}" disabled="{{busy}}"/>确认本人是经线下核验的监护人，同意仅查看该学员学习摘要</label></checkbox-group>
+      <button class="primary" bindtap="submit" disabled="{{busy || !inviteCode || !password || !repeatPassword || password !== repeatPassword || !consent}}" loading="{{busy}}">确认认领</button>
+    </block>
+    <block wx:else>
+      <text class="heading">使用独立家长登录ID</text><text class="description">不是手机号或学员账号；不使用机构、教师、学员密码。</text>
+      <text class="label">家长登录ID</text><input class="field" value="{{loginId}}" maxlength="24" bindinput="setLoginId" disabled="{{busy}}" placeholder="输入24位登录ID"/>
+      <text class="label">独立家长密码</text><input class="field" password value="{{password}}" maxlength="128" bindinput="setPassword" disabled="{{busy}}" placeholder="输入密码"/>
+      <button class="primary" bindtap="submit" disabled="{{busy || !loginId || !password}}" loading="{{busy}}">登录家长摘要</button>
+    </block>
+  </view>
+  <block wx:if="{{loggedIn}}">
+    <view class="card">
+      <view class="row"><text class="heading">独立家长会话</text><button class="secondary compact" bindtap="logout">退出</button></view>
+      <text class="description">关闭或离开页面清除本机会话；再次查看需要重新登录。服务端可随时撤销授权。</text>
+      <view wx:if="{{newLoginId}}" class="new-id"><text>认领成功，请安全记录自己的登录ID（以后用于登录）：</text><text class="mono" selectable>{{newLoginId}}</text><text class="note">不要公开分享或转发。离开页面不再显示。</text></view>
+      <button class="secondary compact" bindtap="refresh" loading="{{reading}}" disabled="{{busy || reading}}">重新核对摘要和提醒</button>
+    </view>
+    <view wx:if="{{reading}}" class="card description">正在核对当前授权及最新摘要…</view>
+    <block wx:if="{{summary && identity && !reading}}">
+      <view class="card">
+        <text class="heading">{{summary.student_name}} · 最近90日</text><text class="note">授权有效截止：{{identity.expires_at}}</text><text class="note">统计截止：{{summary.period_end}}</text>
+        <view class="counts"><view class="stat"><text class="stat-num">{{summary.attendance.attended_count}}</text><text>课堂签到次数</text></view><view class="stat"><text class="stat-num">{{summary.assignments.received_count}}</text><text>已下发作业</text></view></view>
+        <view class="counts"><view class="stat"><text class="stat-num">{{summary.assignments.submitted_count}}</text><text>已提交待点评</text></view><view class="stat"><text class="stat-num">{{summary.assignments.reviewed_count}}</text><text>已点评</text></view><view class="stat"><text class="stat-num">{{summary.assignments.returned_count}}</text><text>退回待修改</text></view><view class="stat"><text class="stat-num">{{summary.assignments.not_submitted_count}}</text><text>尚未提交</text></view></view>
+        <text class="note">作业按服务器确认的最新状态统计。仅显示汇总，不展示班级名单、私密点评、作品或账号资料。</text>
+      </view>
+    </block>
+    <view wx:if="{{preferences && !reading}}" class="card">
+      <view class="row"><text class="heading">站内提醒</text><text class="badge {{preferences.internal_enabled && preferences.org_enabled ? 'green' : ''}}">{{preferences.internal_enabled ? '本人已开启' : '本人已关闭'}}</text></view>
+      <text class="description">{{preferences.org_enabled ? '机构已开放站内提醒。' : '机构当前未开启站内提醒。'}} 提醒仅显示学习摘要可查看，不含儿童学习内容，不是微信消息。</text>
+      <button wx:if="{{!preferences.internal_enabled}}" class="secondary compact" data-action="enable" bindtap="beginPreference" disabled="{{busy}}">开启站内提醒</button>
+      <button wx:else class="secondary compact" data-action="disable" bindtap="beginPreference" disabled="{{busy}}">关闭站内提醒</button>
+      <view wx:if="{{prefConfirm}}" class="confirm"><text>{{prefConfirm === 'enable' ? '确认允许机构为本授权创建通用站内提醒？' : '确认关闭本人站内提醒？'}}</text><view class="row"><button class="secondary compact" bindtap="cancelPreference">取消</button><button class="primary compact" bindtap="confirmPreference" disabled="{{busy}}">确认{{prefConfirm === 'enable' ? '开启' : '关闭'}}</button></view></view>
+      <view wx:if="{{!preferences.internal_enabled}}" class="note">站内提醒已关闭，不显示提醒列表。</view>
+      <block wx:else>
+        <view wx:if="{{!notices.length}}" class="note empty">暂无可查看的站内提醒。</view>
+        <view wx:for="{{notices}}" wx:key="id" class="notice-item"><view class="row"><text class="badge {{item.status === 'unread' ? 'accent' : ''}}">{{item.status === 'unread' ? '未读' : '已读'}}</text><text class="date">{{item.created_at}}</text></view><text class="message">{{item.message}}</text><button wx:if="{{item.status === 'unread'}}" class="secondary compact" data-id="{{item.id}}" bindtap="markNoticeRead" disabled="{{busy}}">标记已读</button></view>
+        <view wx:if="{{hasPrev || hasNext}}" class="row pager"><button class="secondary compact" disabled="{{!hasPrev || busy}}" bindtap="previousNotices">上一页</button><text>第 {{noticePage}} 页</text><button class="secondary compact" disabled="{{!hasNext || busy}}" bindtap="nextNotices">下一页</button></view>
+      </block>
+    </view>
+  </block>
+  <text class="footer">仅供经核验监护人查看本人关联摘要 · 不保存登录凭据</text>
+</view>

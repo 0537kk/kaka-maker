@@ -99,6 +99,6 @@ test('old v4 database with enabled legacy connector migrates safely and preserve
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'kaka-tools-migration-')),file=path.join(dir,'legacy.sqlite');t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
  let db=openDb(file);const id=insertRow(db,'mcp_connectors',{name:'Legacy',endpoint:'https://example.invalid/path?token=unshareable',enabled:1});
  db.exec('PRAGMA user_version=4');db.close();db=openDb(file);
- assert.equal(row(db,'PRAGMA user_version').user_version,13);assert.equal(row(db,'SELECT enabled FROM mcp_connectors WHERE id=?',[id]).enabled,0);
+ assert.equal(row(db,'PRAGMA user_version').user_version,14);assert.equal(row(db,'SELECT enabled FROM mcp_connectors WHERE id=?',[id]).enabled,0);
  assert.equal(row(db,'SELECT endpoint FROM mcp_connectors WHERE id=?',[id]).endpoint,'https://example.invalid/path?token=unshareable');db.close();
 });

@@ -39,13 +39,29 @@ export function parseGuardianInvite(d,studentId,relation,now=Date.now()){
 export function guardianClaimBody(code,pwd,confirm){const value=typeof code==='string'?code.trim():'';if(!opaque(value)||!password(pwd)||confirm!==true)throw Error('请核对关联码、10–128字符密码，并明确确认学习摘要范围。');return {invite_code:value,password:pwd,confirm_scope:true};}
 export function guardianLoginBody(id,pwd){const value=typeof id==='string'?id.trim():'';if(!loginId(value)||!password(pwd))throw Error('请填写有效家长登录ID和密码。');return {login_id:value,password:pwd};}
 
-const ROUTES=Object.freeze({status:{method:'GET',auth:false},claim:{method:'POST',auth:false,body:true},login:{method:'POST',auth:false,body:true},me:{method:'GET',auth:true},summary:{method:'GET',auth:true},logout:{method:'POST',auth:true}});
+const ROUTES=Object.freeze({status:{method:'GET',auth:false},claim:{method:'POST',auth:false,body:true},login:{method:'POST',auth:false,body:true},me:{method:'GET',auth:true},summary:{method:'GET',auth:true},logout:{method:'POST',auth:true},
+ noticePreferences:{method:'GET',auth:true,path:'notices/preferences'},
+ noticePreferencesUpdate:{method:'PUT',auth:true,path:'notices/preferences',body:true,noticePreference:true},
+ notices:{method:'GET',auth:true,path:'notices',pagination:true},
+ noticeRead:{method:'POST',auth:true,path:'notices',body:true,noticeRead:true},
+ wechatStatus:{method:'GET',auth:true,path:'wechat/status'}});
+export function guardianSecureTransport(location,isSecureContext){
+ if(!location||isSecureContext!==true)return false;
+ const protocol=location.protocol,host=String(location.hostname||'').toLowerCase();
+ return protocol==='https:'||(protocol==='http:'&&['localhost','127.0.0.1','::1','[::1]'].includes(host));
+}
 export class GuardianError extends Error{constructor(message,status=0,code='',retryAfter=null){super(message);this.status=status;this.code=code;this.retryAfter=retryAfter;}}
-export async function guardianApi(action,{token,body,signal}={},fetcher=globalThis.fetch){
+export async function guardianApi(action,{token,body,signal,page,pageSize,noticeId}={},fetcher=globalThis.fetch){
  const route=Object.hasOwn(ROUTES,action)?ROUTES[action]:null;
+ if(typeof window!=='undefined'&&action!=='status'&&!guardianSecureTransport(window.location,window.isSecureContext))throw new GuardianError('家长凭据和摘要访问需 HTTPS。',0,'guardian_https_required');
  if(!route||route.auth&&!opaque(token)||!route.auth&&token!==undefined||route.body&&(!body||typeof body!=='object'||Array.isArray(body))||!route.body&&body!==undefined)throw new GuardianError('家长请求权限或格式不合法。');
+ if(!route.pagination&&(page!==undefined||pageSize!==undefined)||!route.noticeRead&&noticeId!==undefined)throw new GuardianError('家长请求参数不合法。');
+ if(route.pagination&&((page!==undefined&&!pos(page))||(pageSize!==undefined&&(!pos(pageSize)||pageSize>100))))throw new GuardianError('家长提醒分页参数不合法。');
+ if(route.noticePreference&&(Object.keys(body).length!==2||typeof body.internal_enabled!=='boolean'||body.confirm!==true)||route.noticeRead&&(!pos(noticeId)||Object.keys(body).length!==1||body.confirm!==true))throw new GuardianError('需要明确确认站内提醒操作。');
+ let path=route.path||action;if(route.noticeRead)path+='/'+noticeId+'/read';
+ if(route.pagination&&(page!==undefined||pageSize!==undefined)){const params=new URLSearchParams();if(page!==undefined)params.set('page',String(page));if(pageSize!==undefined)params.set('page_size',String(pageSize));path+='?'+params;}
  const headers={Accept:'application/json'};if(route.auth)headers.Authorization='Guardian '+token;if(route.body)headers['Content-Type']='application/json';
- let response;try{response=await fetcher('/api/guardian/'+action,{method:route.method,headers,credentials:'omit',cache:'no-store',redirect:'error',signal,...(route.body?{body:JSON.stringify(body)}:{})});}
+ let response;try{response=await fetcher('/api/guardian/'+path,{method:route.method,headers,credentials:'omit',cache:'no-store',redirect:'error',signal,...(route.body?{body:JSON.stringify(body)}:{})});}
  catch(e){if(e?.name==='AbortError')throw e;throw new GuardianError('未能连接家长摘要服务。');}
  let data=null;try{if((response.headers.get('content-type')||'').includes('application/json'))data=await response.json();}catch{}
  if(!response.ok){const retry=response.headers.get('retry-after'),n=typeof retry==='string'&&/^\d+$/.test(retry)?Number(retry):null;throw new GuardianError('家长请求未确认。',response.status,typeof data?.error?.code==='string'?data.error.code:'',Number.isSafeInteger(n)&&n>0&&n<=86400?n:null);}
@@ -66,6 +82,7 @@ export function parseGuardianSummary(d,me){
  return {student_name:name(d.student_name),scope:d.scope,period_days:d.period_days,period_start:d.period_start,period_end:d.period_end,attendance:{attended_count:attendance.attended_count},assignments:Object.fromEntries(keys.map(k=>[k,assignments[k]]))};
 }
 export function guardianFailure(e){
+ if(e?.code==='guardian_https_required')return '家长摘要需 HTTPS 安全连接（本机 localhost 可用于测试）。不会在不安全连接上传递凭据。';
  if(e?.status===401)return '登录或关联码无效、授权已撤销或已过期。请核对后重试；如需新授权，请联系机构当面核验。';
  if(e?.status===403)return '当前授权不可读取学习摘要，请联系机构核对授权。';
  if(e?.status===429)return e.retryAfter?'请求过于频繁，请等待 '+e.retryAfter+' 秒后重试。':'请求过于频繁，请稍后重试。';

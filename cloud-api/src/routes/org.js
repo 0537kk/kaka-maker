@@ -605,18 +605,16 @@ export default async function orgRoutes(app, { db }) {
     return { data: { ...m, downloads: m.downloads + 1 } };
   }));
 
-  app.get('/api/org/notify-settings', { preHandler: guard(db,['org_admin'],'notify.manage') }, staffWrap(async (req) => {
+  // Historical flags are unverified and never activate an external channel.
+  app.get('/api/org/notify-settings', { preHandler: guard(db,['org_admin'],'notify.manage') }, staffWrap(async (req,reply) => {
+    reply.header('Cache-Control','private, no-store, max-age=0');
     const orgId = requireOrg(req);
-    let s = row(db, 'SELECT * FROM org_notify_settings WHERE org_id = ?', [orgId]);
-    if (!s) { run(db, 'INSERT OR IGNORE INTO org_notify_settings (org_id, master_enabled, bound, updated_at) VALUES (?,0,0,?)', [orgId, now()]); s = row(db, 'SELECT * FROM org_notify_settings WHERE org_id = ?', [orgId]); }
-    return { data: s };
+    const s = row(db, 'SELECT schedule_time,updated_at FROM org_notify_settings WHERE org_id=?', [orgId]);
+    return {data:{org_id:orgId,master_enabled:0,bound:0,schedule_time:s?.schedule_time??'18:00',updated_at:s?.updated_at??null,legacy_unverified:true,wechat_available:false}};
   }));
-  app.put('/api/org/notify-settings', { preHandler: guard(db,['org_admin'],'notify.manage') }, staffWrap(async (req) => {
-    const orgId = requireOrg(req); const b = req.body || {};
-    tx(db,()=>{run(db, `INSERT INTO org_notify_settings (org_id, master_enabled, bound, schedule_time, updated_at) VALUES (?,?,?,?,?)
-      ON CONFLICT(org_id) DO UPDATE SET master_enabled=excluded.master_enabled, bound=excluded.bound, schedule_time=excluded.schedule_time, updated_at=excluded.updated_at`,
-      [orgId, b.master_enabled ? 1 : 0, b.bound ? 1 : 0, b.schedule_time || '18:00', now()]);audit(req,'notify.update','org',orgId);});
-    return { data: row(db, 'SELECT * FROM org_notify_settings WHERE org_id = ?', [orgId]) };
+  app.put('/api/org/notify-settings', { preHandler: guard(db,['org_admin'],'notify.manage'),bodyLimit:4096,logLevel:'silent' }, staffWrap(async (req,reply) => {
+    reply.header('Cache-Control','private, no-store, max-age=0');
+    throw new HttpError(409,'旧微信绑定及定时设置未经真实验证，已停用；请使用家长站内提醒','wechat_notification_unavailable');
   }));
 
   // ======================= 机构站内信 =======================

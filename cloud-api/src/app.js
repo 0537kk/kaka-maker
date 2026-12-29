@@ -20,7 +20,8 @@ import { HttpError } from './crud.js';
 import { registerPaymentRoutes } from './routes/payments.js';
 import { registerInvoiceRoutes } from './routes/invoices.js';
 import { registerContractRoutes } from './routes/contracts.js';
-import { registerGuardianRoutes } from './routes/guardians.js';
+import { registerGuardianRoutes,guardianSecureRequest } from './routes/guardians.js';
+import { registerGuardianNoticeRoutes } from './routes/guardian-notices.js';
 import { registerCourseRoutes } from './routes/courses.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -90,6 +91,7 @@ export async function buildApp({ db, cloudDir = CLOUD_DIR, logger = false, payme
     await registerInvoiceRoutes(instance,{db:database});
     await registerContractRoutes(instance,{db:database});
     await registerGuardianRoutes(instance,{db:database});
+    await registerGuardianNoticeRoutes(instance,{db:database});
     await worksRoutes(instance, { db: database, cloudDir });
     await assignmentRoutes(instance, { db: database, cloudDir });
     await knowledgeRoutes(instance,{db:database});
@@ -150,7 +152,7 @@ export async function buildApp({ db, cloudDir = CLOUD_DIR, logger = false, payme
     app.get('/org', sendIndex);
     app.get('/org/*', sendIndex);
     app.get('/login', sendIndex);
-    app.get('/guardian', sendIndex);
+    app.get('/guardian',{onRequest:guardianSecureRequest,logLevel:'silent'},sendIndex);
   }
 
   app.decorate('db', database);

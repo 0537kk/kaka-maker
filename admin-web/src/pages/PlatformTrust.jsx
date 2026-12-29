@@ -365,10 +365,10 @@ export function SuperMp() {
   }), [list, city, search]);
   return (
     <>
-      <PageHeader title="微信访客" icon={QrCode} sub="查看通过微信公众号 / 小程序扫码进入平台的访客记录（本地演示环境为模拟数据，不连接微信服务器）。" actions={<Button variant="outline" icon={RefreshCw} onClick={() => q.reload().catch(() => {})}>刷新</Button>} />
+      <PageHeader title="历史访客登记（未核验）" icon={QrCode} sub="仅查看既有历史或演示登记；当前微信通道未连接，无法核验真实微信访客，记录不代表任何真实授权、绑定或送达。" actions={<Button variant="outline" icon={RefreshCw} onClick={() => q.reload().catch(() => {})}>刷新</Button>} />
       <div className="grid g3 mb16">
         <StatCard label="访客记录总数" value={fmtNum(stats.total)} icon={Users} tone="green" hint="记录去重后的访问条目" />
-        <StatCard label="覆盖城市" value={fmtNum(stats.cities)} icon={MapPin} tone="blue" hint="访客所在城市（由模拟定位或微信返回）" />
+        <StatCard label="覆盖城市" value={fmtNum(stats.cities)} icon={MapPin} tone="blue" hint="历史或演示登记的城市字段（未核验）" />
         <StatCard label="今日访问" value={fmtNum(stats.today)} icon={Smartphone} tone="purple" hint="最近一次访问发生在今天的访客" />
       </div>
       <div className="card pad-0">
@@ -379,7 +379,7 @@ export function SuperMp() {
         </div>
         <LoadingBlock q={q}>
           <div style={{ padding: '0 12px 14px' }}>
-            <DataTable rows={rows} emptyText={list.length === 0 ? '还没有微信访客记录' : '没有符合条件的访客'} emptyDesc={list.length === 0 ? '当用户通过公众号 / 小程序码进入平台后，访客记录会出现在这里。' : '调整筛选条件后再试。'} columns={[
+            <DataTable rows={rows} emptyText={list.length === 0 ? '还没有微信访客记录' : '没有符合条件的访客'} emptyDesc={list.length === 0 ? '暂无历史或演示登记，不产生真实微信访客。' : '调整筛选条件后再试。'} columns={[
               { key: 'nickname', title: '微信访客', render: (v) => <div className="row" style={{ gap: 9 }}><div style={{ width: 34, height: 34, borderRadius: 10, background: 'linear-gradient(135deg,#22c55e,#16a36a)', color: '#fff', display: 'grid', placeItems: 'center', flex: '0 0 auto' }}><Users size={16} /></div><div><div style={{ fontWeight: 600, fontSize: 13.5 }}>{v.nickname || '微信用户'}</div><div className="mono small muted">{(v.openid || '').slice(0, 18)}{(v.openid || '').length > 18 ? '…' : ''}</div></div></div> },
               { key: 'city', title: '城市', render: (v) => v.city ? <span className="row" style={{ gap: 4 }}><MapPin size={13} className="muted" />{v.city}</span> : <span className="small muted">未知</span> },
               { key: 'visited_at', title: '最近访问时间', render: (v) => <span className="small">{fmtTime(v.visited_at || v.created_at)}</span> },
@@ -388,7 +388,7 @@ export function SuperMp() {
           </div>
         </LoadingBlock>
       </div>
-      <div className="notice info mt16"><Info size={15} /><span>微信访客数据仅作为公众号运营分析的参考视图；本地演示环境不会向微信索取用户信息，也不会产生真实的小程序码。</span></div>
+      <div className="notice info mt16"><Info size={15} /><span>历史记录不代表已验证的微信访客或家长授权；系统当前不连接微信、不获取微信用户信息，也不会产生真实小程序码或发送消息。</span></div>
     </>
   );
 }

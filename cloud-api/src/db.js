@@ -61,7 +61,7 @@ function migrateRbac(db) {
   db.exec('BEGIN IMMEDIATE');
   try {
     const version = Number(db.prepare('PRAGMA user_version').get().user_version);
-    if (version > 13) throw new Error('数据库版本超出当前服务端支持范围');
+    if (version > 14) throw new Error('数据库版本超出当前服务端支持范围');
     db.exec(fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8'));
     if (version === 0) {
       const columns = new Set(db.prepare('PRAGMA table_info(handoffs)').all().map(c => c.name));
@@ -202,6 +202,14 @@ function migrateRbac(db) {
         if(Number(db.prepare("SELECT COUNT(*) AS n FROM "+t).get().n)>0)throw new Error('家长授权迁移发现未验证历史记录，请先人工核对备份：'+t);
       }
       db.exec('PRAGMA user_version = 13');
+    }
+    if(version<14){
+      // Historical bound/master/schedule flags never prove guardian opt-in or an
+      // actual WeChat provider relationship. Preserve them without enabling.
+      for(const t of ['guardian_notice_org_settings','guardian_notice_preferences','guardian_notices']){
+        if(Number(db.prepare("SELECT COUNT(*) AS n FROM "+t).get().n)>0)throw new Error('家长提醒迁移发现未验证历史记录，请先人工核对备份：'+t);
+      }
+      db.exec('PRAGMA user_version = 14');
     }
     db.exec('COMMIT');
   } catch (err) {

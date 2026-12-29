@@ -1,3 +1,4 @@
+import {OrgGuardianNotices} from './GuardianNoticePage.jsx';
 import { canAccessRoute, can } from '../permissions.js';
 import {PaymentStatus,OrderStatus,RechargeOrderModal} from './RechargeShared.jsx';
 import {InvoiceRequestAction} from './InvoicePages.jsx';
@@ -1196,54 +1197,4 @@ export function OrgInbox() {
 /* ============================================================
    小程序通知设置
 ============================================================ */
-export function OrgMpNotify() {
-  const toast = useToast();
-  const st = useAsync(() => api('/org/notify-settings'), []);
-  const [form, setForm] = useState(null); const [saving, setSaving] = useState(false); const [err, setErr] = useState('');
-  useEffect(() => { if (st.data && !form) { setForm({ master_enabled: !!st.data.master_enabled, bound: !!st.data.bound, schedule_time: st.data.schedule_time || '18:00' }); } }, [st.data]);
-  const save = async () => {
-    setErr(''); setSaving(true);
-    try { const r = await api('/org/notify-settings', { method: 'PUT', body: { master_enabled: form.master_enabled ? 1 : 0, bound: form.bound ? 1 : 0, schedule_time: form.schedule_time || '18:00' } }); toast.success('提醒设置已保存'); await st.reload(true); }
-    catch (e) { setErr(e.message); } finally { setSaving(false); }
-  };
-  return (
-    <>
-      <PageHeader title="小程序通知" icon={BellRing} sub="配置机构的微信小程序 / 服务号提醒开关与每日推送时间。当前为演示环境，只保存设置，不会真实发送微信消息。" />
-      <div className="split-2">
-        <div className="card">
-          <div className="card-head"><h3><BellRing size={16} color="var(--primary)" />提醒设置</h3>{st.data?.updated_at ? <span className="small muted">上次保存 {fmtTime(st.data.updated_at)}</span> : null}</div>
-          {!form ? <Loading /> : (
-            <>
-              {err ? <div className="login-err">{err}</div> : null}
-              <div className="stack" style={{ gap: 14 }}>
-                <div className="row between" style={{ border: '1px solid var(--line)', borderRadius: 14, padding: '14px 16px' }}>
-                  <div><b>开启小程序提醒</b><div className="small muted" style={{ marginTop: 3 }}>总开关。关闭后，即使账号已绑定也不会收到任何提醒。</div></div>
-                  <Switch checked={form.master_enabled} onChange={(v) => setForm((x) => ({ ...x, master_enabled: v }))} />
-                </div>
-                <div className="row between" style={{ border: '1px solid var(--line)', borderRadius: 14, padding: '14px 16px' }}>
-                  <div><b>服务号 / 小程序绑定状态</b><div className="small muted" style={{ marginTop: 3 }}>表示机构是否已在微信侧完成绑定（演示环境仅记录状态，不校验真实绑定）。</div></div>
-                  <Switch checked={form.bound} onChange={(v) => setForm((x) => ({ ...x, bound: v }))} />
-                </div>
-                <Field label="每日提醒时间" hint="建议设置在放学前后的时段，例如 17:30 或 18:00；仅在总开关开启且已绑定时生效。">
-                  <Input type="time" value={form.schedule_time || '18:00'} onChange={(e) => setForm((x) => ({ ...x, schedule_time: e.target.value }))} style={{ width: 180 }} />
-                </Field>
-              </div>
-              <div className="row mt16"><Button icon={Save} loading={saving} onClick={save}>保存设置</Button><Button variant="outline" icon={RefreshCw} onClick={() => { st.reload(true).catch(() => {}); setForm(null); }}>重新读取</Button></div>
-              <div className="notice warn mt16"><AlertTriangle size={15} /><span>演示环境说明：本系统未接入微信服务号和订阅消息的上游接口，点击保存不会向任何家长或学员发送真实微信通知，也不会调用微信鉴权。正式上线时请在服务端接入对应的消息推送能力。</span></div>
-            </>
-          )}
-        </div>
-        <div className="card">
-          <div className="card-head"><h3><Sparkles size={16} color="var(--orange)" />它会怎样提醒？</h3></div>
-          <div className="timeline">
-            {[['课堂开始前', '提醒学员即将上课，提前进入桌面端课堂。'], ['课堂结束后', '给家长发送作品完成摘要，展示孩子今天的创作成果。'], ['每日学习小结', '在设定的时间汇总当天 AI 创作次数与积分消耗。'], ['课程与活动', '发布新课程、黑客松赛季或机构公告时同步提醒。']].map(([t, b], i) => (
-              <div key={i} className="tl-item"><div className="tl-dot"><i /><em /></div><div className="tl-body"><b>{t}</b><div className="small muted" style={{ marginTop: 2 }}>{b}</div></div></div>
-            ))}
-          </div>
-          <div className="divider" />
-          <div className="small muted">当前状态：{st.data?.master_enabled ? '提醒总开关已开启' : '提醒总开关未开启'} · {st.data?.bound ? '已标记绑定' : '未绑定'} · 每日 {st.data?.schedule_time || '18:00'}</div>
-        </div>
-      </div>
-    </>
-  );
-}
+export function OrgMpNotify() { return <OrgGuardianNotices/>; }

@@ -1,0 +1,12 @@
+{
+  "pages": ["pages/guardian/index"],
+  "window": {
+    "navigationBarTitleText": "家长学习摘要",
+    "navigationBarBackgroundColor": "#ffffff",
+    "navigationBarTextStyle": "black",
+    "backgroundColor": "#f3f6fc"
+  },
+  "style": "v2",
+  "sitemapLocation": "sitemap.json",
+  "networkTimeout": {"request": 10000}
+}

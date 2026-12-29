@@ -1,9 +1,10 @@
+import {GuardianNoticePanel} from './GuardianNoticePage.jsx';
 import React,{useEffect,useRef,useState} from 'react';
 import {AlertTriangle,Clipboard,Info,LogOut,RefreshCw,ShieldCheck,Users} from 'lucide-react';
 import {api,fmtTime,useAuth} from '../api.js';
 import {can} from '../permissions.js';
 import {Badge,Button,DataTable,Field,Input,Loading,Modal,PageHeader,Select,StatCard} from '../components.jsx';
-import {GUARDIAN_SCOPE,GUARDIAN_LINK_LABELS,guardianAdminAccess,parseGuardianAggregate,guardianAccess,parseGuardianStudent,parseGuardianStatus,parseGuardianLink,parseGuardianInvite,guardianClaimBody,guardianLoginBody,guardianApi,parseGuardianSession,parseGuardianMe,parseGuardianSummary,guardianFailure} from './guardian-policy.js';
+import {GUARDIAN_SCOPE,GUARDIAN_LINK_LABELS,guardianAdminAccess,parseGuardianAggregate,guardianAccess,parseGuardianStudent,parseGuardianStatus,parseGuardianLink,parseGuardianInvite,guardianClaimBody,guardianLoginBody,guardianApi,guardianSecureTransport,parseGuardianSession,parseGuardianMe,parseGuardianSummary,guardianFailure} from './guardian-policy.js';
 
 const scopeText='仅允许查看本学员最近90天的汇总出勤与作业状态数量；不开放 AI、作品文件、聊天记录、教师私密点评、账号或手机号。';
 const relationLabels={parent:'父母',guardian:'其他法定监护人'};
@@ -149,7 +150,7 @@ export function GuardianPortal(){
  },[session]);
  function switchMode(next){if(authLock.current)return;epoch.current++;clearInputs();setMode(next);setError('');}
  function body(){try{return mode==='claim'?pwd===repeat?guardianClaimBody(code,pwd,confirmed):null:guardianLoginBody(loginId,pwd);}catch{return null;}}
- async function submit(e){e?.preventDefault();const payload=body();if(!payload||authLock.current||!status?.available||statusLoading)return;
+ async function submit(e){e?.preventDefault();const payload=body();if(!payload||authLock.current||!status?.available||statusLoading||!guardianSecureTransport(window.location,window.isSecureContext))return;
   const chosen=mode,n=++epoch.current;authLock.current=true;setBusy(true);setError('');setPwd('');setRepeat('');setCode('');setConfirmed(false);
   try{const r=await guardianApi(chosen,{body:payload});if(!current(n))return;const next=parseGuardianSession(r?.data);if(chosen==='login'&&next.login_id!==payload.login_id)throw Error('登录ID未能核对。');sessionRef.current=next;setSession(next);setLoginId('');setNewId(chosen==='claim'?next.login_id:'');setCopyInfo('');await refresh(next);}
   catch(e){if(current(n)){setError(guardianFailure(e));if(e?.status===503)void loadStatus();}}
@@ -161,15 +162,16 @@ export function GuardianPortal(){
   catch(e){if(current(n)&&![401,403].includes(e?.status))setError('已退出本机；服务端退出尚未确认，原会话可能有效至过期。必要时请联系机构撤销授权。');}
  }
  async function copyId(){const s=sessionRef.current,value=newId;if(!s||!value||value!==s.login_id||!navigator.clipboard?.writeText){setCopyInfo('请安全记录自己的登录ID，不要公开分享。');return;}try{await navigator.clipboard.writeText(value);if(alive.current&&sessionRef.current===s)setCopyInfo('已复制本人登录ID，请安全保管。');}catch{if(alive.current&&sessionRef.current===s)setCopyInfo('无法访问剪贴板，请手工安全记录。');}}
- const available=Boolean(status?.available&&!statusLoading);
+ const secure=guardianSecureTransport(window.location,window.isSecureContext);
+ const available=Boolean(secure&&status?.available&&!statusLoading);
  return <main data-testid="guardian-portal" style={{minHeight:'100vh',background:'#f5f7fc',padding:'24px 14px'}}><div style={{maxWidth:740,margin:'0 auto'}}>
  <header className="row between wrap" style={{marginBottom:20}}><div className="row"><div className="brand-logo" style={{width:42,height:42,fontSize:22}}>K<i/></div><div><b style={{fontSize:18}}>咔咔创客 · 家长学习摘要</b><div className="small muted">独立家长只读入口 · 不使用机构/教师/学员账号</div></div></div>{session&&<Button variant="outline" type="button" data-testid="guardian-logout" icon={LogOut} onClick={logout}>退出家长会话</Button>}</header>
  <Notice>{scopeText} 不提供任何通用平台登录权限，不收集联系方式。请使用机构在线下核验后安全交付的关联码。</Notice>
- <div className="row between wrap" data-testid="guardian-status"><Badge dot tone={available?'green':'gray'}>{statusLoading?'读取服务状态…':available?'家长只读摘要已开放':'家长摘要服务暂不可用'}</Badge><Button type="button" size="sm" variant="outline" icon={RefreshCw} disabled={busy||statusLoading} onClick={()=>void loadStatus()}>刷新服务状态</Button></div>
- {error&&<Notice error>{error}</Notice>}
+ <div className="row between wrap" data-testid="guardian-status"><Badge dot tone={available?'green':'gray'}>{statusLoading?'读取服务状态…':!secure?'需 HTTPS 安全连接':available?'家长只读摘要已开放':'家长摘要服务暂不可用'}</Badge><Button type="button" size="sm" variant="outline" icon={RefreshCw} disabled={busy||statusLoading} onClick={()=>void loadStatus()}>刷新服务状态</Button></div>
+ {!secure&&<Notice error>家长摘要需 HTTPS 安全连接（仅本机 localhost、127.0.0.1 或 ::1 安全上下文可用于测试）。本页面不会在远程 HTTP 上传递密码、关联码或会话凭据。请使用机构提供的可信 HTTPS 入口。</Notice>}{error&&<Notice error>{error}</Notice>}
  {session?<><div className="card" style={{marginTop:16}}><div className="row between wrap"><b>独立授权会话 · 只读</b><Button type="button" variant="outline" data-testid="guardian-refresh-summary" icon={RefreshCw} loading={reading} disabled={!available} onClick={()=>void refresh()}>重新核对学习摘要</Button></div><div className="small muted">会话有效截止：{fmtTime(session.expires_at)}。刷新或关闭页面后需重新登录，授权撤销后无法继续读取。</div>
  {newId&&<Notice>认领成功，请立即安全记录你的独立家长登录ID（不是学员号或手机号），以后用它及自行设置的密码登录。<br/><b data-testid="guardian-login-id-once" className="mono" style={{overflowWrap:'anywhere',userSelect:'all'}}>{newId}</b><br/><Button type="button" size="sm" variant="outline" icon={Clipboard} onClick={copyId}>复制本人登录ID</Button>{copyInfo&&<span className="small muted"> {copyInfo}</span>}</Notice>}
- </div>{reading?<Loading text="正在核验授权与最新汇总…"/>:me&&summary&&available?<GuardianSummary me={me} summary={summary}/>:<Notice error>学习摘要暂未通过核对，不显示旧内容。请刷新服务状态或重新核对授权。</Notice>}</>:available?<section className="card" style={{maxWidth:500,margin:'18px auto',padding:20}}>
+ </div>{reading?<Loading text="正在核验授权与最新汇总…"/>:me&&summary&&available?<GuardianSummary me={me} summary={summary}/>:<Notice error>学习摘要暂未通过核对，不显示旧内容。请刷新服务状态或重新核对授权。</Notice>}{available&&<GuardianNoticePanel session={session} onInvalid={(p,message)=>{if(sessionRef.current===p)clearSession(message);}}/>}</>:available?<section className="card" style={{maxWidth:500,margin:'18px auto',padding:20}}>
  <div className="row wrap mb16"><Button type="button" variant={mode==='login'?'primary':'outline'} data-testid="guardian-login-tab" disabled={busy} onClick={()=>switchMode('login')}>家长登录</Button><Button type="button" variant={mode==='claim'?'primary':'outline'} data-testid="guardian-claim-tab" disabled={busy} onClick={()=>switchMode('claim')}>使用关联码认领</Button></div>
  <form onSubmit={submit}>
  {mode==='claim'?<><h3>认领本人监护授权</h3><p className="small muted">关联码仅使用一次、24小时有效。请只使用机构当面核验并交给你的原码，不上传到其它网站或发送给他人。</p>

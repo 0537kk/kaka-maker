@@ -441,3 +441,52 @@ CREATE TRIGGER IF NOT EXISTS guardian_revoke_on_org_change AFTER UPDATE OF statu
 BEGIN UPDATE guardian_links SET status='revoked',invite_digest=NULL,revoked_ms=MAX(created_ms,CAST(strftime('%s','now') AS INTEGER)*1000) WHERE org_id=OLD.id AND status IN ('pending','active'); END;
 CREATE TRIGGER IF NOT EXISTS guardian_revoke_on_org_delete AFTER DELETE ON orgs
 BEGIN UPDATE guardian_links SET status='revoked',invite_digest=NULL,revoked_ms=MAX(created_ms,CAST(strftime('%s','now') AS INTEGER)*1000) WHERE org_id=OLD.id AND status IN ('pending','active'); END;
+
+-- v14 explicit, opt-in INTERNAL guardian learning-summary reminders only.
+-- Legacy org_notify_settings values are not provider authorization.
+CREATE TABLE IF NOT EXISTS guardian_notice_org_settings (
+ org_id INTEGER PRIMARY KEY,internal_enabled INTEGER NOT NULL DEFAULT 0 CHECK(internal_enabled IN (0,1)),
+ updated_by INTEGER NOT NULL,updated_ms INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS guardian_notice_preferences (
+ account_id INTEGER PRIMARY KEY,link_id INTEGER NOT NULL UNIQUE,org_id INTEGER NOT NULL,
+ internal_enabled INTEGER NOT NULL DEFAULT 0 CHECK(internal_enabled IN (0,1)),
+ opted_in_ms INTEGER,opted_out_ms INTEGER,updated_ms INTEGER NOT NULL,
+ CHECK(internal_enabled=0 OR opted_in_ms IS NOT NULL)
+);
+CREATE INDEX IF NOT EXISTS idx_guardian_notice_preferences ON guardian_notice_preferences(org_id,internal_enabled,link_id);
+CREATE TABLE IF NOT EXISTS guardian_notices (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,org_id INTEGER NOT NULL,link_id INTEGER NOT NULL,account_id INTEGER NOT NULL,student_id INTEGER NOT NULL,
+ relationship TEXT NOT NULL CHECK(relationship IN ('parent','guardian')),request_digest TEXT NOT NULL,sender_id INTEGER NOT NULL,
+ template TEXT NOT NULL CHECK(template='learning_summary_available'),status TEXT NOT NULL CHECK(status IN ('unread','read','cancelled')),
+ created_ms INTEGER NOT NULL,read_ms INTEGER,cancelled_ms INTEGER,
+ UNIQUE(org_id,request_digest),
+ CHECK((status='unread' AND read_ms IS NULL AND cancelled_ms IS NULL) OR
+ (status='read' AND read_ms IS NOT NULL AND cancelled_ms IS NULL) OR
+ (status='cancelled' AND read_ms IS NULL AND cancelled_ms IS NOT NULL))
+);
+CREATE INDEX IF NOT EXISTS idx_guardian_notice_link_time ON guardian_notices(link_id,created_ms);
+CREATE INDEX IF NOT EXISTS idx_guardian_notice_org_time ON guardian_notices(org_id,created_ms);
+CREATE INDEX IF NOT EXISTS idx_guardian_notice_account ON guardian_notices(org_id,account_id,link_id,status,id);
+CREATE TRIGGER IF NOT EXISTS guardian_notice_identity_immutable BEFORE UPDATE ON guardian_notices
+WHEN NEW.id IS NOT OLD.id OR NEW.org_id IS NOT OLD.org_id OR NEW.link_id IS NOT OLD.link_id OR NEW.account_id IS NOT OLD.account_id
+ OR NEW.student_id IS NOT OLD.student_id OR NEW.relationship IS NOT OLD.relationship OR NEW.request_digest IS NOT OLD.request_digest
+ OR NEW.sender_id IS NOT OLD.sender_id OR NEW.template IS NOT OLD.template OR NEW.created_ms IS NOT OLD.created_ms
+ OR (OLD.status<>'unread' AND (NEW.status IS NOT OLD.status OR NEW.read_ms IS NOT OLD.read_ms OR NEW.cancelled_ms IS NOT OLD.cancelled_ms))
+BEGIN SELECT RAISE(ABORT,'immutable guardian notice'); END;
+CREATE TRIGGER IF NOT EXISTS guardian_notice_no_delete BEFORE DELETE ON guardian_notices
+BEGIN SELECT RAISE(ABORT,'guardian notice history retained'); END;
+CREATE TRIGGER IF NOT EXISTS guardian_notice_no_replace BEFORE INSERT ON guardian_notices
+WHEN EXISTS(SELECT 1 FROM guardian_notices WHERE id=NEW.id OR (org_id=NEW.org_id AND request_digest=NEW.request_digest))
+BEGIN SELECT RAISE(ABORT,'guardian notice history conflict'); END;
+CREATE TRIGGER IF NOT EXISTS guardian_notice_preference_identity_immutable BEFORE UPDATE ON guardian_notice_preferences
+WHEN NEW.account_id IS NOT OLD.account_id OR NEW.link_id IS NOT OLD.link_id OR NEW.org_id IS NOT OLD.org_id
+BEGIN SELECT RAISE(ABORT,'immutable guardian notice preference identity'); END;
+CREATE TRIGGER IF NOT EXISTS guardian_notice_cancel_on_link_revoke AFTER UPDATE OF status ON guardian_links
+WHEN NEW.status='revoked' AND OLD.status<>'revoked'
+BEGIN
+ UPDATE guardian_notice_preferences SET internal_enabled=0,opted_out_ms=NEW.revoked_ms,updated_ms=MAX(updated_ms,NEW.revoked_ms)
+ WHERE account_id IN (SELECT id FROM guardian_accounts WHERE link_id=NEW.id) AND link_id=NEW.id AND org_id=NEW.org_id;
+ UPDATE guardian_notices SET status='cancelled',cancelled_ms=MAX(created_ms,NEW.revoked_ms)
+ WHERE org_id=NEW.org_id AND link_id=NEW.id AND status='unread';
+END;
