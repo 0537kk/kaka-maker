@@ -201,7 +201,10 @@ export function OrgHome() {
 /* ============================================================
    账号管理
 ============================================================ */
+import AccountBatchDialog from './AccountBatchDialog.jsx';
+
 export function OrgAccounts() {
+  const [batchOpen,setBatchOpen]=useState(false);
   const toast = useToast(); const confirm = useConfirm();
   const [tab, setTab] = useState('student');
   const [q, setQ] = useState('');
@@ -331,7 +334,8 @@ export function OrgAccounts() {
   return (
     <>
       <PageHeader title="账号管理" icon={Users} sub={`管理本机构老师与学员。正常启用的账号占用席位，停用会立即释放席位并失去登录态；恢复、启用或新增须由服务器实时核验。${ACCOUNT_SEAT_EXPIRY_HINT}`}
-        actions={<Button icon={Plus} onClick={openAdd}>新增{pkgList.length || tab === 'teacher' ? '' : ''}账号</Button>} />
+        actions={<><Button variant="outline" onClick={()=>setBatchOpen(true)}>批量账号管理</Button><Button icon={Plus} onClick={openAdd}>新增{pkgList.length || tab === 'teacher' ? '' : ''}账号</Button></>} />
+      {batchOpen&&<AccountBatchDialog scope="org" accounts={rows} onCancel={()=>setBatchOpen(false)} onCompleted={()=>{void list.reload(true);void home.reload(true);}}/>}
       <div className="grid g4 mb16">
         <StatCard label="已启用教师（占用席位）" value={teacherSeat.known?fmtNum(teacherSeat.value):'—'} icon={GraduationCap} tone={teacherSeat.over?'amber':'blue'} hint={teacherSeat.hint} />
         <StatCard label="已启用学员（占用席位）" value={studentSeat.known?fmtNum(studentSeat.value):'—'} icon={Users} tone={studentSeat.over?'amber':'purple'} hint={studentSeat.hint} />

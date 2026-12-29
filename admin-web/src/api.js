@@ -84,6 +84,7 @@ export async function downloadFile(path, filename) {
   if(requestToken&&requestToken!==auth.token)throw new ApiError('登录会话已变更，旧下载已丢弃。',409,'session_changed');
   if(!res.ok){let payload=null;try{payload=await res.json();}catch{/* 非 JSON 响应 */}throw apiErrorForResponse(res.status,payload,path,res.headers.get('Retry-After'),false,requestToken);}
   const blob = await res.blob();
+  if(requestToken&&requestToken!==auth.token)throw new ApiError('登录会话已变更，旧下载已丢弃。',409,'session_changed');
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url; a.download = filename || 'download.csv';

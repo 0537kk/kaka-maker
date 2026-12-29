@@ -338,7 +338,10 @@ export function SuperOrgDetail() {
 ============================================================ */
 const ROLE_TONE = { platform_admin: 'purple', org_admin: 'blue', teacher: 'green', student: 'orange' };
 
+import AccountBatchDialog from './AccountBatchDialog.jsx';
+
 export function SuperUsers() {
+  const [batchOpen,setBatchOpen]=useState(false);
   const { user: me } = useAuth(); const toast = useToast(); const confirm = useConfirm();
   const usersQ = useAsync(() => api('/admin/users?page_size=200'), []);
   const { orgs, orgMap, reload: reloadOrgs } = useOrgs();
@@ -413,7 +416,8 @@ export function SuperUsers() {
   return (
     <>
       <PageHeader title="平台用户" icon={Users} sub="统一管理平台管理员、机构管理员、老师与学员账号：新建、修改资料与角色、调整所属机构、设置独立账号有效期、重置密码，或禁用 / 恢复账号。账号到期不会改变启用状态；已启用教师和学员仍占用席位。"
-        actions={<><Button variant="outline" icon={RefreshCw} onClick={() => usersQ.reload().catch(() => {})}>刷新</Button><Button icon={UserPlus} onClick={openCreate}>新建账号</Button></>} />
+        actions={<><Button variant="outline" icon={RefreshCw} onClick={() => usersQ.reload().catch(() => {})}>刷新</Button><Button variant="outline" onClick={()=>setBatchOpen(true)}>批量账号管理</Button><Button icon={UserPlus} onClick={openCreate}>新建账号</Button></>} />
+      {batchOpen&&<AccountBatchDialog scope="platform" orgs={orgs} defaultOrg={org==='none'?'':org} accounts={rows} onCancel={()=>setBatchOpen(false)} onCompleted={()=>void refresh()}/>}
       <div className="grid g4 mb16">
         <StatCard label="账号总数" value={fmtNum(counts.total)} icon={Users} tone="purple" hint="含所有角色，不含已注销" />
         <StatCard label="已启用账号" value={fmtNum(counts.active)} icon={UserCheck} tone="green" hint={`已禁用 ${fmtNum(counts.disabled)} 个 · 登录还需满足账号及机构有效期`} />

@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const DATA_DIR = process.env.KAKA_DATA_DIR || path.resolve(__dirname, '..', 'data');
 export const CLOUD_DIR = path.join(DATA_DIR, 'cloud');
-export const CURRENT_SCHEMA_VERSION = 21;
+export const CURRENT_SCHEMA_VERSION = 22;
 
 export function openDb(dbPath = process.env.KAKA_DB || path.join(DATA_DIR, 'kaka.sqlite')) {
   fs.mkdirSync(path.dirname(dbPath), { recursive: true });
@@ -303,6 +303,10 @@ function migrateRbac(db) {
        WHEN NEW.blob_id IS NOT OLD.blob_id OR (NEW.preview_blob_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM course_asset_blobs b JOIN course_asset_blobs p ON p.id=NEW.preview_blob_id WHERE b.id=NEW.blob_id AND b.format='pptx' AND p.format IN ('pdf','png','jpeg') AND p.state='ready' AND p.purged_at IS NULL))
        BEGIN SELECT RAISE(ABORT,'invalid course asset reference'); END;
     `);
+    if(version<22){
+      if(Number(db.prepare('SELECT COUNT(*) n FROM account_batch_receipts').get().n)>0)throw new Error('批量账号迁移发现未核对的历史请求凭证');
+      db.exec('PRAGMA user_version = 22');
+    }
     db.exec('COMMIT');
   } catch (err) {
     db.exec('ROLLBACK');

@@ -4,7 +4,9 @@
   "private": true,
   "type": "module",
   "description": "咔咔创客 · 云端控制台 API（Fastify + node:sqlite）",
-  "engines": { "node": ">=22.5.0" },
+  "engines": {
+    "node": ">=22.5.0"
+  },
   "scripts": {
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
@@ -14,6 +16,8 @@
   },
   "dependencies": {
     "@fastify/cors": "^10.0.2",
-    "fastify": "^5.2.1"
+    "fastify": "^5.2.1",
+    "saxes": "6.0.0",
+    "yauzl": "3.4.0"
   }
 }

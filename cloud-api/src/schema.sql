@@ -712,3 +712,10 @@ CREATE TRIGGER IF NOT EXISTS safety_report_retire_org_delete AFTER DELETE ON org
 BEGIN UPDATE safety_reports SET teacher_access_revoked_ms=MAX(created_ms,CAST(strftime('%s','now') AS INTEGER)*1000),teacher_access_revocation_reason='org_status_changed'
  WHERE org_id=OLD.id AND audience='org_and_class_teacher' AND teacher_access_revoked_ms IS NULL;
 END;
+
+-- Immutable minimal receipts: no imported file, password, or raw preview is stored.
+CREATE TABLE IF NOT EXISTS account_batch_receipts (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, actor_id INTEGER NOT NULL, org_id INTEGER NOT NULL, request_id TEXT NOT NULL,
+ request_digest TEXT NOT NULL, operation TEXT NOT NULL, result_json TEXT NOT NULL, created_at TEXT NOT NULL,
+ UNIQUE(actor_id,request_id)
+);
