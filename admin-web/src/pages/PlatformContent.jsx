@@ -7,6 +7,7 @@ import {
 } from 'lucide-react';
 import { api, fmtTime, fmtNum, useOrgs, OrgSelectOptions, roleLabel } from './platformCommon.jsx';
 import { useAuth } from '../api.js';
+import KnowledgeManager from './KnowledgeManager.jsx';
 import { useAsync } from './OrgPages.jsx';
 import {
   PageHeader, StatCard, Badge, Button, Modal, Field, Input, Textarea, Select, SearchBox, EmptyState, Loading, DataTable, useToast, useConfirm, Switch,
@@ -22,114 +23,13 @@ function ScopeBadge({ orgId, orgMap }) { return orgId ? <Badge tone="blue"><Buil
    知识库（平台公共库 + 机构库）
 ============================================================ */
 export function SuperKnowledge() {
-  const toast = useToast(); const confirm = useConfirm();
-  const q = useAsync(async () => { const r = await api('/admin/knowledge-bases?page_size=200'); return r.data || []; }, []);
-  const { orgs, orgMap } = useOrgs();
-  const [search, setSearch] = useState(''); const [org, setOrg] = useState(''); const [status, setStatus] = useState('');
-  const [kbModal, setKbModal] = useState(null); const [kf, setKf] = useState({}); const [kErr, setKErr] = useState(''); const [kBusy, setKBusy] = useState(false);
-  const [docKb, setDocKb] = useState(null); const [docs, setDocs] = useState([]); const [docLoading, setDocLoading] = useState(false); const [docErr, setDocErr] = useState('');
-  const [docEdit, setDocEdit] = useState(null); const [df, setDf] = useState({ title: '', content: '' }); const [dBusy, setDBusy] = useState(false); const [dErr, setDErr] = useState('');
-  const list = q.data || [];
-  const stats = useMemo(() => ({ total: list.length, pub: list.filter((k) => k.status === 'published').length, docs: list.reduce((s, k) => s + Number(k.doc_count || 0), 0), global: list.filter((k) => !k.org_id).length }), [list]);
-  const rows = useMemo(() => list.filter((k) => {
-    if (org === 'global' ? !!k.org_id : org && String(k.org_id) !== org) return false;
-    if (status && k.status !== status) return false;
-    if (search.trim()) { const key = search.trim().toLowerCase(); return `${k.name || ''}${k.description || ''}`.toLowerCase().includes(key); }
-    return true;
-  }), [list, org, status, search]);
-
-  const openKb = (kb) => { setKErr(''); if (kb) { setKbModal({ id: kb.id }); setKf({ org_id: kb.org_id ? String(kb.org_id) : '', name: kb.name || '', description: kb.description || '', status: kb.status || 'published', doc_count: kb.doc_count ?? 0 }); } else { setKbModal({}); setKf({ org_id: '', name: '', description: '', status: 'published', doc_count: 0 }); } };
-  const saveKb = async () => {
-    setKErr(''); if (!kf.name?.trim()) { setKErr('请填写知识库名称'); return; }
-    setKBusy(true);
-    const body = { name: kf.name.trim(), description: kf.description || '', status: kf.status || 'published', org_id: kf.org_id ? Number(kf.org_id) : null, doc_count: Number(kf.doc_count) || 0 };
-    try { if (kbModal?.id) await api(`/admin/knowledge-bases/${kbModal.id}`, { method: 'PUT', body }); else await api('/admin/knowledge-bases', { method: 'POST', body }); toast.success(kbModal?.id ? '知识库已保存' : '知识库已创建'); setKbModal(null); await q.reload(true); } catch (e) { setKErr(e.message); } finally { setKBusy(false); }
-  };
-  const removeKb = async (kb) => {
-    const ok = await confirm({ title: '删除知识库', danger: true, okText: '确认删除', message: `确定删除知识库「${kb.name}」吗？其下的文档不会被自动删除，但会成为孤立文档，建议先清理文档。` }); if (!ok) return;
-    try { await api(`/admin/knowledge-bases/${kb.id}`, { method: 'DELETE' }); toast.success('知识库已删除'); await q.reload(true); } catch (e) { toast.error(e); }
-  };
-  const loadDocs = async (kbId, silent = false) => { if (!silent) { setDocLoading(true); setDocErr(''); } try { const r = await api(`/admin/knowledge-docs?kb_id=${kbId}&page_size=200`); setDocs(r.data || []); } catch (e) { if (!silent) setDocErr(e.message); } finally { setDocLoading(false); } };
-  const openDocs = (kb) => { setDocKb(kb); setDocs([]); setDocErr(''); loadDocs(kb.id); };
-  const syncDocCount = async (kbId) => { try { const r = await api(`/admin/knowledge-docs?kb_id=${kbId}&page_size=200`); const arr = r.data || []; setDocs(arr); await api(`/admin/knowledge-bases/${kbId}`, { method: 'PUT', body: { doc_count: arr.length } }); await q.reload(true); } catch (e) { toast.error(e); } };
-  const openDoc = (doc) => { setDErr(''); if (doc) { setDocEdit({ id: doc.id }); setDf({ title: doc.title || '', content: doc.content || '' }); } else { setDocEdit({}); setDf({ title: '', content: '' }); } };
-  const saveDoc = async () => {
-    setDErr(''); if (!df.title?.trim()) { setDErr('请填写文档标题'); return; }
-    setDBusy(true);
-    try { if (docEdit?.id) await api(`/admin/knowledge-docs/${docEdit.id}`, { method: 'PUT', body: { title: df.title.trim(), content: df.content || '' } }); else await api('/admin/knowledge-docs', { method: 'POST', body: { kb_id: docKb.id, title: df.title.trim(), content: df.content || '' } }); toast.success(docEdit?.id ? '文档已保存' : '文档已添加'); setDocEdit(null); await syncDocCount(docKb.id); } catch (e) { setDErr(e.message); } finally { setDBusy(false); }
-  };
-  const removeDoc = async (doc) => {
-    const ok = await confirm({ title: '删除文档', danger: true, okText: '确认删除', message: `确定删除文档「${doc.title}」吗？` }); if (!ok) return;
-    try { await api(`/admin/knowledge-docs/${doc.id}`, { method: 'DELETE' }); toast.success('文档已删除'); await syncDocCount(docKb.id); } catch (e) { toast.error(e); }
-  };
-  const viewDoc = useState(null);
-  return (
-    <>
-      <PageHeader title="知识库" icon={Library} sub="管理平台公共知识库与各机构知识库：平台公共库对所有机构可见，机构自建库仅本机构可用。知识库内容覆盖全平台，供教学与 AI 检索使用。" actions={<div className="row wrap" style={{ gap: 8 }}><Button variant="outline" icon={RefreshCw} onClick={() => q.reload().catch(() => {})}>刷新</Button><Button icon={Plus} onClick={() => openKb(null)}>新建知识库</Button></div>} />
-      <div className="grid g4 mb16">
-        <StatCard label="知识库总数" value={fmtNum(stats.total)} icon={Library} tone="purple" hint={`平台公共 ${stats.global} 个 · 已发布 ${stats.pub} 个`} />
-        <StatCard label="文档总数" value={fmtNum(stats.docs)} icon={FileText} tone="blue" hint="各知识库登记的文档数量合计" />
-        <StatCard label="平台公共库" value={fmtNum(stats.global)} icon={Globe2} tone="green" hint="不绑定机构，全部机构可用" />
-        <StatCard label="覆盖机构" value={fmtNum(new Set(list.filter((k) => k.org_id).map((k) => Number(k.org_id))).size)} icon={Building2} tone="amber" hint="拥有自建知识库的机构数" />
-      </div>
-      <div className="card pad-0">
-        <div className="filter-bar" style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center', padding: '14px 16px' }}>
-          <SearchBox value={search} onChange={setSearch} placeholder="搜索知识库名称、简介…" width={240} />
-          <Select value={org} onChange={(e) => setOrg(e.target.value)} placeholder="全部归属" options={[{ value: 'global', label: '平台公共库' }, ...orgs.map((o) => ({ value: String(o.id), label: o.name }))]} style={{ width: 'auto', minWidth: 150 }} />
-          <Select value={status} onChange={(e) => setStatus(e.target.value)} placeholder="全部状态" options={[{ value: 'published', label: '已发布' }, { value: 'draft', label: '草稿' }, { value: 'archived', label: '已下线' }]} style={{ width: 'auto', minWidth: 110 }} />
-          <div className="spacer" /><span className="small muted">共 {rows.length} / {list.length} 个知识库</span>
-        </div>
-        {q.loading && !q.data ? <Loading text="正在加载知识库…" /> : q.error && !q.data ? <EmptyState icon={AlertTriangle} title="加载失败" desc={q.error.message} action={<Button onClick={() => q.reload().catch(() => {})}>重试</Button>} /> : rows.length === 0 ? <EmptyState icon={Library} title={list.length === 0 ? '还没有知识库' : '没有符合条件的知识库'} desc={list.length === 0 ? '新建一个平台公共知识库或机构知识库，随后添加文档内容。' : '调整筛选条件后再试。'} action={list.length === 0 ? <Button icon={Plus} onClick={() => openKb(null)}>新建知识库</Button> : null} /> : (
-          <div style={{ padding: '0 12px 14px' }}>
-            <DataTable rows={rows} columns={[
-              { key: 'name', title: '知识库', render: (k) => <div className="row" style={{ gap: 10 }}><div style={{ width: 38, height: 38, borderRadius: 12, background: 'var(--primary-soft)', color: 'var(--primary)', display: 'grid', placeItems: 'center', flex: '0 0 auto' }}><Library size={18} /></div><div><b style={{ fontSize: 13.5 }}>{k.name}</b><div className="small muted" style={{ marginTop: 3, maxWidth: 360, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{k.description || '暂无简介'}</div></div></div> },
-              { key: 'scope', title: '归属', render: (k) => <ScopeBadge orgId={k.org_id} orgMap={orgMap} /> },
-              { key: 'doc_count', title: '文档数', align: 'right', render: (k) => <b className="mono">{fmtNum(k.doc_count || 0)}</b> },
-              { key: 'status', title: '状态', render: (k) => { const [label, tone] = PUBLISH_LABEL[k.status] || [k.status, 'gray']; return <Badge tone={tone} dot>{label}</Badge>; } },
-              { key: 'created_at', title: '创建时间', render: (k) => <span className="small muted" style={{ whiteSpace: 'nowrap' }}>{fmtTime(k.created_at)}</span> },
-              { key: '__ops', title: '操作', width: 1, render: (k) => <div className="actions"><Button size="sm" icon={FolderOpen} onClick={() => openDocs(k)}>文档</Button><Button size="sm" variant="ghost" icon={Pencil} onClick={() => openKb(k)}>编辑</Button><Button size="sm" variant="ghost-danger" icon={Trash2} onClick={() => removeKb(k)}>删除</Button></div> },
-            ]} />
-          </div>
-        )}
-      </div>
-
-      <Modal open={!!kbModal} title={kbModal?.id ? '编辑知识库' : '新建知识库'} onClose={() => setKbModal(null)} width={540}
-        footer={<><Button variant="outline" onClick={() => setKbModal(null)}>取消</Button><Button icon={Save} loading={kBusy} onClick={saveKb}>{kbModal?.id ? '保存修改' : '创建知识库'}</Button></>}>
-        <div className="stack" style={{ gap: 12 }}>
-          {kErr ? <div className="login-err">{kErr}</div> : null}
-          <Field label="知识库名称" required><Input value={kf.name || ''} onChange={(e) => setKf((f) => ({ ...f, name: e.target.value }))} maxLength={60} placeholder="例如：人工智能通识（小学高年级）" /></Field>
-          <div className="form-grid">
-            <Field label="归属" hint="平台公共库对所有机构可用；绑定机构后仅该机构可用"><Select value={kf.org_id || ''} onChange={(e) => setKf((f) => ({ ...f, org_id: e.target.value }))} options={[{ value: '', label: '平台公共（全部机构可用）' }, ...orgs.map((o) => ({ value: String(o.id), label: o.name }))]} /></Field>
-            <Field label="发布状态"><Select value={kf.status || 'published'} onChange={(e) => setKf((f) => ({ ...f, status: e.target.value }))} options={[{ value: 'published', label: '已发布' }, { value: 'draft', label: '草稿' }, { value: 'archived', label: '已下线' }]} /></Field>
-          </div>
-          <Field label="知识库简介"><Textarea rows={3} value={kf.description || ''} onChange={(e) => setKf((f) => ({ ...f, description: e.target.value }))} placeholder="介绍这个知识库面向的学段、主题和内容范围" /></Field>
-          <Field label="文档数量（自动统计）" hint="添加 / 删除文档时会自动更新，无需手动维护"><Input type="number" value={kf.doc_count ?? 0} disabled /></Field>
-        </div>
-      </Modal>
-
-      <Modal open={!!docKb} title={docKb ? `知识库文档 · ${docKb.name}` : ''} onClose={() => { setDocKb(null); setDocEdit(null); }} width={680}
-        footer={<><span className="small muted" style={{ marginRight: 'auto' }}>共 {docs.length} 篇文档</span><Button variant="outline" onClick={() => { setDocKb(null); setDocEdit(null); }}>关闭</Button><Button icon={Plus} onClick={() => openDoc(null)}>添加文档</Button></>}>
-        {docErr ? <div className="login-err">{docErr}</div> : null}
-        {docLoading ? <Loading text="正在加载文档…" /> : docs.length === 0 ? <EmptyState icon={FileText} title="这个知识库还没有文档" desc="点击右下角“添加文档”，录入第一篇知识内容。" action={<Button icon={Plus} onClick={() => openDoc(null)}>添加文档</Button>} /> : (
-          <div className="stack" style={{ gap: 8, maxHeight: 420, overflowY: 'auto' }}>
-            {docs.map((d) => <div key={d.id} className="card" style={{ padding: '11px 13px', borderRadius: 12, boxShadow: 'none' }}>
-              <div className="row between" style={{ gap: 10 }}><div style={{ minWidth: 0 }}><div className="row" style={{ gap: 6 }}><FileText size={14} className="muted" /><b style={{ fontSize: 13.5 }}>{d.title}</b></div><div className="small muted" style={{ marginTop: 4, whiteSpace: 'pre-wrap', overflow: 'hidden', textOverflow: 'ellipsis', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', lineHeight: 1.55 }}>{d.content || '（空文档）'}</div><div className="small muted" style={{ marginTop: 4 }}>{fmtTime(d.created_at)}</div></div>
-                <div className="actions" style={{ flex: '0 0 auto' }}><Button size="sm" variant="ghost" icon={Pencil} onClick={() => openDoc(d)}>编辑</Button><Button size="sm" variant="ghost-danger" icon={Trash2} onClick={() => removeDoc(d)}>删除</Button></div></div>
-            </div>)}
-          </div>
-        )}
-      </Modal>
-
-      <Modal open={!!docEdit} title={docEdit?.id ? '编辑文档' : '添加文档'} onClose={() => setDocEdit(null)} width={620}
-        footer={<><Button variant="outline" onClick={() => setDocEdit(null)}>取消</Button><Button icon={Save} loading={dBusy} onClick={saveDoc}>{docEdit?.id ? '保存文档' : '添加文档'}</Button></>}>
-        <div className="stack" style={{ gap: 12 }}>
-          {dErr ? <div className="login-err">{dErr}</div> : null}
-          <Field label="文档标题" required><Input value={df.title} onChange={(e) => setDf((f) => ({ ...f, title: e.target.value }))} maxLength={100} placeholder="例如：第一章 · 什么是人工智能" /></Field>
-          <Field label="文档正文" hint="纯文本内容，建议按段落清晰组织；保存后会立即计入知识库文档数量"><Textarea rows={10} value={df.content} onChange={(e) => setDf((f) => ({ ...f, content: e.target.value }))} placeholder="输入知识内容…" /></Field>
-        </div>
-      </Modal>
-    </>
-  );
+  const {user}=useAuth();
+  const {orgs}=useOrgs();
+  return <KnowledgeManager scope="admin" user={user} orgs={orgs} />;
+}
+export function OrgKnowledge() {
+  const {user}=useAuth();
+  return <KnowledgeManager scope="org" user={user} />;
 }
 
 /* ============================================================

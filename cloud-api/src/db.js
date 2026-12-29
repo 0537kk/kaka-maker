@@ -61,7 +61,7 @@ function migrateRbac(db) {
   db.exec('BEGIN IMMEDIATE');
   try {
     const version = Number(db.prepare('PRAGMA user_version').get().user_version);
-    if (version > 3) throw new Error('数据库版本超出当前服务端支持范围');
+    if (version > 4) throw new Error('数据库版本超出当前服务端支持范围');
     db.exec(fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8'));
     if (version === 0) {
       const columns = new Set(db.prepare('PRAGMA table_info(handoffs)').all().map(c => c.name));
@@ -118,6 +118,22 @@ function migrateRbac(db) {
       const issues = Object.entries(checks).flatMap(([name,sql])=>{const n=Number(db.prepare(sql).get().n);return n?[name+'='+n]:[];});
       if (issues.length) throw new Error('Assignment integrity preflight failed: '+issues.join(', ')+'；请先核查备份并人工确认归属');
       db.exec('PRAGMA user_version = 3');
+    }
+    if(version<4){
+      // Legacy educational/marketing collections are NOT opted in to Agent retrieval.
+      // Add explicit permissions and revision evidence, preserving all document bytes.
+      const baseCols=new Set(db.prepare('PRAGMA table_info(knowledge_bases)').all().map(c=>c.name));
+      for(const [name,type] of [['agent_enabled','INTEGER NOT NULL DEFAULT 0'],['student_visible','INTEGER NOT NULL DEFAULT 0'],['student_approved_at','TEXT'],['student_approved_by','INTEGER'],['revision','INTEGER NOT NULL DEFAULT 1']]){
+        if(!baseCols.has(name))db.exec('ALTER TABLE knowledge_bases ADD COLUMN '+name+' '+type);
+      }
+      const docCols=new Set(db.prepare('PRAGMA table_info(knowledge_docs)').all().map(c=>c.name));
+      if(!docCols.has('revision'))db.exec('ALTER TABLE knowledge_docs ADD COLUMN revision INTEGER NOT NULL DEFAULT 1');
+      // A pre-v4 database has no trusted Agent/student publication history. Even
+      // imported partial flags are not evidence of opt-in; preserve content but
+      // require a fresh, explicit review before making any legacy library available.
+      db.exec("UPDATE knowledge_bases SET agent_enabled=0,student_visible=0,student_approved_at=NULL,student_approved_by=NULL,revision=revision+1 WHERE agent_enabled<>0 OR student_visible<>0 OR student_approved_at IS NOT NULL OR student_approved_by IS NOT NULL");
+      db.exec('CREATE INDEX IF NOT EXISTS idx_knowledge_scope ON knowledge_bases(org_id,status,agent_enabled,student_visible); CREATE INDEX IF NOT EXISTS idx_knowledge_docs_kb ON knowledge_docs(kb_id,id);');
+      db.exec('PRAGMA user_version = 4');
     }
     db.exec('COMMIT');
   } catch (err) {

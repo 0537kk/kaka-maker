@@ -25,7 +25,7 @@ import {
   SuperSharedIp, SuperConnectors, SuperAccessAnomalies,
 } from './pages/PlatformPages.jsx';
 import {
-  SuperKnowledge, SuperMaterials, SuperPromo, SuperCreativeOrMaterials,
+  SuperKnowledge, OrgKnowledge, SuperMaterials, SuperPromo, SuperCreativeOrMaterials,
 } from './pages/PlatformContent.jsx';
 
 const NAV_ORG = [
@@ -37,6 +37,7 @@ const NAV_ORG = [
       { to: '/org/accounts', label: '账号管理', icon: UserCog },
       { to: '/org/courses', label: '课程中心', icon: BookOpen, end: false },
       { to: '/org/assignments', label: '作业监督', icon: ClipboardCheck },
+      { to: '/org/knowledge-bases', label: '知识库', icon: Library },
       { to: '/org/teacher-training', label: '师资培训', icon: GraduationCap, end: false },
     ],
   },
@@ -209,6 +210,7 @@ export default function App() {
               <Route index element={<OrgHome />} />
               <Route path="accounts" element={<OrgAccounts />} />
               <Route path="assignments" element={<OrgAssignmentOverview />} />
+              <Route path="knowledge-bases" element={<OrgKnowledge />} />
               <Route path="classes" element={<OrgClasses />} />
               <Route path="classes/:id" element={<OrgClassDetail />} />
               <Route path="courses" element={<OrgCourses />} />

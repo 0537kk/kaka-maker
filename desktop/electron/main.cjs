@@ -14,6 +14,7 @@ const {accountStorage,safeAccountPath,assertCleanTree,anonymousRuntime,legacyPro
 const {classroomSource,classroomFromContext,checkClassroomContext,meetingGatewayPath}=require('./classroom-project.cjs');
 const {CODE_MODEL_ID,CODE_GATEWAY,CODE_MEETING_TEMPLATE,validUpstreamModelId,namedGatewayPath}=require('./named-model.cjs');
 const {VISION_PATH,normalizeVisionBinding,validateVisionPayload,matchesVisionBinding,visionMeetingPath}=require('./vision-policy.cjs');
+const {ROOT:KNOWLEDGE_ROOT,ANSWER_PATH:KNOWLEDGE_ANSWER,normalizeKnowledgeModels,validateKnowledgeSend,assertResolvedReferences,assertKnowledgeAnswer,samePin,knowledgeAnswerPath}=require('./knowledge-policy.cjs');
 
 const APP_ROOT = path.join(__dirname, '..');
 const RENDERER_DIST = path.join(APP_ROOT, 'dist');
@@ -404,7 +405,7 @@ function localModelCatalog(source = 'local', error = null) {
   return {
     mode: 'demo', source, default_model: LOCAL_MODEL_OPTION.id, provider_configured: false,
     upstream_model: null, gateway_path: '/api/org/ai/hermes/v1', allow_demo_fallback: true,
-    models: [{ ...LOCAL_MODEL_OPTION }],vision_model:null,error,
+    models: [{ ...LOCAL_MODEL_OPTION }],vision_model:null,knowledge_models:[],error,
   };
 }
 
@@ -430,7 +431,8 @@ function normalizeCloudModelCatalog(raw, source = 'cloud') {
   if (!raw || typeof raw !== 'object')return localModelCatalog(source);
   const named=(raw.mode==='demo'||isRealProviderMode(raw.mode))?normalizeNamedModels(raw):[];
   const vision=normalizeVisionBinding(raw.vision_model);
-  const local=()=>{const c=localModelCatalog(source);return {...c,models:[...c.models,...named],vision_model:vision};};
+  const knowledge=normalizeKnowledgeModels(raw);
+  const local=()=>{const c=localModelCatalog(source);return {...c,models:[...c.models,...named],vision_model:vision,knowledge_models:knowledge};};
   if (!isRealProviderMode(raw.mode)) return local();
   const provider = raw.mode;
   const providerLabel = REAL_PROVIDER_LABELS[provider];
@@ -465,7 +467,7 @@ function normalizeCloudModelCatalog(raw, source = 'cloud') {
   const defaultUpstream = real.find(m => m.id === defaultModel)?.upstream_model;
   return {
     mode: provider, source, default_model: defaultModel, upstream_model: defaultUpstream,
-    gateway_path: gatewayPath, allow_demo_fallback: allowDemo, provider_configured: true, models,vision_model:vision,error: null,
+    gateway_path: gatewayPath, allow_demo_fallback: allowDemo, provider_configured: true, models,vision_model:vision,knowledge_models:knowledge,error: null,
   };
 }
 
@@ -599,7 +601,7 @@ function publicModelCatalog() {
       description: m.description,
     })),
     modelCatalogMode: c.mode, modelCatalogSource: c.source, modelCatalogError: c.error || null,
-    visionModel:c.error?null:c.vision_model||null,
+    visionModel:c.error?null:c.vision_model||null,knowledgeModels:c.error?[]:c.knowledge_models||[],
     allowDemoFallback: isRealProviderMode(c.mode) ? !!c.allow_demo_fallback : true,
     providerConfigured: !!c.provider_configured,
   };
@@ -877,6 +879,10 @@ function registerIpc() {
     let endpoint;
     try{endpoint=decodeURIComponent(new URL(String(apiPath),'http://localhost').pathname).replace(/\/+$/,'');}
     catch{return {ok:false,status:400,error:{code:'invalid_path',message:'接口地址不正确。'}};}
+    // RAG answers must use the project/session-bound agent bridge, not a
+    // generic cloud request that could bypass the explicit model/refs consent.
+    if(endpoint===KNOWLEDGE_ANSWER||endpoint.startsWith(KNOWLEDGE_ANSWER+'/'))return {ok:false,status:403,error:{code:'agent_send_required',message:'请通过知识库引用问答确认后发送。'}};
+    if(endpoint.startsWith(KNOWLEDGE_ROOT+'/')&&!signedIn('knowledge.search'))return {ok:false,status:403,error:{code:'forbidden',message:'当前账号未开通知识库检索权限。'}};
     // Vision is an independent one-shot request. The renderer cannot select
     // a path, bypass consent, or redirect the image to a changed provider.
     if(endpoint===VISION_PATH||endpoint.startsWith(VISION_PATH+'/')){
@@ -1146,6 +1152,56 @@ function registerIpc() {
       files.push({ path: f.path, size: stat.size, content: fs.readFileSync(abs, 'utf8') });
     }
     return files;
+  });
+
+  // ---- one-shot knowledge answer (never the Hermes file/tool session) ----
+  ipcMain.handle('agent:send',async(_e,{projectId,expectedEpoch,requestId,instruction,refs,confirmed,confirmedModel}={})=>{
+    if(!Number.isSafeInteger(expectedEpoch)||expectedEpoch!==sessionEpoch)return {ok:false,code:'session_changed',error:'登录会话已变更，请重新确认引用。'};
+    if(!signedIn('knowledge.search')||!signedIn('ai.use')||!signedIn('work.manage'))return {ok:false,code:'forbidden',error:'当前账号未开通知识引用或 AI 创作权限。'};
+    if(typeof projectId!=='string'||!/^[a-z0-9][a-z0-9-]{0,63}$/.test(projectId)||typeof requestId!=='string'||!/^[-A-Za-z0-9._:]{1,120}$/.test(requestId))return {ok:false,code:'project_required',error:'请在当前作品中明确选择引用。'};
+    if(engineStartOperation||refreshingModels||modelSelectionOperation||hermesRuntime?.active)return {ok:false,code:'engine_busy',error:'请先完成正在进行的创作或模型切换。'};
+    const epoch=sessionEpoch,op={epoch,projectId,requestId,cancelled:false,kind:'knowledge'};engineStartOperation=op;
+    const current=()=>engineStartOperation===op&&!op.cancelled&&epoch===sessionEpoch&&signedIn('knowledge.search')&&signedIn('ai.use')&&signedIn('work.manage');
+    const stopped=()=>({ok:false,code:epoch===sessionEpoch?'cancelled':'session_changed',error:'引用问答已停止；已发送的请求无法保证撤回。'});
+    const fail=(r)=>({ok:false,code:r.error?.code||'knowledge_request_failed',error:r.error?.message||'引用问答未能完成，请稍后核对。',status:r.status,engineStatus:currentEngineStatus()});
+    try{
+      const input=validateKnowledgeSend({instruction,refs,confirmed,confirmedModel});
+      requireProject('work.manage','ai.use','knowledge.search');
+      const source=classroomSource(requireExistingProject(projectId));
+      // Explicitly confirm the actual selected real provider/slot and binding;
+      // the local demo never pretends to provide a real knowledge answer.
+      await refreshCloudModelCatalog();
+      if(!current())return stopped();
+      const cfg=effectiveModelConfig(),binding=(cloudModelCatalog.knowledge_models||[]).find(m=>m.id===cfg.id);
+      if(cfg.unavailable||!isRealProviderMode(cfg.mode)||!binding||cloudModelCatalog.error||cloudModelCatalog.source!=='cloud'||cfg.provider!==binding.provider||cfg.upstreamModel!==binding.upstream_model)
+        return {ok:false,code:'knowledge_model_required',error:'当前模型不能进行真实引用问答，请主动选择已配置的聊天或编程模型。',engineStatus:currentEngineStatus()};
+      if(!samePin(input.pin,binding))return {ok:false,code:'knowledge_model_changed',error:'模型绑定已变化，请重新选择引用并确认服务商。',engineStatus:currentEngineStatus()};
+      if(source)await validateProjectClassroom(source,epoch,{needsQuota:true});
+      if(!current())return stopped();
+      const resolved=await cloudFetch('POST',KNOWLEDGE_ROOT+'/resolve',{references:input.refs});
+      if(!current())return stopped();
+      if(!resolved.ok)return fail(resolved);
+      assertResolvedReferences(resolved.data,input.refs);
+      ensureSameSession(epoch,'work.manage','ai.use','knowledge.search');
+      const actual=classroomSource(requireExistingProject(projectId));
+      if(JSON.stringify([actual?.meetingId,actual?.classId,actual?.lessonId])!==JSON.stringify([source?.meetingId,source?.classId,source?.lessonId]))return {ok:false,code:'invalid_classroom',error:'项目课堂来源已变化，请重新确认。'};
+      if(!current())return stopped();
+      // Server answer independently re-resolves the exact references and pins
+      // the selected binding at dispatch. It constructs bounded untrusted
+      // JSON context plus the user question and provides no tool/history input.
+      // Desktop sends only the refs and question, never renderer-supplied prose
+      // masquerading as knowledge nor any Hermes session history.
+      const payload={question:input.question,references:input.refs,confirmed:true,model:binding.id,expected_provider:binding.provider,expected_upstream_model:binding.upstream_model,expected_binding_version:binding.binding_version,...(source?{meeting_id:source.meetingId}:{})};
+      const reply=await cloudFetch('POST',knowledgeAnswerPath(source?.meetingId??null),payload,120000);
+      if(!current())return stopped();
+      ensureSameSession(epoch,'ai.use','work.manage','knowledge.search');requireExistingProject(projectId);
+      if(!reply.ok){
+        if(reply.error?.code==='knowledge_model_changed'){await refreshCloudModelCatalog();if(!current())return stopped();}
+        return fail(reply);
+      }
+      return {ok:true,data:assertKnowledgeAnswer(reply.data,input.refs,binding)};
+    }catch(e){return current()?{ok:false,code:e.code||'knowledge_request_failed',error:e.message||'引用问答未完成。',status:e.status||409,engineStatus:currentEngineStatus()}:stopped();}
+    finally{if(engineStartOperation===op)engineStartOperation=null;}
   });
 
   // ---- engine ----

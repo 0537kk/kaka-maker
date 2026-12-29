@@ -1,0 +1,40 @@
+.knowledge-modal{width:min(770px,calc(100vw - 48px));color:#344565;max-height:calc(100vh - 48px);padding:20px;overflow:auto;}
+.knowledge-modal *{box-sizing:border-box;min-width:0;}
+.knowledge-head{display:flex;align-items:center;gap:10px;margin-bottom:12px;}
+.knowledge-head>div{flex:1;}
+.knowledge-icon{width:42px;height:42px;border-radius:12px;display:grid;place-items:center;background:#ecf2ff;color:#637de0;flex-shrink:0;}
+.knowledge-head h3{margin:0 0 4px;font-size:19px;color:#36507d;}
+.knowledge-head p,.knowledge-muted,.knowledge-section-head p{margin:4px 0;font-size:11.5px;line-height:1.65;color:#7286a7;overflow-wrap:anywhere;}
+.knowledge-notice{display:flex;align-items:flex-start;gap:8px;background:#f0f6ff;border:1px solid #dce9ff;border-radius:11px;padding:10px;color:#526fa3;font-size:12px;line-height:1.6;}
+.knowledge-notice svg{flex-shrink:0;margin-top:1px;}
+.knowledge-section{border:1px solid #e1e8f5;border-radius:13px;margin-top:12px;padding:12px;background:#fcfdff;}
+.knowledge-section-head,.knowledge-source-head{display:flex;align-items:flex-start;justify-content:space-between;gap:9px;}
+.knowledge-section-head h4{margin:0;font-size:14px;color:#3c5988;}
+.knowledge-section-head h4 span{margin-left:6px;color:#6181c0;font-size:12px;}
+.knowledge-outline{display:inline-flex;align-items:center;justify-content:center;gap:5px;padding:7px 9px;background:#f4f7ff;border:1px solid #d8e4fc;border-radius:9px;color:#5270b5;font-size:12px;font-weight:650;white-space:nowrap;cursor:pointer;}
+.knowledge-text-btn{border:0;padding:7px 0;background:transparent;text-decoration:underline;color:#536fb6;font-size:12px;cursor:pointer;}
+.knowledge-modal button:disabled,.knowledge-modal input:disabled,.knowledge-modal select:disabled{opacity:.52;cursor:not-allowed;}
+.knowledge-modal button:focus-visible,.knowledge-modal input:focus-visible,.knowledge-modal textarea:focus-visible,.knowledge-modal select:focus-visible{outline:2px solid #7494ed;outline-offset:2px;}
+.knowledge-search{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;gap:8px;align-items:end;margin:10px 0 3px;}
+.knowledge-search label,.knowledge-question label:not(.knowledge-confirm){font-size:12px;font-weight:700;color:#5972a0;display:flex;flex-direction:column;gap:5px;}
+.knowledge-search input,.knowledge-search select,.knowledge-question textarea{width:100%;font:inherit;font-size:12px;font-weight:400;padding:8px 9px;color:#405985;border:1px solid #d9e5f6;background:#f8faff;border-radius:9px;line-height:1.55;}
+.knowledge-question textarea{resize:vertical;}
+.knowledge-results{display:flex;flex-direction:column;gap:7px;margin-top:9px;}
+.knowledge-source{border:1px solid #e1e8f6;background:#fff;border-radius:10px;padding:9px 10px;margin:7px 0;}
+.knowledge-source-head>div{flex:1;}
+.knowledge-source-head small,.knowledge-range{font-size:10.5px;color:#7d8fab;line-height:1.5;overflow-wrap:anywhere;}
+.knowledge-source-head h4{font-size:13px;color:#3e6197;margin:4px 0;overflow-wrap:anywhere;}
+.knowledge-range{margin:3px 0 6px;}
+.knowledge-source pre,.knowledge-answer-text{white-space:pre-wrap;overflow-wrap:anywhere;font-size:12px;font-family:inherit;line-height:1.7;color:#405779;background:#f8faff;border:1px solid #edf0f8;border-radius:8px;padding:9px;margin:4px 0 0;max-height:230px;overflow:auto;}
+.knowledge-model{display:flex;flex-direction:column;gap:4px;background:#edf3ff;color:#4767a5;border:1px solid #dce7fd;padding:10px;border-radius:9px;margin:9px 0;}
+.knowledge-model b{font-size:13px;overflow-wrap:anywhere;}
+.knowledge-model small{font-size:11.5px;line-height:1.6;}
+.knowledge-question{display:flex;flex-direction:column;gap:9px;}
+.knowledge-confirm{display:flex;align-items:flex-start;gap:8px;color:#526b9e;background:#f1f6ff;border:1px solid #dce8fd;border-radius:10px;padding:10px;font-size:12px;line-height:1.65;}
+.knowledge-confirm input{width:16px;height:16px;flex-shrink:0;margin:2px 0;accent-color:#617bdb;}
+.knowledge-actions{display:flex;justify-content:flex-end;gap:7px;}
+.knowledge-error{background:#fff1ee;border:1px solid #f0d4ce;color:#a9534e;margin:8px 0 0;padding:9px;border-radius:9px;font-size:12px;line-height:1.6;overflow-wrap:anywhere;}
+.knowledge-answer{border-color:#d9eade;background:#f6fbf8;}
+.knowledge-answer-text{background:#fff;max-height:310px;}
+.knowledge-points{font-size:11px;color:#39815c;background:#e5f5e9;border-radius:8px;padding:6px 8px;white-space:nowrap;}
+@media(max-width:620px){.knowledge-modal{padding:14px;}.knowledge-search{grid-template-columns:1fr;}.knowledge-section-head{flex-wrap:wrap;}.knowledge-source-head{gap:5px;}}

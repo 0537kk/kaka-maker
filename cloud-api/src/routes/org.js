@@ -634,10 +634,7 @@ export default async function orgRoutes(app, { db }) {
     run(db, 'UPDATE promo_materials SET downloads = downloads + 1 WHERE id = ?', [m.id]);
     return { data: { ...m, downloads: m.downloads + 1 } };
   }));
-  app.get('/api/org/knowledge-bases', { preHandler: guard(db,['org_admin','teacher'],'material.read') }, anyWrap(async (req) => {
-    const orgId = requireOrg(req);
-    return { data: rows(db, "SELECT * FROM knowledge_bases WHERE status = 'published' AND (org_id IS NULL OR org_id = ?) ORDER BY id", [orgId]) };
-  }));
+
   app.get('/api/org/notify-settings', { preHandler: guard(db,['org_admin'],'notify.manage') }, staffWrap(async (req) => {
     const orgId = requireOrg(req);
     let s = row(db, 'SELECT * FROM org_notify_settings WHERE org_id = ?', [orgId]);

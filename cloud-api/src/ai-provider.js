@@ -408,6 +408,28 @@ export function getNamedRuntime(db,name){
   return name===CODE_SLOT?independentRuntime(db,name,'code'):{active:false,reason:'unknown_model'};
 }
 export function getVisionRuntime(db){return independentRuntime(db,VISION_SLOT,'vision');}
+/** RAG answers are one-shot and only use the explicitly available real chat/code slots. */
+export function getKnowledgeAnswerRuntime(db,slot){
+  if(slot===CODE_SLOT)return getNamedRuntime(db,slot);
+  if(slot!=='kaka-chat')return {active:false};
+  const rt=getActiveRuntime(db);
+  if(!rt.active)return {active:false};
+  const m=rt.models.find(x=>x.name===slot);
+  if(!m||m.modality!=='chat'||!validCodePrices(m))return {active:false};
+  const p=getProviderState(db,rt.provider),actual=m.upstream_model||p.upstream_model||providerDefaults(rt.provider).defaultUpstream;
+  if(!isValidCatalogModelId(actual))return {active:false};
+  const baseUrl=normalizeBaseUrl(rt.baseUrl);
+  const bindingVersion=crypto.createHash('sha256').update(JSON.stringify([m.id,m.name,p.provider,baseUrl,p.api_key_enc,actual,m.input_price,m.output_price])).digest('hex');
+  return {...rt,upstreamModel:actual,modelRow:m,bindingVersion};
+}
+function knowledgeModelsForClient(db){
+  return ['kaka-chat','kaka-code'].flatMap(id=>{
+    const rt=getKnowledgeAnswerRuntime(db,id);
+    return rt.active?[{id,provider:rt.provider,provider_label:rt.label,upstream_model:rt.upstreamModel,binding_version:rt.bindingVersion,
+      answer_path:'/api/org/knowledge/answer',meeting_answer_path:'/api/org/knowledge/answer/meetings/:meetingId'}]:[];
+  });
+}
+
 function visionModelForClient(db){
   const rt=getVisionRuntime(db);if(!rt.active)return null;
   return {id:VISION_SLOT,modality:'vision',label:`kaka-vision · ${rt.label} · ${rt.upstreamModel}`,provider:rt.provider,provider_label:rt.label,upstream_model:rt.upstreamModel,demo:false,binding_version:rt.bindingVersion,
@@ -584,8 +606,8 @@ export function runtimeConfigForClient(db) {
   const upstreamModelOf = (m) => m.upstream_model || p.upstream_model || def.defaultUpstream || '';
   const active = Boolean(p.enabled && p.apiKey && models.some(m => upstreamModelOf(m)));
   const local = { id: LOCAL_MODEL_ID, label: 'kaka-local', provider: 'local', description: '本地离线演示模型（不联网、不消耗外部 API）', demo: true, supports_thinking: false, reasoning_efforts: [] };
-  const namedModels=namedCodeModels(db),visionModel=visionModelForClient(db);
-  if (!active) return { mode: 'demo', provider: 'local', default_model: LOCAL_MODEL_ID, models: [local], allow_demo_fallback: true, gateway_path: '/api/org/ai/hermes/v1', provider_configured: Boolean(p.apiKey), named_models:namedModels,vision_model:visionModel };
+  const namedModels=namedCodeModels(db),visionModel=visionModelForClient(db),knowledgeModels=knowledgeModelsForClient(db);
+  if (!active) return { mode: 'demo', provider: 'local', default_model: LOCAL_MODEL_ID, models: [local], allow_demo_fallback: true, gateway_path: '/api/org/ai/hermes/v1', provider_configured: Boolean(p.apiKey), named_models:namedModels,vision_model:visionModel,knowledge_models:knowledgeModels };
   const chosen = models.find(m => m.name === p.default_model && upstreamModelOf(m)) ? p.default_model : models.find(m => upstreamModelOf(m)).name;
   const realModels = models.filter(m => upstreamModelOf(m)).map(m => {
     const um = upstreamModelOf(m); const supportsThinking = provider === DEEPSEEK && modelSupportsThinking(um);
@@ -594,7 +616,7 @@ export function runtimeConfigForClient(db) {
       description: `${p.label} 真实模型（${um}）· 云端代理转发`, demo: false };
   });
   const options = p.allow_demo_fallback ? [...realModels, local] : realModels;
-  return { mode: provider, provider, provider_label: p.label, default_model: chosen, upstream_model: upstreamModelOf(models.find(m => m.name === chosen)), models: options, allow_demo_fallback: Boolean(p.allow_demo_fallback), gateway_path: '/api/org/ai/hermes/v1', provider_configured: true, named_models:namedModels,vision_model:visionModel };
+  return { mode: provider, provider, provider_label: p.label, default_model: chosen, upstream_model: upstreamModelOf(models.find(m => m.name === chosen)), models: options, allow_demo_fallback: Boolean(p.allow_demo_fallback), gateway_path: '/api/org/ai/hermes/v1', provider_configured: true, named_models:namedModels,vision_model:visionModel,knowledge_models:knowledgeModels };
 }
 
 /** 真实对话代理内部使用：仅返回当前选择且可用的供应商及解密 Key，绝不交给客户端。 */

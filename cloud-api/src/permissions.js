@@ -2,10 +2,10 @@
 import { row, run, now } from './db.js';
 import { HttpError } from './crud.js';
 
-const own = ['class.read','meeting.read','usage.read','course.read','work.read','work.manage','ai.use','assignment.read'];
+const own = ['class.read','meeting.read','usage.read','course.read','work.read','work.manage','ai.use','assignment.read','knowledge.search'];
 const teaching = ['class.manage','meeting.manage','course.prepare','work.review','training.read','material.read','report.read'];
-const orgManagement = ['account.manage','org.read','course.manage','billing.manage','billing.read','hackathon.review','notify.manage','audit.read','org.settings'];
-const platformManagement = ['org.manage','org.read','account.manage','course.read','course.manage','work.read','work.review','ai.manage','billing.manage','billing.read','training.read','material.read','report.read','hackathon.review','notify.manage','audit.read','platform.manage','material.manage','usage.read'];
+const orgManagement = ['account.manage','org.read','course.manage','billing.manage','billing.read','hackathon.review','notify.manage','audit.read','org.settings','knowledge.manage'];
+const platformManagement = ['org.manage','org.read','account.manage','course.read','course.manage','work.read','work.review','ai.manage','billing.manage','billing.read','training.read','material.read','report.read','hackathon.review','notify.manage','audit.read','platform.manage','material.manage','usage.read','knowledge.manage'];
 export const ROLE_PERMISSIONS = Object.freeze({
   platform_admin: Object.freeze(platformManagement),
   org_admin: Object.freeze([...own, ...teaching, ...orgManagement]),

@@ -2,6 +2,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Icon } from '../components/Icons.jsx';
 import Mascot from '../components/Mascot.jsx';
 import VisionTool from './VisionTool.jsx';
+import KnowledgeTool from './KnowledgeTool.jsx';
+import {knowledgeAccess,knowledgeModelFor} from '../knowledge-references.mjs';
 import { cloudRequest, k } from '../cloud.js';
 import { canUseWork } from '../session-access.mjs';
 import {classroomSyncFields,workMatchesClassroom,initialDraftFor,requestProjectMedia,requestWorkspaceCloud} from '../classroom-work.mjs';
@@ -67,6 +69,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
   const [materialsOpen, setMaterialsOpen] = useState(false);
   const [mediaTool, setMediaTool] = useState(null);
   const [visionTool,setVisionTool]=useState(null);
+  const [knowledgeTool,setKnowledgeTool]=useState(null);
   const [mediaPrompt, setMediaPrompt] = useState('');
   const [mediaModel, setMediaModel] = useState(null);
   const [mediaModelsLoading, setMediaModelsLoading] = useState(false);
@@ -107,6 +110,9 @@ export default function Workspace({ user, session, access, notify, engine, onMod
   const unavailableMessage=engine?.modelError||'编程模型 kaka-code 当前不可用，请刷新或主动重新选择模型。';
   const activeModel=matchedActive||(activeModelUnavailable?{id:activeModelId,provider:engine?.provider,upstream_model:engine?.upstreamModel,named:true}:modelOptions[0]);
   const activeIsDemo = !activeModelUnavailable&&(activeModel.demo || activeModel.provider === 'local');
+  const knowledgeAllowed=knowledgeAccess(session);
+  const knowledgeModel=access.ai?knowledgeModelFor(engine,activeModelId,activeModel):null;
+  const knowledgeModelKey=knowledgeModel?[knowledgeModel.id,knowledgeModel.provider,knowledgeModel.upstream_model,knowledgeModel.binding_version].join(':'):'readonly:'+activeModelId+':'+String(engine?.upstreamModel||'');
   const modelShort = activeModelUnavailable?'kaka-code（不可用）':activeIsDemo?'kaka-local':activeModelId==='kaka-code'?`kaka-code · ${activeModel.upstream_model||'编程模型'}`:(activeModel.upstream_model||activeModelId);
   const activeProviderLabel = activeIsDemo ? '本地演示' : (PROVIDER_LABELS[activeModel.provider || engine?.provider] || '云端');
   const modelFooter = activeModelUnavailable?`${unavailableMessage} 不会自动切换模型。`:activeIsDemo ? 'kaka-local 本地演示模型 · 不联网，不调用外部 API' : `${modelShort} · 经咔咔云端网关调用 ${activeProviderLabel}，按${activeModel.provider === 'doubao' ? '用量' : 'token'}结算机构积分`;
@@ -476,7 +482,14 @@ export default function Workspace({ user, session, access, notify, engine, onMod
     finally { setRefreshingModels(false); }
   }
 
+  function openKnowledgeTool(){
+    const cur=projectRef.current?.meta;
+    if(!knowledgeAllowed||!cur||opening||loading||cur.id!==currentIdRef.current||!Number.isSafeInteger(session?.epoch)||mediaBusy)return;
+    mediaSeqRef.current++;setMediaTool(null);setVisionTool(null);setPlusOpen(false);setModelOpen(false);setMaterialsOpen(false);
+    setKnowledgeTool({projectId:cur.id,projectTitle:cur.title,epoch:session.epoch,initialQuestion:draft});
+  }
   function openVisionTool(){
+    setKnowledgeTool(null);
     const cur=projectRef.current?.meta;
     if(!access.ai||!engine?.visionModel||!cur||opening||loading||cur.id!==currentIdRef.current||!Number.isSafeInteger(session?.epoch))return;
     if(mediaBusy)return;
@@ -485,7 +498,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
   }
 
   async function openMediaTool(kind, label, noun) {
-    setVisionTool(null);
+    setVisionTool(null);setKnowledgeTool(null);
     if(!access.ai){notify('当前账号没有 AI 创作权限，请联系机构管理员。','error');return;}
     const seq = ++mediaSeqRef.current;
     const slot = kind === 'audio' ? 'kaka-voice' : `kaka-${kind}`;
@@ -611,7 +624,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
     const seq=++openSeqRef.current;
     const current=()=>mountedRef.current&&seq===openSeqRef.current;
     // 切换作品后，旧媒体对话框/轮询不再作用于新作品。
-    mediaSeqRef.current++;setMediaTool(null);setVisionTool(null);setMediaBusy(false);
+    mediaSeqRef.current++;setMediaTool(null);setVisionTool(null);setKnowledgeTool(null);setMediaBusy(false);
     if (runningRef.current) await stopActive(true);
     if (isRunBusy(runRef.current)) {
       const oldRun = runRef.current;
@@ -967,6 +980,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
                     <button type="button" key={label} className="km-tool-btn" onClick={() => openMediaTool(kind, label, noun)}><Icon name={icon} size={15} />{label}</button>
                   ))}
                   <button type="button" className="km-tool-btn" aria-label="图片理解" disabled={!engine?.visionModel||!project?.meta?.id||opening||loading||!Number.isSafeInteger(session?.epoch)} title={engine?.visionModel?'只理解明确选择的一张图片':'图片理解尚未配置，请刷新模型目录或联系老师'} onClick={openVisionTool}><Icon name="eye" size={15}/>图片理解{!engine?.visionModel?'（未开通）':''}</button>
+                  {knowledgeAllowed&&<button type="button" className="km-tool-btn" aria-label="知识库" disabled={!project?.meta?.id||opening||loading||!Number.isSafeInteger(session?.epoch)} title="检索授权知识、明确选择引用片段" onClick={openKnowledgeTool}><Icon name="book" size={15}/>知识库</button>}
                 </div>
                 <div className={`km-composer ${runningHere ? 'is-running' : ''}`}>
                   {plusOpen && (
@@ -1058,7 +1072,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
                   </div>
                 </div>
                 <div className="km-composer-foot"><span>{activeModelUnavailable?<Icon name="alert" size={13}/>:<i className="km-dot green" />}{activeModelUnavailable?'所选模型不可用':'由 Hermes Agent 驱动'}</span><span>·</span><span>{modelFooter}</span></div>
-              </div>:<div className="km-permission-note"><p className="km-input-hint">当前账号未开通 AI 创作权限。可继续编辑和预览本机作品，请联系机构管理员。</p></div>}
+              </div>:<div className="km-permission-note"><p className="km-input-hint">当前账号未开通 AI 创作权限。可继续编辑和预览本机作品，请联系机构管理员。</p>{knowledgeAllowed&&<button type="button" className="km-tool-btn" aria-label="知识库" disabled={!project?.meta?.id||opening||loading||!Number.isSafeInteger(session?.epoch)} onClick={openKnowledgeTool}><Icon name="book" size={15}/>知识库（只读）</button>}</div>}
             </div>
           ) : stage === 'preview' ? (
             <div className="km-preview-stage">
@@ -1172,6 +1186,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
         </div>
       </aside>
 
+      {knowledgeAllowed&&knowledgeTool&&knowledgeTool.projectId===meta.id&&knowledgeTool.epoch===session?.epoch&&<KnowledgeTool key={knowledgeTool.epoch+':'+knowledgeTool.projectId+':'+knowledgeModelKey} session={session} projectId={knowledgeTool.projectId} projectTitle={knowledgeTool.projectTitle} initialQuestion={knowledgeTool.initialQuestion} model={knowledgeModel} notify={notify} onModelChange={onModelChange} onClose={()=>setKnowledgeTool(null)}/>}
       {access.ai&&visionTool&&visionTool.projectId===meta.id&&visionTool.epoch===session?.epoch&&<VisionTool key={visionTool.epoch+':'+visionTool.projectId} session={session} projectId={visionTool.projectId} projectTitle={visionTool.projectTitle} notify={notify} onClose={()=>setVisionTool(null)}/>}
       {access.ai && mediaTool && (
         <div className="km-modal-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) closeMediaTool(); }}>

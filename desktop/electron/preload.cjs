@@ -48,6 +48,7 @@ contextBridge.exposeInMainWorld('kaka', {
     setCloud: invoke('projects:setCloud'),
     readSnapshot: invoke('projects:read-snapshot'),
   },
+  agent: { send: invoke('agent:send') },
   engine: {
     status: invoke('engine:status'),
     start: invoke('engine:start'),
