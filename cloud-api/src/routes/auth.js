@@ -3,9 +3,10 @@ import { rows, row, run, now, tx } from '../db.js';
 import { guard, hashPassword, verifyPassword, signToken, publicUser, randomCode, TOKEN_TTL_SECONDS, validNewPassword, sessionCapabilities, isUnsafeProductionPassword } from '../auth.js';
 import { HttpError } from '../crud.js';
 import { identityError, auditAction } from '../permissions.js';
+import { registerSmsRoutes } from './sms.js';
 
 const failures = new Map();
-const SMS_PURPOSES = new Set(['login', 'bind', 'reset']);
+
 
 export default async function authRoutes(app, { db }) {
   app.post('/api/auth/login', async (req, reply) => {
@@ -69,60 +70,7 @@ export default async function authRoutes(app, { db }) {
     return { ok: true, requires_relogin: true };
   });
 
-  app.post('/api/auth/sms/send', async (req) => {
-    const { phone, purpose = 'bind' } = req.body || {};
-    if (process.env.NODE_ENV === 'production') throw new HttpError(503,'短信服务未接入，请联系管理员','sms_unavailable');
-    if (!/^1\d{10}$/.test(String(phone || ''))) throw new HttpError(400, '手机号格式不正确', 'invalid_phone');
-    if (!SMS_PURPOSES.has(purpose)) throw new HttpError(400, '不支持的验证码用途', 'invalid_purpose');
-    if (purpose === 'reset') {
-      const u = row(db, 'SELECT id FROM users WHERE phone = ?', [phone]);
-      if (!u) throw new HttpError(404, '该手机号未注册', 'not_found');
-    }
-    const recent = row(db, "SELECT id FROM sms_codes WHERE phone = ? AND created_at > datetime('now','-60 seconds') LIMIT 1",[phone]);
-    if (recent) throw new HttpError(429,'发送过于频繁，请稍后再试','sms_rate_limit');
-    const code = randomCode(6);
-    const expires = new Date(Date.now() + 5 * 60 * 1000).toISOString();
-    run(db, 'INSERT INTO sms_codes (phone, code, purpose, expires_at, used, created_at) VALUES (?,?,?,?,0,?)', [phone, code, purpose, expires, now()]);
-    const mode = row(db, "SELECT value_json FROM platform_settings WHERE key = 'sms.mode'")?.value_json || '"dev"';
-    // 开发/演示环境不真实发送短信，验证码随响应返回（上线需接入短信服务并关闭 dev_code 回显）
-    return { ok: true, mode: JSON.parse(mode), dev_code: code, expires_in: 300 };
-  });
-
-  const consumeCode = (phone, code, purpose) => {
-    if (process.env.NODE_ENV === 'production') throw new HttpError(503,'短信服务未接入，请联系管理员','sms_unavailable');
-    const rec = row(db, 'SELECT * FROM sms_codes WHERE phone = ? AND purpose = ? AND used = 0 ORDER BY id DESC LIMIT 1', [phone, purpose]);
-    if (!rec || rec.code !== String(code || '') || new Date(rec.expires_at).getTime() < Date.now()) {
-      throw new HttpError(400, '验证码错误或已过期', 'invalid_code');
-    }
-    if (!run(db, 'UPDATE sms_codes SET used = 1 WHERE id = ? AND used = 0', [rec.id]).changes) throw new HttpError(400,'验证码已使用','invalid_code');
-  };
-
-  app.post('/api/auth/password/reset', async (req) => {
-    const { phone, code, new_password } = req.body || {};
-    if (!validNewPassword(new_password)) throw new HttpError(400, '新密码不符合长度或强度要求', 'weak_password');
-    tx(db,()=>{
-      consumeCode(phone, code, 'reset');
-      const u = row(db, 'SELECT * FROM users WHERE phone = ?', [phone]);
-      if (!u) throw new HttpError(404, '该手机号未注册', 'not_found');
-      const invalid = identityError(db,u); if (invalid) throw new HttpError(403,invalid.message,invalid.code);
-      run(db, 'UPDATE users SET password_hash = ?, token_version = token_version + 1 WHERE id = ?', [hashPassword(new_password), u.id]);
-      auditAction(db,{user:u},{action:'auth.password.reset',target_type:'user',target_id:u.id});
-    });
-    return { ok: true };
-  });
-
-  app.post('/api/auth/phone/bind', { preHandler: guard(db) }, async (req) => {
-    const { phone, code } = req.body || {};
-    if (!/^1\d{10}$/.test(String(phone || ''))) throw new HttpError(400, '手机号格式不正确', 'invalid_phone');
-    const taken = row(db, 'SELECT id FROM users WHERE phone = ? AND id <> ?', [phone, req.user.id]);
-    if (taken) throw new HttpError(409, '该手机号已被其他账号使用', 'phone_taken');
-    tx(db,()=>{
-      consumeCode(phone, code, 'bind');
-      run(db, 'UPDATE users SET phone = ?, token_version=token_version+1 WHERE id = ?', [phone, req.user.id]);
-      auditAction(db,req,{action:'auth.phone.bind',target_type:'user',target_id:req.user.id});
-    });
-    return { ok: true, phone };
-  });
+  registerSmsRoutes(app,db);
 
   app.post('/api/auth/learn-handoff/redeem', async (req) => {
     const { token } = req.body || {};

@@ -25,7 +25,7 @@ export function toQuery(params = {}) {
 }
 
 const invalidIdentityCodes = new Set(['org_disabled','account_disabled','invalid_identity','no_org','session_revoked']);
-function apiErrorForResponse(status,payload,path) {
+function apiErrorForResponse(status,payload,path,retryAfterHeader) {
   const code=payload?.error?.code || '';
   const original=payload?.error?.message || payload?.message || '';
   const identityInvalid=status===403&&invalidIdentityCodes.has(code);
@@ -36,7 +36,9 @@ function apiErrorForResponse(status,payload,path) {
     auth.notice=identityInvalid?(original||'账号或所属机构不可用，请联系管理员。'):'登录状态已失效，请重新登录。';
     window.dispatchEvent(new CustomEvent('kaka:unauthorized'));
   }
-  return new ApiError(message,status,code);
+  const error=new ApiError(message,status,code);
+  const retryAfter=Number(retryAfterHeader);if(typeof retryAfterHeader==='string'&&/^\d+$/.test(retryAfterHeader)&&Number.isSafeInteger(retryAfter)&&retryAfter>0&&retryAfter<=86400)error.retryAfter=retryAfter;
+  return error;
 }
 /** path 以 / 开头、不含 /api 前缀，如 '/org/accounts?role=student' */
 export async function api(path, { method = 'GET', body, signal } = {}) {
@@ -54,7 +56,7 @@ export async function api(path, { method = 'GET', body, signal } = {}) {
   const isJson = ct.includes('application/json');
   let payload = null;
   if (isJson) { try { payload = await res.json(); } catch { payload = null; } }
-  if (!res.ok) throw apiErrorForResponse(res.status,payload,path);
+  if (!res.ok) throw apiErrorForResponse(res.status,payload,path,res.headers.get('Retry-After'));
   return isJson ? payload : payload ?? res;
 }
 
@@ -62,7 +64,7 @@ export async function downloadFile(path, filename) {
   const headers = {};
   if (auth.token) headers.Authorization = `Bearer ${auth.token}`;
   const res = await fetch(`/api${path}`, { headers });
-  if (!res.ok) {let payload=null;try{payload=await res.json();}catch{/* 非 JSON 响应 */}throw apiErrorForResponse(res.status,payload,path);}
+  if (!res.ok) {let payload=null;try{payload=await res.json();}catch{/* 非 JSON 响应 */}throw apiErrorForResponse(res.status,payload,path,res.headers.get('Retry-After'));}
   const blob = await res.blob();
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');

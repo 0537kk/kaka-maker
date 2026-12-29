@@ -61,7 +61,7 @@ function migrateRbac(db) {
   db.exec('BEGIN IMMEDIATE');
   try {
     const version = Number(db.prepare('PRAGMA user_version').get().user_version);
-    if (version > 7) throw new Error('数据库版本超出当前服务端支持范围');
+    if (version > 8) throw new Error('数据库版本超出当前服务端支持范围');
     db.exec(fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8'));
     if (version === 0) {
       const columns = new Set(db.prepare('PRAGMA table_info(handoffs)').all().map(c => c.name));
@@ -152,6 +152,12 @@ function migrateRbac(db) {
       db.exec("UPDATE asr_config SET enabled=0,compatible_confirmed=0,revision=revision+1 WHERE enabled<>0 OR compatible_confirmed<>0");
       db.exec("UPDATE ai_models SET enabled=0,is_default=0 WHERE name='kaka-asr'");
       db.exec('PRAGMA user_version = 7');
+    }
+    if(version<8){
+      // Retire pre-HMAC demonstration codes; never accept legacy plaintext.
+      db.exec("UPDATE sms_codes SET code=NULL,used=1 WHERE code IS NOT NULL OR used IS NOT 1");
+      db.exec("UPDATE sms_challenges SET status='superseded',code_digest=NULL WHERE status IN ('pending','sent')");
+      db.exec('PRAGMA user_version = 8');
     }
     db.exec('COMMIT');
   } catch (err) {

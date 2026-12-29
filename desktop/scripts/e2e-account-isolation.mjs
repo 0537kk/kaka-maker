@@ -22,6 +22,7 @@ const temp=fs.mkdtempSync('/tmp/kaka-account-isolation-');
 const userData=path.join(temp,'userdata'), cloudData=path.join(temp,'cloud'), home=path.join(temp,'home'), tmp=path.join(temp,'tmp');
 for(const dir of [userData,cloudData,home,tmp])fs.mkdirSync(dir,{recursive:true});
 process.env.NODE_ENV='test';
+if(process.env.KAKA_E2E_SMS){process.env.KAKA_SMS_MODE='dev';process.env.KAKA_SMS_OTP_SECRET=crypto.randomBytes(32).toString('hex');}
 process.env.KAKA_DATA_DIR=cloudData;
 process.env.KAKA_DB=path.join(cloudData,'rbac.sqlite');
 process.env.KAKA_JWT_SECRET=crypto.randomBytes(32).toString('hex');
@@ -59,7 +60,7 @@ try {
     const id=insertRow(db,'users',{phone:account,name:'Synthetic '+role+' '+i,role,org_id:org,status:'active',password_hash:hashPassword(password)});
     return {account,id,org,role};
   };
-  const a=add(orgA),b=add(orgA),c=add(orgB),platform=add(null,'platform_admin');
+  const a=add(orgA),b=add(orgA),c=add(orgB),platform=add(null,'platform_admin'),recoveryUser=add(orgB);
   app=await buildApp({db,cloudDir:path.join(cloudData,'files')});
   let blockedAiCalls=0;
   // Deliberately expose a restricted test capability subset, while all auth, data and
@@ -115,6 +116,21 @@ try {
   assert.equal((await info()).paths.projects,null);
   assert.equal((await call('list')).ok,false);
   pass('未验证身份没有工作区路径且IPC拒绝');
+  if(process.env.KAKA_E2E_SMS){
+    // Explicit dev SMS service; this synthetic number will never receive a real message.
+    const rec=await page.evaluate(()=>window.kaka.auth.recoveryStatus());assert.ok(rec.ok);assert.equal(rec.data.mode,'dev');assert.equal(rec.data.reset_available,true);
+    const sent=await page.evaluate(phone=>window.kaka.auth.sendResetCode({phone}),recoveryUser.account);assert.ok(sent.ok,sent.error?.message);assert.match(sent.data.dev_code,/^\d{6}$/);
+    const candidate='FixtureNew-'+crypto.randomBytes(10).toString('base64url');
+    const resetArgs={phone:recoveryUser.account,code:sent.data.dev_code,new_password:candidate,challenge_id:sent.data.challenge_id};
+    const invalid=await page.evaluate(args=>window.kaka.auth.resetPassword({...args,challenge_id:'invalid-challenge'}),resetArgs);assert.equal(invalid.ok,false);
+    const changed=await page.evaluate(args=>window.kaka.auth.resetPassword(args),resetArgs);assert.ok(changed.ok,changed.error?.message);
+    assert.equal((await info()).paths.projects,null);
+    const previous=await page.evaluate(({account,password})=>window.kaka.auth.login({account,password}),{account:recoveryUser.account,password});assert.equal(previous.ok,false);
+    const valid=await page.evaluate(({account,password})=>window.kaka.auth.login({account,password}),{account:recoveryUser.account,password:candidate});assert.ok(valid.ok);
+    const inSession=await page.evaluate(phone=>window.kaka.auth.sendResetCode({phone}),recoveryUser.account);assert.equal(inSession.ok,false);
+    await logout();
+    pass('真实Electron专用找回密码IPC：测试验证码、旧挑战拒绝、重置不自动登录及登录态禁止');
+  }
   await login(a);
   const aRoot=scopeFor(await info(),a);
   assert.ok(!(await list()).some(x=>x.id===legacyId));

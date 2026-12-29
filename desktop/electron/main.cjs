@@ -21,6 +21,7 @@ const {ROOT:SHARE_ROOT,CAP:SHARE_CAP,MAX_SHARE_PNG,SHARE_PNG_PREFIX,assertOwnedW
 const {listCheckpoints,createCheckpoint,previewCheckpoint,restoreCheckpoint,hasPendingCheckpointRecovery,recoverCheckpointRestore,recoverAccountCheckpoints}=require('./checkpoint-storage.cjs');
 const {EDUCATION_LIMITS,NATIVE_LIMITS,readBoundedSource,buildPythonLaunch,minimalPythonEnv,ManagedPythonRun}=require('./python-execution.cjs');
 const {CHAT_ARCHIVE_LIMITS,encodeCurrentMessages,currentChatState,readCurrentChat,listChatArchives,readChatArchive,startNewChat,hasPendingChatArchive,recoverChatArchive,recoverAccountChatArchives}=require('./chat-archives.cjs');
+const recovery=require('./password-recovery.cjs');
 
 const APP_ROOT = path.join(__dirname, '..');
 const RENDERER_DIST = path.join(APP_ROOT, 'dist');
@@ -75,6 +76,8 @@ let session = { token: null, user: null, org: null };
 let sessionVerified = false;
 let sessionEpoch=0;
 let authOperation=0;
+const loginTransitions=new Set();
+let recoveryOperation=null,recoveryChallenge=null;
 let runtimeDrain=Promise.resolve();
 const retiredRuntimes=new Set(),retiringRuntimePromises=new Map();
 let deferredRuntime=false,deferredRuntimeStage='下次创作将启动新会话';
@@ -381,6 +384,7 @@ function restoreSession() {
   } catch { try { fs.rmSync(sessionFile(), { force: true }); } catch { /* ignore */ } }
 }
 function clearSession() {
+  recoveryChallenge=null;
   sessionVerified = false;
   activeAccount=null;projectsRoot=null;
   sessionEpoch+=1;activeRunProject=null;activationSequence++;activationPending=null;usedRunIds.clear();
@@ -670,7 +674,7 @@ function applyVerifiedMe(me) {
 // ---------------------------------------------------------------------------
 // 云端代理（渲染层永远拿不到 token；所有请求经主进程带鉴权头）
 // ---------------------------------------------------------------------------
-async function cloudFetch(method, apiPath, body, timeoutMs = 20000, authToken = undefined, {noRedirect=false}={}) {
+async function cloudFetch(method, apiPath, body, timeoutMs = 20000, authToken = undefined, {noRedirect=false,includeRetryAfter=false}={}) {
   const requestEpoch=sessionEpoch;
   const m = String(method || 'GET').toUpperCase();
   if (!['GET', 'POST', 'PUT', 'DELETE'].includes(m)) throw new Error('不支持的请求方法');
@@ -694,9 +698,84 @@ async function cloudFetch(method, apiPath, body, timeoutMs = 20000, authToken = 
   if (!res.ok) {
     const error = parsed && typeof parsed === 'object' && parsed.error ? parsed.error : { message: (typeof parsed === 'string' && parsed) || `云端请求失败（HTTP ${res.status}）`, code: 'http_error' };
     if (requestToken && requestToken===session.token && requestEpoch===sessionEpoch && sessionFailure({status:res.status,error},p.split('?')[0])) expireSession({status:res.status,error});
-    return { ok: false, status: res.status, error };
+    const retryHeader=includeRetryAfter?res.headers?.get('retry-after'):null;
+    const retry=typeof retryHeader==='string'&&/^\d{1,5}$/.test(retryHeader)?Number(retryHeader):0;
+    return { ok: false, status: res.status, error, ...(retry>0&&retry<=86400?{retry_after:retry}:{}) };
   }
   return { ok: true, status: res.status, data: parsed };
+}
+
+// ---------------------------------------------------------------------------
+// Anonymous SMS password recovery. These fixed endpoints are separate from
+// authenticated cloud IPC. Capture both anonymous session and login sequence;
+// never let a delivered challenge or result cross a new account transition.
+function anonymousRecovery(){
+  if(session.token||session.user||sessionVerified||activeAccount||loginTransitions.size)
+    throw recovery.recoveryError('recovery_active_session','有现存或正在验证的登录会话。请先退出旧会话，再找回密码。',409);
+  const transport=recovery.transport(API_BASE,app.isPackaged,process.env.NODE_ENV);
+  if(!transport.safe)throw recovery.recoveryError('recovery_unavailable','密码恢复需要 HTTPS 云端服务或本机开发地址。请联系管理员。',503);
+  return {epoch:sessionEpoch,authOperation,transport};
+}
+function sameAnonymousRecovery(op){
+  return op.epoch===sessionEpoch&&op.authOperation===authOperation&&!session.token&&!session.user&&!sessionVerified&&!activeAccount&&!loginTransitions.size;
+}
+function ensureAnonymousRecovery(op){
+  if(!sameAnonymousRecovery(op))throw recovery.recoveryError('session_changed','登录会话已变更，旧请求已丢弃。',409);
+}
+async function readRecoveryStatus(op){
+  ensureAnonymousRecovery(op);
+  const r=await cloudFetch('GET',recovery.ROUTES.status,undefined,10000,null,{noRedirect:true});
+  ensureAnonymousRecovery(op);
+  if(!r.ok)return recovery.remoteFailure(r);
+  return {ok:true,data:recovery.normalizeStatus(r.data?.data,op.transport.devVisible)};
+}
+async function recoveryStatus(input){
+  let op;
+  try{
+    if(input!==undefined)throw recovery.recoveryError('invalid_recovery_request','短信状态查询不接收账号或其他参数。');
+    op=anonymousRecovery();return await readRecoveryStatus(op);
+  }catch(e){return op&&!sameAnonymousRecovery(op)?changedSession():recovery.failure(e);}
+}
+async function recoveryRequest(action,input){
+  let op;
+  try{
+    // Validate shape before network access: only purpose=reset and the
+    // exact original challenge/phone can reach these routes.
+    const body=action==='send'?recovery.sendPayload(input):recovery.resetPayload(input);
+    op={...anonymousRecovery(),action};
+    if(recoveryOperation)throw recovery.recoveryError('recovery_busy','上一次验证码或密码恢复请求仍在处理，请稍候。',409);
+    recoveryOperation=op;
+    const now=Date.now(),prior=recoveryChallenge;
+    if(action==='send'&&prior?.phone===body.phone&&prior.epoch===op.epoch&&prior.authOperation===op.authOperation&&prior.retryAt>now)
+      throw recovery.recoveryError('sms_rate_limit','请求过于频繁，请稍后再试。',429,Math.ceil((prior.retryAt-now)/1000));
+    if(action==='reset'&&(!prior||prior.phone!==body.phone||prior.id!==body.challenge_id||prior.epoch!==op.epoch||
+       prior.authOperation!==op.authOperation||prior.expiresAt<=now))
+      throw recovery.recoveryError('invalid_code','本次验证码挑战无效或已过期，请重新获取。');
+    const r=await readRecoveryStatus(op);
+    if(!r.ok)return r;
+    const status=r.data;
+    if(!status.reset_available)throw recovery.recoveryError('sms_unavailable',status.mode==='dev'?'当前为开发演示短信，正式桌面不会显示演示验证码。请联系管理员。':'短信服务未启用或暂不可用，请联系机构管理员。',503);
+    if(action==='reset'&&(prior.mode!==status.mode||prior.expiresAt<=Date.now()))
+      throw recovery.recoveryError('invalid_code','验证码挑战已过期或短信通道发生变化，请重新获取。');
+    if(action==='reset'&&body.new_password.length<(status.development?6:10))
+      throw recovery.recoveryError('weak_password','新密码不符合长度要求，请设置至少 10 位的安全密码。');
+    ensureAnonymousRecovery(op);
+    const reply=await cloudFetch('POST',action==='send'?recovery.ROUTES.send:recovery.ROUTES.reset,body,20000,null,{noRedirect:true,includeRetryAfter:true});
+    ensureAnonymousRecovery(op);
+    if(!reply.ok)return recovery.remoteFailure(reply);
+    if(action==='send'){
+      const data=recovery.normalizeChallenge(reply.data,status),issued=Date.now();
+      recoveryChallenge={id:data.challenge_id,phone:body.phone,mode:data.mode,epoch:op.epoch,authOperation:op.authOperation,expiresAt:issued+data.expires_in*1000,retryAt:issued+data.retry_after*1000};
+      return {ok:true,data};
+    }
+    if(reply.data?.ok!==true||reply.data?.requires_relogin!==true)
+      throw recovery.recoveryError('recovery_unavailable','重置结果未获确认。请返回登录或联系管理员，避免重复提交。',503);
+    recoveryChallenge=null;
+    // Successful password reset is not a login; never adopt returned tokens
+    // or display arbitrary account/vendor data.
+    return {ok:true,data:{ok:true,requires_relogin:true}};
+  }catch(e){return op&&!sameAnonymousRecovery(op)?changedSession():recovery.failure(e);}
+  finally{if(recoveryOperation===op)recoveryOperation=null;}
 }
 
 // ---------------------------------------------------------------------------
@@ -1395,10 +1474,15 @@ function registerIpc() {
   });
 
   // ---- auth ----
+  ipcMain.handle('auth:recovery-status',(_e,input)=>recoveryStatus(input));
+  ipcMain.handle('auth:send-reset-code',(_e,input)=>recoveryRequest('send',input));
+  ipcMain.handle('auth:reset-password',(_e,input)=>recoveryRequest('reset',input));
   ipcMain.handle('auth:login', async (_e, payload = {}) => {
     const account=String(payload.account||'').trim(),password=String(payload.password||'');
     if(!account||!password)return {ok:false,error:{message:'请输入账号和密码'}};
-    const operation=++authOperation;
+    if(recoveryOperation?.action==='reset')return recovery.failure(recovery.recoveryError('recovery_busy','密码重置请求仍在确认，请等待结果后再登录。',409));
+    const operation=++authOperation;loginTransitions.add(operation);
+    try{
     clearSession();
     const epoch=sessionEpoch,stoppedPython=pythonRunDrain;
     // 身份即将切换，先分离旧网关。即使两个账号都用本地演示也要重建运行上下文。
@@ -1424,6 +1508,7 @@ function registerIpc() {
     if(!current()||session.token!==token||!sessionVerified)return changedSession();
     const selected=effectiveModelConfig();
     return {ok:true,user:session.user,org:session.org,capabilities:session.user.capabilities,session_epoch:epoch,storage:storageSummary(),mode:selected.mode,model:selected.id,modelLabel:realModelLabel(selected)};
+    }finally{loginTransitions.delete(operation);}
   });
   ipcMain.handle('auth:me', async () => {
     const token=session.token,epoch=sessionEpoch,operation=authOperation;
@@ -1470,6 +1555,8 @@ function registerIpc() {
     let endpoint;
     try{endpoint=decodeURIComponent(new URL(String(apiPath),'http://localhost').pathname).replace(/\/+$/,'');}
     catch{return {ok:false,status:400,error:{code:'invalid_path',message:'接口地址不正确。'}};}
+    // URL canonicalization can resolve encoded dot segments outside /api/org/.
+    if(!endpoint.startsWith('/api/org/')||endpoint.split('/').some(part=>part==='.'||part==='..')||endpoint.includes('\\'))return {ok:false,status:403,error:{code:'forbidden',message:'桌面云端代理仅允许机构接口。'}};
     if(String(method).toUpperCase()==='POST'&&(endpoint===WORK_ROOT||/^\/api\/org\/cloud\/works\/[1-9]\d*\/(?:revisions|publish|unpublish)$/.test(endpoint)))
       return leasedCloudWrite(endpoint,body,projectId,expectedEpoch,lockId);
     // RAG answers must use the project/session-bound agent bridge, not a

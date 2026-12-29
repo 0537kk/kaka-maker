@@ -11,6 +11,9 @@ contextBridge.exposeInMainWorld('kaka', {
   },
   auth: {
     login: invoke('auth:login'),
+    recoveryStatus:invoke('auth:recovery-status'),
+    sendResetCode:invoke('auth:send-reset-code'),
+    resetPassword:invoke('auth:reset-password'),
     me: invoke('auth:me'),
     logout: invoke('auth:logout'),
     onInvalidated(handler) {

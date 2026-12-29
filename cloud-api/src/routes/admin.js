@@ -7,6 +7,7 @@ import { payRechargeOrder } from '../billing.js';
 import { publicProviderConfig, saveProviderConfig, saveModelBinding, testProviderConnection, discoverProviderModels, ensureProvider, validateCodePrice } from '../ai-provider.js';
 
 import {publicAsrConfig,saveAsrConfig} from '../asr-service.js';
+import {publicSmsStatus} from '../sms-service.js';
 
 export default async function adminRoutes(app, { db }) {
   const admin = guard(db, ['platform_admin'], 'platform.manage');
@@ -252,7 +253,8 @@ export default async function adminRoutes(app, { db }) {
   // ---------- 平台设置（计费系数 / 短信 / 支付模式等） ----------
   app.get('/api/admin/settings', { preHandler: admin }, async () => {
     const out = {};
-    for (const r of rows(db, 'SELECT * FROM platform_settings')) out[r.key] = parseJson(r.value_json, null);
+    for (const r of rows(db, 'SELECT * FROM platform_settings')) if(!/^sms[._-]/i.test(r.key)) out[r.key] = parseJson(r.value_json, null);
+    out['sms.mode']=publicSmsStatus().mode;
     return { data: out };
   });
   app.put('/api/admin/settings', { preHandler: admin }, async (req) => {
@@ -260,11 +262,12 @@ export default async function adminRoutes(app, { db }) {
     const data = body.settings && typeof body.settings === 'object' ? body.settings : body;
     for (const [k, v] of Object.entries(data)) {
       // ai.mode 由供应商配置（API Key / 启用状态）决定，禁止从通用设置绕过；密钥类字段也不能落明文。
-      if (k === 'ai.mode' || /(api[_-]?key|secret|token)/i.test(k)) continue;
+      if (k === 'ai.mode' || /^sms[._-]/i.test(k) || /(api[_-]?key|secret|token)/i.test(k)) continue;
       run(db, `INSERT INTO platform_settings (key, value_json, updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json, updated_at=excluded.updated_at`, [k, JSON.stringify(v), now()]);
     }
     auditAction(db,req,{action:'platform.settings.update',target_type:'settings'});
-    const out = {}; for (const r of rows(db, 'SELECT * FROM platform_settings')) out[r.key] = parseJson(r.value_json, null);
+    const out = {}; for (const r of rows(db, 'SELECT * FROM platform_settings')) if(!/^sms[._-]/i.test(r.key)) out[r.key] = parseJson(r.value_json, null);
+    out['sms.mode']=publicSmsStatus().mode;
     return { data: out };
   });
 

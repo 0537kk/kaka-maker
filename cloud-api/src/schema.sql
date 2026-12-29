@@ -236,3 +236,22 @@ CREATE TABLE IF NOT EXISTS asr_requests (
  points INTEGER NOT NULL CHECK(points BETWEEN 1 AND 1000000), usage_id INTEGER, created_at TEXT NOT NULL, finished_at TEXT,
  UNIQUE(org_id,user_id,request_id)
 );
+
+-- v8: OTP challenge and verification rate metadata, no raw phone/IP or code.
+CREATE TABLE IF NOT EXISTS sms_challenges (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, challenge_id TEXT NOT NULL UNIQUE,
+ phone_digest TEXT NOT NULL, ip_digest TEXT NOT NULL, purpose TEXT NOT NULL CHECK(purpose IN ('reset','bind')),
+ account_id INTEGER, account_tv INTEGER, account_phone_digest TEXT, mode TEXT NOT NULL CHECK(mode IN ('dev','tencent')),
+ code_digest TEXT, status TEXT NOT NULL CHECK(status IN ('pending','sent','failed','suppressed','used','superseded','locked','expired')),
+ attempts INTEGER NOT NULL DEFAULT 0 CHECK(attempts BETWEEN 0 AND 5), expires_ms INTEGER NOT NULL, created_ms INTEGER NOT NULL, updated_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sms_phone_rate ON sms_challenges(phone_digest,created_ms);
+CREATE INDEX IF NOT EXISTS idx_sms_ip_rate ON sms_challenges(ip_digest,created_ms);
+CREATE INDEX IF NOT EXISTS idx_sms_global_rate ON sms_challenges(created_ms);
+CREATE INDEX IF NOT EXISTS idx_sms_latest ON sms_challenges(phone_digest,purpose,created_ms,id);
+CREATE TABLE IF NOT EXISTS sms_verify_events (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, phone_digest TEXT NOT NULL, ip_digest TEXT NOT NULL, created_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sms_verify_phone ON sms_verify_events(phone_digest,created_ms);
+CREATE INDEX IF NOT EXISTS idx_sms_verify_ip ON sms_verify_events(ip_digest,created_ms);
+CREATE INDEX IF NOT EXISTS idx_sms_verify_global ON sms_verify_events(created_ms);

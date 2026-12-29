@@ -2,6 +2,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import CodeModelPanel from './CodeModelPanel.jsx';
 import AsrConfigPanel from './AsrConfigPanel.jsx';
+import SmsStatusPanel from './SmsStatusPanel.jsx';
 import { INDEPENDENT_MODEL_NAMES, legacySharedIndependentChanges } from './code-model.js';
 import {
   CircleDollarSign, Settings2, Cpu, Save, Plus, Pencil, Trash2, RefreshCw, Activity, Coins, Receipt, Wallet,
@@ -28,15 +29,15 @@ export function SuperBilling() {
   const providerQ = useAsync(() => api('/admin/ai-provider'), []);
   const { orgMap } = useOrgs();
   const [tab, setTab] = useState('models');
-  const [asrRefresh,setAsrRefresh]=useState(0);
-  const [form, setForm] = useState({ name: '', points_per_yuan: 100, region: 80, seat: 90, rate: 60, sms: 'dev', ai: 'demo', notice: '', platformName: '咔咔创客' });
+  const [asrRefresh,setAsrRefresh]=useState(0);const [smsRefresh,setSmsRefresh]=useState(0);
+  const [form, setForm] = useState({ name: '', points_per_yuan: 100, region: 80, seat: 90, rate: 60, ai: 'demo', notice: '', platformName: '咔咔创客' });
   const [saved, setSaved] = useState(false); const [saving, setSaving] = useState(false);
   useEffect(() => {
     const s = settingsQ.data; if (!s) return;
     setForm({
       platformName: s['platform.name'] ?? '咔咔创客', points_per_yuan: s['billing.points_per_yuan'] ?? 100,
       region: Math.round(Number(s['region.warning_ratio'] ?? 0.8) * 100), seat: Math.round(Number(s['seat.warning_ratio'] ?? 0.9) * 100),
-      rate: s['access.rate_limit_default'] ?? 60, sms: s['sms.mode'] ?? 'dev', ai: s['ai.mode'] ?? 'demo', notice: s['platform.notice'] ?? '',
+      rate: s['access.rate_limit_default'] ?? 60, ai: s['ai.mode'] ?? 'demo', notice: s['platform.notice'] ?? '',
     });
   }, [settingsQ.data]);
   const models = modelsQ.data || [];
@@ -119,7 +120,6 @@ export function SuperBilling() {
       await api('/admin/settings', { method: 'PUT', body: { settings: {
         'platform.name': form.platformName.trim(), 'platform.notice': form.notice || '', 'billing.points_per_yuan': Number(form.points_per_yuan),
         'region.warning_ratio': Number(form.region) / 100, 'seat.warning_ratio': Number(form.seat) / 100, 'access.rate_limit_default': Number(form.rate) || 60,
-        'sms.mode': form.sms,
       } } });
       toast.success('平台设置已保存'); setSaved(true); await settingsQ.reload(true); setTimeout(() => setSaved(false), 2500);
     } catch (e) { toast.error(e); } finally { setSaving(false); }
@@ -231,7 +231,7 @@ export function SuperBilling() {
 
   return (
     <>
-      <PageHeader title="计费与模型" icon={CircleDollarSign} sub="分别管理四个现有真实模型、独立 kaka-code、kaka-vision 和语音转文字 kaka-asr。ASR 独立连接与按分钟积分，不影响其他模型。" actions={<Button variant="outline" icon={RefreshCw} onClick={() => { settingsQ.reload().catch(() => {}); modelsQ.reload().catch(() => {}); providerQ.reload().catch(() => {}); setAsrRefresh(v=>v+1); }}>刷新</Button>} />
+      <PageHeader title="计费与模型" icon={CircleDollarSign} sub="分别管理四个现有真实模型、独立 kaka-code、kaka-vision 和语音转文字 kaka-asr。ASR 独立连接与按分钟积分，不影响其他模型。" actions={<Button variant="outline" icon={RefreshCw} onClick={() => { settingsQ.reload().catch(() => {}); modelsQ.reload().catch(() => {}); providerQ.reload().catch(() => {}); setAsrRefresh(v=>v+1); setSmsRefresh(v=>v+1); }}>刷新</Button>} />
       <div className="card pad-0 mb16">
         <div style={{ padding: '8px 14px 0' }}><Tabs value={tab} onChange={setTab} tabs={[{ key: 'models', label: 'AI 模型与计费单价', icon: Cpu, count: models.length }, { key: 'settings', label: '平台运营设置', icon: Settings2 }]} /></div>
         {tab === 'models' ? (
@@ -268,9 +268,10 @@ export function SuperBilling() {
               <Field label="区域积分预警阈值（%）" hint="区域用量达到额度的一定比例时在“区域预警”中提示"><Input type="number" value={form.region} onChange={(e) => setForm((f) => ({ ...f, region: e.target.value }))} /></Field>
               <Field label="席位使用率预警阈值（%）" hint="教师 / 学员账号接近席位上限时提示"><Input type="number" value={form.seat} onChange={(e) => setForm((f) => ({ ...f, seat: e.target.value }))} /></Field>
               <Field label="默认课程访问限流（次/分钟）" hint="新建机构的默认限流参考值"><Input type="number" value={form.rate} onChange={(e) => setForm((f) => ({ ...f, rate: e.target.value }))} /></Field>
-              <Field label="当前通道状态" hint="AI 通道由“AI 模型与计费单价”里的供应商配置控制"><Input value={`短信通道：${form.sms} · AI 通道：${provider?.active ? `${provider.label}（${provider.upstream_model}）` : 'kaka-local 本地演示'}`} disabled /></Field>
+              <Field label="当前 AI 通道状态" hint="AI 通道由“AI 模型与计费单价”里的供应商配置控制"><Input value={`AI 通道：${provider?.active ? `${provider.label}（${provider.upstream_model}）` : 'kaka-local 本地演示'}`} disabled /></Field>
               <Field label="平台公告 / 登录页提示" className="span2"><Textarea rows={3} value={form.notice} onChange={(e) => setForm((f) => ({ ...f, notice: e.target.value }))} placeholder="展示给所有登录用户的平台提示" /></Field>
             </div>
+            <SmsStatusPanel refreshNonce={smsRefresh}/>
             <div className="row wrap" style={{ gap: 10, marginTop: 16 }}>
               <Button icon={Save} onClick={saveSettings} loading={saving}>{saved ? '已保存 ✓' : '保存平台设置'}</Button>
               <span className="small muted">修改会立即写入平台设置表，对之后的新增计费与预警生效。</span>

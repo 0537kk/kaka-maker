@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { BrandMark, Icon } from '../components/Icons.jsx';
 import { k } from '../cloud.js';
+import PasswordRecovery from './PasswordRecovery.jsx';
 
 const DEMO_ACCOUNTS = [
   { label: '学员 · 小满', account: '13800000003', password: 'student123', tint: 'mint' },
@@ -14,10 +15,11 @@ export default function LoginScreen({ info, onLogged, notice }) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [show, setShow] = useState(false);
+  const [recover,setRecover]=useState(false);
 
   async function submit(e) {
     if (e) e.preventDefault();
-    if (busy) return;
+    if (busy||recover) return;
     if (!account.trim() || !password) { setError('先输入账号和密码哦'); return; }
     setBusy(true); setError('');
     try {
@@ -83,11 +85,12 @@ export default function LoginScreen({ info, onLogged, notice }) {
           <div className="login-welcome">
             <div className="mini-mark"><BrandMark size={30} /></div>
             <div>
-              <h2>欢迎回来，小小创客 👋</h2>
-              <p>登录你的咔咔创客账号，继续上一个好点子。</p>
+              <h2>{recover?'找回密码':'欢迎回来，小小创客 👋'}</h2>
+              <p>{recover?'通过注册手机号验证码安全重置。':'登录你的咔咔创客账号，继续上一个好点子。'}</p>
             </div>
           </div>
 
+          {recover?<PasswordRecovery initialPhone={account.trim()} onBack={target=>{if(target)setAccount(target);setPassword('');setShow(false);setError('');setRecover(false);}}/>:<>
           <form onSubmit={submit} className="login-form" autoComplete="off">
             <label className="field-label" htmlFor="login-account">账号（手机号）</label>
             <div className="input-shell">
@@ -100,6 +103,7 @@ export default function LoginScreen({ info, onLogged, notice }) {
               <input id="login-password" name="password" type={show ? 'text' : 'password'} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="请输入密码" />
               <button type="button" className="link-btn" onClick={() => setShow((v) => !v)}>{show ? '隐藏' : '显示'}</button>
             </div>
+            <div className="login-forgot-row"><button type="button" className="link-btn" disabled={busy} onClick={()=>{setPassword('');setShow(false);setError('');setRecover(true);}}>忘记密码？</button></div>
             {(error||notice) && <div className="form-error" role="alert"><Icon name="alert" size={15} /> {error||notice}</div>}
             <button type="submit" className="primary-btn login-submit" disabled={busy}>
               {busy ? <><span className="spinner" /> 正在登录…</> : <>进入我的创意工作台 <Icon name="arrowRight" size={17} /></>}
@@ -118,6 +122,7 @@ export default function LoginScreen({ info, onLogged, notice }) {
             </div>
             <p className="demo-hint"><Icon name="info" size={13} /> 这是离线演示环境的测试账号，数据只保存在本机云端服务里。</p>
           </div>
+          </>}
         </div>
         <div className="login-side-foot">
           <span><i className="status-dot" /> 云端服务：{info?.apiBase || 'http://127.0.0.1:8787'}</span>

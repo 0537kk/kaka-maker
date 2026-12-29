@@ -1,7 +1,9 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Navigate, useNavigate } from 'react-router-dom';
 import { Sparkles, ShieldCheck, Layers, Wand2, ArrowRight, KeyRound, UserRound } from 'lucide-react';
-import { useAuth, auth } from '../api.js';
+import { useAuth, auth, api } from '../api.js';
+import PasswordResetForm from './PasswordResetForm.jsx';
+import { PUBLIC_SMS_STATUS, explicitlyDev, parseSmsStatus } from './sms-reset.js';
 import { firstAllowedRoute, homeForRole } from '../permissions.js';
 import { Button, Input, Field, Loading } from '../components.jsx';
 
@@ -18,6 +20,12 @@ export default function LoginPage() {
   const [password, setPassword] = useState('');
   const [err, setErr] = useState(() => auth.notice || '');
   const [busy, setBusy] = useState(false);
+  const [resetOpen,setResetOpen]=useState(false),[resetSuccess,setResetSuccess]=useState(false),[smsStatus,setSmsStatus]=useState(null),[smsLoading,setSmsLoading]=useState(true),[smsError,setSmsError]=useState('');
+  const smsSeq=useRef(0),mounted=useRef(true),tracker=useRef(new Map());
+  async function refreshSms(){const n=++smsSeq.current;setSmsLoading(true);setSmsError('');try{const s=parseSmsStatus(await api(PUBLIC_SMS_STATUS));if(mounted.current&&n===smsSeq.current)setSmsStatus(s);}catch{if(mounted.current&&n===smsSeq.current){setSmsStatus(null);setSmsError('短信状态未确认');}}finally{if(mounted.current&&n===smsSeq.current)setSmsLoading(false);}}
+  useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;smsSeq.current++;};},[]);
+  useEffect(()=>{if(ready&&!user)void refreshSms();},[ready,Boolean(user)]);
+  const demo=!smsLoading&&explicitlyDev(smsStatus);
 
   if (!ready) return <div className="center-screen"><Loading text="正在加载…" /></div>;
   if (user) {
@@ -26,7 +34,7 @@ export default function LoginPage() {
 
   const submit = async (e) => {
     e?.preventDefault();
-    setErr('');
+    setErr('');setResetSuccess(false);
     if (!account.trim() || !password) { setErr('请输入账号和密码'); return; }
     setBusy(true);
     try {
@@ -55,12 +63,13 @@ export default function LoginPage() {
             <div className="login-feat"><Wand2 size={18} />积分计费透明可控</div>
           </div>
         </div>
-        <div className="login-foot">咔咔创客 · 云端控制台（本地演示版） · 所有数据均为本地演示示例</div>
+        <div className="login-foot">咔咔创客 · 云端控制台{demo?' · 本地开发演示环境':''}</div>
       </div>
       <div className="login-form-wrap">
-        <form className="login-card" onSubmit={submit}>
+        {resetOpen?<PasswordResetForm status={smsStatus} statusLoading={smsLoading} statusError={smsError} refreshStatus={refreshSms} initialPhone={account} tracker={tracker.current} onBack={()=>setResetOpen(false)} onSuccess={phone=>{setAccount(phone);setPassword('');setErr('');setResetSuccess(true);setResetOpen(false);}}/>:<form className="login-card" onSubmit={submit}>
           <h2>欢迎回来</h2>
           <p className="sub">登录机构工作台或平台管理端</p>
+          {resetSuccess?<div className="notice info" role="status">密码已重置，请使用新密码重新登录。</div>:null}
           {err ? <div className="login-err">{err}</div> : null}
           <Field label="手机号 / 账号">
             <div className="searchbox" style={{ display: 'block' }}>
@@ -75,7 +84,8 @@ export default function LoginPage() {
             </div>
           </Field>
           <Button type="submit" size="lg" className="block" loading={busy} style={{ marginTop: 8 }}>登录控制台 <ArrowRight size={16} /></Button>
-          <div className="demo-accounts">
+          <div className="row" style={{justifyContent:'flex-end',marginTop:9}}><Button type="button" variant="ghost" disabled={busy} onClick={()=>{setErr('');setPassword('');setResetSuccess(false);setResetOpen(true);}}>忘记密码？</Button></div>
+          {demo?<div className="demo-accounts">
             <div className="ttl"><Sparkles size={13} />演示账号（点击自动填入）</div>
             <div className="demo-grid">
               {DEMOS.map((d) => (
@@ -85,9 +95,9 @@ export default function LoginPage() {
                 </button>
               ))}
             </div>
-            <div className="small muted" style={{ marginTop: 10 }}>老师与学员账号请在咔咔创客桌面端登录。</div>
-          </div>
-        </form>
+          </div>:null}
+          <div className="small muted" style={{ marginTop: 10 }}>老师与学员账号请在咔咔创客桌面端登录。</div>
+        </form>}
       </div>
     </div>
   );
