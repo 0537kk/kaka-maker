@@ -32,6 +32,7 @@ contextBridge.exposeInMainWorld('kaka', {
   cloud: {
     request: invoke('cloud:request'),
   },
+  courseAssets:{preview:invoke('course-assets:preview'),download:invoke('course-assets:download'),cancel:invoke('course-assets:cancel')},
   projects: {
     list: invoke('projects:list'),
     create: invoke('projects:create'),

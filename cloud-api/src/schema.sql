@@ -61,8 +61,25 @@ CREATE TABLE IF NOT EXISTS lessons (
   minutes INTEGER DEFAULT 40, points_estimate INTEGER DEFAULT 100, status TEXT DEFAULT 'published', created_at TEXT DEFAULT (datetime('now'))
 );
 CREATE TABLE IF NOT EXISTS lesson_assets (
-  id INTEGER PRIMARY KEY AUTOINCREMENT, lesson_id INTEGER, "group" TEXT DEFAULT '课件', title TEXT, kind TEXT, file_path TEXT, url TEXT, content TEXT, meta_json TEXT DEFAULT '{}', sort INTEGER DEFAULT 0
+  id INTEGER PRIMARY KEY AUTOINCREMENT, lesson_id INTEGER, "group" TEXT DEFAULT '课件', title TEXT, kind TEXT, file_path TEXT, url TEXT, content TEXT, meta_json TEXT DEFAULT '{}', sort INTEGER DEFAULT 0, blob_id INTEGER, preview_blob_id INTEGER
 );
+-- v20 managed private teaching attachments. Legacy lesson_assets remain metadata only.
+CREATE TABLE IF NOT EXISTS course_asset_blobs(
+ id INTEGER PRIMARY KEY AUTOINCREMENT,storage_key TEXT NOT NULL UNIQUE,owner_org_id INTEGER,filename TEXT NOT NULL,
+ format TEXT NOT NULL CHECK(format IN ('pptx','pdf','mp4','png','jpeg')),mime TEXT NOT NULL,size_bytes INTEGER NOT NULL CHECK(size_bytes>0),sha256 TEXT NOT NULL,
+ allow_cross_org_copy INTEGER NOT NULL CHECK(allow_cross_org_copy IN (0,1)),state TEXT NOT NULL DEFAULT 'ready' CHECK(state IN ('ready','retired')),
+ created_by INTEGER NOT NULL,created_at TEXT NOT NULL,retired_at TEXT,purged_at TEXT
+);
+CREATE TABLE IF NOT EXISTS course_asset_uploads(
+ upload_id TEXT PRIMARY KEY,actor_id INTEGER NOT NULL,actor_org_id INTEGER,owner_org_id INTEGER,lesson_id INTEGER NOT NULL,request_digest TEXT NOT NULL,intent_hash TEXT NOT NULL,
+ filename TEXT NOT NULL,title TEXT NOT NULL,asset_group TEXT NOT NULL,sort INTEGER NOT NULL,format TEXT NOT NULL,size_bytes INTEGER NOT NULL CHECK(size_bytes>0),
+ allow_cross_org_copy INTEGER NOT NULL CHECK(allow_cross_org_copy IN (0,1)),status TEXT NOT NULL CHECK(status IN ('pending','writing','completed','failed','expired')),
+ created_ms INTEGER NOT NULL,expires_ms INTEGER NOT NULL,asset_id INTEGER,expected_sha256 TEXT,content_sha256 TEXT,
+ retained_bytes INTEGER NOT NULL DEFAULT 0 CHECK(retained_bytes BETWEEN 0 AND size_bytes),
+ CHECK((status='completed' AND content_sha256 IS NOT NULL AND asset_id IS NOT NULL AND retained_bytes=0) OR (status<>'completed' AND content_sha256 IS NULL AND asset_id IS NULL)),UNIQUE(actor_id,request_digest)
+);
+CREATE INDEX IF NOT EXISTS idx_course_asset_uploads_quota ON course_asset_uploads(owner_org_id,status,expires_ms);
+CREATE INDEX IF NOT EXISTS idx_course_asset_blobs_owner ON course_asset_blobs(owner_org_id,state,purged_at);
 CREATE TABLE IF NOT EXISTS prompt_templates (id INTEGER PRIMARY KEY AUTOINCREMENT, lesson_id INTEGER, title TEXT, body TEXT, summary TEXT, category TEXT, sort INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS prompt_overrides (lesson_id INTEGER, teacher_id INTEGER, title TEXT, body TEXT, summary TEXT, updated_at TEXT, PRIMARY KEY(lesson_id,teacher_id));
 CREATE TABLE IF NOT EXISTS lesson_notes (lesson_id INTEGER, teacher_id INTEGER, body TEXT, updated_at TEXT, PRIMARY KEY(lesson_id,teacher_id));

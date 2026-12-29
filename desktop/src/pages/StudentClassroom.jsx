@@ -4,6 +4,8 @@ import {Icon} from '../components/Icons.jsx';
 import {cloudRequest} from '../cloud.js';
 import {createStudentClassroomFlow,initialStudentClassroomState,studentClassroomAccess,studentClassroomSessionKey} from './student-classroom.mjs';
 import './StudentClassroom.css';
+import CourseAssetFiles from './CourseAssetFiles.jsx';
+import {hasCourseFile} from './course-assets.mjs';
 
 const POLL_MS=8000;
 function Heading({icon,title,description}){
@@ -20,7 +22,7 @@ function ClassroomUsage({usage}){
    <p className="sc-muted">{usage.remaining===0?'本节课 AI 次数已用完。仍可查看课件、记录创意；是否增加次数请询问老师。':'老师调整限额或你使用 AI 后，次数会自动更新。'}</p></>:<p className="sc-muted">暂时无法读取本人 AI 次数，请刷新课堂。</p>}
  </section>;
 }
-function LessonMaterials({current}){
+function LessonMaterials({current,session}){
  return <section className="sc-card" data-testid="student-lesson-materials">
   <Heading icon="book" title="今天学什么" description={current.courseTitle}/>
   <h4 className="sc-lesson-title">{current.lessonTitle}</h4>
@@ -30,9 +32,9 @@ function LessonMaterials({current}){
   <h4 className="sc-small-title">课堂材料</h4>
   {current.assets.length?<div className="sc-materials">{current.assets.map(a=><article className="sc-material" key={a.id}>
     <div className="sc-material-head"><Icon name="file" size={16}/><b>{a.title}</b>{a.group?<span>{a.group}</span>:null}</div>
-    {a.content?<pre>{a.content}</pre>:null}
+    {hasCourseFile(a)?<CourseAssetFiles asset={a} session={session} meetingId={current.meetingId}/>:<>{a.content?<pre>{a.content}</pre>:null}
     {a.hasExternalMaterial?<p className="sc-muted"><Icon name="shield" size={13}/>此素材含外部资源，请在老师指导下查看；这里不会自动打开链接。</p>:null}
-    {!a.content&&!a.hasExternalMaterial?<p className="sc-muted">这份素材暂无文字内容。</p>:null}
+    {!a.content&&!a.hasExternalMaterial?<p className="sc-muted">这份素材暂无文字内容。</p>:null}</>}
   </article>)}</div>:<p className="sc-muted">老师还没有为本课时添加材料。</p>}
  </section>;
 }
@@ -84,7 +86,7 @@ function StudentClassroomInner({session,access,onCreateClassroomWork}){
     <section className="sc-current-card"><div className="sc-current-top"><span className="sc-pill-live"><span/> 课堂进行中</span><span className="sc-current-sync"><Icon name="cloud" size={15}/>{state.refreshing?'正在同步':'自动同步'}</span></div><h3>{current.title}</h3>
       <div className="sc-current-meta"><span><Icon name="users" size={16}/>班级：{current.className}</span><span><Icon name="book" size={16}/>老师：{current.teacherName}</span></div>
     </section>
-    <div className="sc-columns"><div className="sc-main-column"><LessonMaterials current={current}/><SharedPrompts current={current} selected={state.selected} canCreate={canCreate} disabled={awaiting} onSelect={p=>flowRef.current?.selectPrompt(p)}/></div>
+    <div className="sc-columns"><div className="sc-main-column"><LessonMaterials key={current.meetingId} current={current} session={session}/><SharedPrompts current={current} selected={state.selected} canCreate={canCreate} disabled={awaiting} onSelect={p=>flowRef.current?.selectPrompt(p)}/></div>
      <aside className="sc-side-column"><ClassroomUsage usage={current.usage}/>
       <section className="sc-card sc-create-card">
         <Heading icon="wand" title="动手创作" description="新建作品，只在这节课内创作。"/>

@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const DATA_DIR = process.env.KAKA_DATA_DIR || path.resolve(__dirname, '..', 'data');
 export const CLOUD_DIR = path.join(DATA_DIR, 'cloud');
-export const CURRENT_SCHEMA_VERSION = 20;
+export const CURRENT_SCHEMA_VERSION = 21;
 
 export function openDb(dbPath = process.env.KAKA_DB || path.join(DATA_DIR, 'kaka.sqlite')) {
   fs.mkdirSync(path.dirname(dbPath), { recursive: true });
@@ -263,6 +263,46 @@ function migrateRbac(db) {
       if(!columns.has('must_change_password'))db.exec('ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0 CHECK(must_change_password IN (0,1))');
       db.exec('PRAGMA user_version = 20');
     }
+    if(version<21){
+      const columns=new Set(db.prepare('PRAGMA table_info(lesson_assets)').all().map(c=>c.name));
+      if(!columns.has('blob_id'))db.exec('ALTER TABLE lesson_assets ADD COLUMN blob_id INTEGER');
+      if(!columns.has('preview_blob_id'))db.exec('ALTER TABLE lesson_assets ADD COLUMN preview_blob_id INTEGER');
+      // Neither old paths, URLs nor content are proof of a managed binary.
+      for(const table of ['course_asset_blobs','course_asset_uploads']){
+        if(Number(db.prepare('SELECT COUNT(*) n FROM '+table).get().n)>0)throw new Error('课程附件迁移发现未核对的历史上传记录，请先核查备份');
+      }
+      db.exec('PRAGMA user_version = 21');
+    }
+    db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_lesson_asset_blob ON lesson_assets(blob_id);
+      CREATE INDEX IF NOT EXISTS idx_lesson_asset_preview_blob ON lesson_assets(preview_blob_id);
+      CREATE TRIGGER IF NOT EXISTS private_asset_upload_no_replace BEFORE INSERT ON course_asset_uploads
+       WHEN EXISTS(SELECT 1 FROM course_asset_uploads WHERE upload_id=NEW.upload_id OR (actor_id=NEW.actor_id AND request_digest=NEW.request_digest))
+       BEGIN SELECT RAISE(ABORT,'immutable course asset upload'); END;
+      CREATE TRIGGER IF NOT EXISTS private_asset_upload_no_delete BEFORE DELETE ON course_asset_uploads BEGIN SELECT RAISE(ABORT,'immutable course asset upload'); END;
+      CREATE TRIGGER IF NOT EXISTS private_asset_upload_state BEFORE UPDATE ON course_asset_uploads
+       WHEN NEW.upload_id IS NOT OLD.upload_id OR NEW.actor_id IS NOT OLD.actor_id OR NEW.actor_org_id IS NOT OLD.actor_org_id OR NEW.owner_org_id IS NOT OLD.owner_org_id OR NEW.lesson_id IS NOT OLD.lesson_id OR NEW.request_digest IS NOT OLD.request_digest OR NEW.intent_hash IS NOT OLD.intent_hash OR NEW.filename IS NOT OLD.filename OR NEW.title IS NOT OLD.title OR NEW.asset_group IS NOT OLD.asset_group OR NEW.sort IS NOT OLD.sort OR NEW.format IS NOT OLD.format OR NEW.size_bytes IS NOT OLD.size_bytes OR NEW.allow_cross_org_copy IS NOT OLD.allow_cross_org_copy OR NEW.expected_sha256 IS NOT OLD.expected_sha256 OR NEW.created_ms IS NOT OLD.created_ms OR NEW.expires_ms IS NOT OLD.expires_ms
+       OR OLD.status='completed'
+       OR OLD.status='pending' AND NEW.status NOT IN ('pending','writing','expired')
+       OR OLD.status='writing' AND NEW.status NOT IN ('writing','completed','failed','expired')
+       OR OLD.status IN ('failed','expired') AND (NEW.status<>OLD.status OR NEW.retained_bytes>OLD.retained_bytes)
+       BEGIN SELECT RAISE(ABORT,'immutable course asset upload'); END;
+      CREATE TRIGGER IF NOT EXISTS private_asset_blob_no_replace BEFORE INSERT ON course_asset_blobs WHEN EXISTS(SELECT 1 FROM course_asset_blobs WHERE id=NEW.id OR storage_key=NEW.storage_key)
+       BEGIN SELECT RAISE(ABORT,'immutable course asset blob'); END;
+      CREATE TRIGGER IF NOT EXISTS private_asset_blob_no_delete BEFORE DELETE ON course_asset_blobs BEGIN SELECT RAISE(ABORT,'immutable course asset blob'); END;
+      CREATE TRIGGER IF NOT EXISTS private_asset_blob_metadata BEFORE UPDATE ON course_asset_blobs
+      WHEN NEW.id IS NOT OLD.id OR NEW.storage_key IS NOT OLD.storage_key OR NEW.owner_org_id IS NOT OLD.owner_org_id OR NEW.filename IS NOT OLD.filename OR NEW.format IS NOT OLD.format OR NEW.mime IS NOT OLD.mime OR NEW.sha256 IS NOT OLD.sha256 OR NEW.size_bytes IS NOT OLD.size_bytes OR NEW.allow_cross_org_copy IS NOT OLD.allow_cross_org_copy OR NEW.created_by IS NOT OLD.created_by OR NEW.created_at IS NOT OLD.created_at OR (OLD.state='retired' AND NEW.state<>'retired')
+      BEGIN SELECT RAISE(ABORT,'immutable course asset blob'); END;
+      CREATE TRIGGER IF NOT EXISTS private_asset_blob_referenced BEFORE UPDATE OF state ON course_asset_blobs
+       WHEN NEW.state='retired' AND EXISTS(SELECT 1 FROM lesson_assets WHERE blob_id=OLD.id OR preview_blob_id=OLD.id) BEGIN SELECT RAISE(ABORT,'course asset still referenced'); END;
+      CREATE TRIGGER IF NOT EXISTS private_asset_reference_insert BEFORE INSERT ON lesson_assets
+       WHEN (NEW.blob_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM course_asset_blobs WHERE id=NEW.blob_id AND state='ready' AND purged_at IS NULL))
+       OR (NEW.preview_blob_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM course_asset_blobs b JOIN course_asset_blobs p ON p.id=NEW.preview_blob_id WHERE b.id=NEW.blob_id AND b.format='pptx' AND p.format IN ('pdf','png','jpeg') AND p.state='ready' AND p.purged_at IS NULL))
+       BEGIN SELECT RAISE(ABORT,'invalid course asset reference'); END;
+      CREATE TRIGGER IF NOT EXISTS private_asset_reference_update BEFORE UPDATE OF blob_id,preview_blob_id ON lesson_assets
+       WHEN NEW.blob_id IS NOT OLD.blob_id OR (NEW.preview_blob_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM course_asset_blobs b JOIN course_asset_blobs p ON p.id=NEW.preview_blob_id WHERE b.id=NEW.blob_id AND b.format='pptx' AND p.format IN ('pdf','png','jpeg') AND p.state='ready' AND p.purged_at IS NULL))
+       BEGIN SELECT RAISE(ABORT,'invalid course asset reference'); END;
+    `);
     db.exec('COMMIT');
   } catch (err) {
     db.exec('ROLLBACK');

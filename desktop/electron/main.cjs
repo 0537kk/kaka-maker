@@ -1,6 +1,6 @@
 // 咔咔创客 · Electron 主进程
 // 负责：窗口与安全边界、项目目录读写、本机引擎（阿飞）子进程生命周期、云端会话代理。
-const { app, BrowserWindow, ipcMain, protocol, safeStorage, Menu, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, protocol, safeStorage, Menu, shell, dialog } = require('electron');
 const fs = require('node:fs');
 const fsp = fs.promises;
 const path = require('node:path');
@@ -31,6 +31,7 @@ const protection=require('./student-protection.cjs');
 const {normalizePackageEntitlement,packageModelProblem,assertPackagePaid}=require('./package-entitlement.cjs');
 const {ORG_RATE_CODE,retryHeaderSeconds,orgRateMessage}=require('./org-rate-limit.cjs');
 const safetyReport=require('./safety-report-policy.cjs');
+const courseAssets=require('./course-assets.cjs');
 
 const APP_ROOT = path.join(__dirname, '..');
 const RENDERER_DIST = path.join(APP_ROOT, 'dist');
@@ -87,6 +88,7 @@ let authOperation=0;
 let pendingLogin=null,pendingLoginBusy=false,accountSecurityOperation=null,logoutDrain=null;
 const loginTransitions=new Set();
 let recoveryOperation=null,recoveryChallenge=null;
+let courseAssetOperation=null;
 let runtimeDrain=Promise.resolve();
 const retiredRuntimes=new Set(),retiringRuntimePromises=new Map();
 let deferredRuntime=false,deferredRuntimeStage='下次创作将启动新会话';
@@ -397,6 +399,7 @@ function restoreSession() {
 function clearSession() {
   pendingLogin=null;pendingLoginBusy=false;accountSecurityOperation=null;
   recoveryChallenge=null;
+  if(courseAssetOperation){courseAssetOperation.controller.abort();courseAssetOperation=null;}
   studentProtection=null;studentProtectionRead=null;studentRealSelected=false;
   sessionVerified = false;
   activeAccount=null;projectsRoot=null;
@@ -1512,10 +1515,76 @@ const signedUpdateClient=createUpdateClient({
   currentVersion:()=>app.getVersion(),platform:process.platform,arch:process.arch,productId:BRAND_CONFIG.product_id,
 });
 
+// Explicit user resource actions; never expose the authenticated fetch URL,
+// bearer, file path, or unchecked bytes to the renderer.
+function courseAssetPermission(req){
+  return signedIn(req.meetingId===null?'course.read':'meeting.read')&&
+    !(req.meetingId===null&&signedIn('meeting.read')&&!signedIn('class.read'));
+}
+async function courseAssetRequest(action,input){
+  let req,op;
+  try{
+    req=courseAssets.normalizeRequest(input,action);
+    if(req.expectedEpoch!==sessionEpoch)return changedSession();
+    if(!courseAssetPermission(req))throw courseAssets.fail('forbidden','当前账号没有此课程附件的查看权限。',403);
+    const origin=courseAssets.trustedOrigin(API_BASE);
+    if(courseAssetOperation)throw courseAssets.fail('asset_busy','上一项附件操作还未完成，请稍候。',409);
+    op={req,controller:new AbortController(),token:session.token};courseAssetOperation=op;
+    const guard=()=>{
+      if(req.expectedEpoch!==sessionEpoch||op.token!==session.token)throw courseAssets.fail('session_changed','登录会话已变更，旧附件请求已丢弃。',409);
+      if(courseAssetOperation!==op||op.controller.signal.aborted)throw courseAssets.fail('asset_cancelled','附件操作已取消。',409);
+      if(!courseAssetPermission(req))throw courseAssets.fail('forbidden','当前账号已没有此课程附件的查看权限。',403);
+    };
+    let target=null;
+    if(action==='download'){
+      if(!dialog?.showSaveDialog)throw courseAssets.fail('asset_save_failed','当前运行环境无法打开安全保存对话框。',503);
+      const options={title:'另存为课件原件（不会覆盖已有文件）',defaultPath:courseAssets.suggestedName(req.proof),filters:[{name:req.proof.format.toUpperCase()+' 课件',extensions:courseAssets.FORMATS[req.proof.format].ext}]};
+      const selection=await (mainWindow?dialog.showSaveDialog(mainWindow,options):dialog.showSaveDialog(options));guard();
+      if(selection?.canceled)return {ok:true,data:{cancelled:true}};
+      target=courseAssets.saveTarget(selection?.filePath,req.proof);
+    }
+    let response;
+    try{response=await fetch(origin+req.endpoint,{method:'GET',headers:{Authorization:'Bearer '+op.token,Accept:req.proof.mime,'Accept-Encoding':'identity'},redirect:'error',credentials:'omit',cache:'no-store',signal:AbortSignal.any([op.controller.signal,AbortSignal.timeout(180000)])});}
+    catch{guard();throw courseAssets.fail('asset_transfer_failed','课件传输未完成，请检查网络后重试。',503);}
+    try{guard();}catch(e){await courseAssets.discard(response);throw e;}
+    if(!response.ok){
+      const code=await courseAssets.readError(response,guard);guard();
+      if(sessionFailure({status:response.status,error:{code}},req.endpoint)){
+        expireSession({status:response.status,error:{code:code||'session_revoked',message:'账号权限或登录已失效，请重新登录。'}});
+        return {ok:false,status:response.status,error:{code:code||'session_revoked',message:'账号权限或登录已失效，请重新登录。'}};
+      }
+      if(response.status===429&&code===ORG_RATE_CODE){
+        const retry=retryHeaderSeconds(response.headers?.get('retry-after'));
+        return {ok:false,status:429,error:{code:ORG_RATE_CODE,message:orgRateMessage(retry)},...(retry===null?{}:{retry_after:retry})};
+      }
+      throw courseAssets.fail(code==='asset_preview_unavailable'?'asset_preview_unavailable':'asset_unavailable',code==='asset_preview_unavailable'?'当前没有可用预览，请下载课件原件。':'此附件已不可访问或课堂已结束，请刷新课程后核对。',response.status);
+    }
+    const bytes=await courseAssets.verifiedBytes(response,req.proof,guard);guard();
+    // Recheck identity after a potentially long private file stream, before a
+    // file is exposed to the renderer or written to the selected local path.
+    const verified=await cloudFetch('GET','/api/auth/me',undefined,10000,op.token,{noRedirect:true});guard();
+    if(!verified.ok||verified.data?.user?.id!==session.user?.id||verified.data?.org?.id!==session.org?.id||!capabilitiesFromMe(verified.data).includes(req.meetingId===null?'course.read':'meeting.read'))throw courseAssets.fail('forbidden','服务器未确认当前账号仍具有课件访问权限。',403);
+    if(action==='download')return {ok:true,data:courseAssets.saveVerifiedBytes(target,req.proof,bytes,guard)};
+    return {ok:true,data:{bytes:Uint8Array.from(bytes),mime:req.proof.mime,sha256:req.proof.sha256,size_bytes:req.proof.size_bytes}};
+  }catch(e){return req&&req.expectedEpoch!==sessionEpoch?changedSession():courseAssets.failure(e);}
+  finally{if(courseAssetOperation===op)courseAssetOperation=null;}
+}
+function cancelCourseAsset(input){
+  try{
+    const req=courseAssets.cancelRequest(input);
+    if(req.expectedEpoch!==sessionEpoch)return changedSession();
+    if(courseAssetOperation?.req.requestId===req.requestId&&courseAssetOperation.req.expectedEpoch===req.expectedEpoch)courseAssetOperation.controller.abort();
+    return {ok:true};
+  }catch(e){return courseAssets.failure(e);}
+}
+
 // ---------------------------------------------------------------------------
 // IPC 注册
 // ---------------------------------------------------------------------------
 function registerIpc() {
+  ipcMain.handle('course-assets:preview',(_e,input)=>courseAssetRequest('preview',input));
+  ipcMain.handle('course-assets:download',(_e,input)=>courseAssetRequest('download',input));
+  ipcMain.handle('course-assets:cancel',(_e,input)=>cancelCourseAsset(input));
   ipcMain.handle('app:info', () => {
     const engine = currentEngineStatus();
     return {
@@ -1706,6 +1775,7 @@ function registerIpc() {
     catch{return {ok:false,status:400,error:{code:'invalid_path',message:'接口地址不正确。'}};}
     // URL canonicalization can resolve encoded dot segments outside /api/org/.
     if(!endpoint.startsWith('/api/org/')||endpoint.split('/').some(part=>part==='.'||part==='..')||endpoint.includes('\\'))return {ok:false,status:403,error:{code:'forbidden',message:'桌面云端代理仅允许机构接口。'}};
+    if(courseAssets.blockedCloudPath(endpoint))return {ok:false,status:403,error:{code:'asset_ipc_required',message:'课件原件和预览仅能通过课程附件专用操作访问。'}};
     if(endpoint===safetyReport.ROOT||endpoint.startsWith(safetyReport.ROOT+'/')){
       try{
         const fixed=safetyReport.prepare({apiPath,method:String(method).toUpperCase(),body,role:session.user?.role,can:signedIn,epoch:sessionEpoch,expectedEpoch,projectId,lockId,expectedGeneration});
@@ -2434,7 +2504,7 @@ function createWindow() {
     },
   });
   mainWindow.once('ready-to-show', () => mainWindow.show());
-  mainWindow.on('closed', () => { mainWindow = null;activeRunProject=null;activationSequence++;activationPending=null;pythonRunDrain=stopProjectRunsForProject(null,'activation_changed'); });
+  mainWindow.on('closed', () => { if(courseAssetOperation)courseAssetOperation.controller.abort();mainWindow = null;activeRunProject=null;activationSequence++;activationPending=null;pythonRunDrain=stopProjectRunsForProject(null,'activation_changed'); });
   const devUrl = process.env.KAKA_DEV_URL;
   if (devUrl) mainWindow.loadURL(devUrl);
   else mainWindow.loadFile(path.join(RENDERER_DIST, 'index.html'));

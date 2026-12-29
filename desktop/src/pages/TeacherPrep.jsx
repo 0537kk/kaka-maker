@@ -3,6 +3,8 @@ import {Icon} from '../components/Icons.jsx';
 import {cloudRequest,formatDate,KIND_LABEL} from '../cloud.js';
 import {teacherPrepAccess,teacherPrepSessionKey,visibleTeacherClasses,teachingWorks,teacherCourseQuery,teacherClassQuery,teacherWorkQuery,lessonPrepPaths,newRequestGate} from './teacher-prep.mjs';
 import './TeacherPrep.css';
+import CourseAssetFiles from './CourseAssetFiles.jsx';
+import {hasCourseFile} from './course-assets.mjs';
 
 const TAB_CONFIG=[{key:'classes',label:'我的班级',icon:'users'},{key:'courses',label:'备课中心',icon:'book'},{key:'works',label:'教学作品',icon:'folder'}];
 const SOURCE_OPTIONS=[['all','全部可见课程'],['official','官方精选'],['school','本校课包'],['plaza','课程广场']];
@@ -81,6 +83,12 @@ function ClassPane({session,access,onOpenClassroom}){
  </section>;
 }
 
+function PrepAsset({asset:a,session}){
+ const [open,setOpen]=useState(false);
+ return <details onToggle={e=>setOpen(e.currentTarget.open)}><summary>{text(a.title,'未命名素材')}<span>{text(a.group||a.kind,'素材')}</span></summary>
+  {hasCourseFile(a)?open?<CourseAssetFiles asset={a} session={session}/>:null:<>{a.content?<pre>{String(a.content)}</pre>:null}{a.url?<p className="tp-muted">此素材含外部资源，客户端不会自动打开链接。</p>:null}{!a.content&&!a.url?<p className="tp-muted">此素材没有正文或链接。</p>:null}</>}
+ </details>;
+}
 function LessonEditor({session,access,lesson}){
  const paths=lessonPrepPaths(lesson.id);
  const board=useResource(access.prepare?paths.board:null);
@@ -120,7 +128,7 @@ function LessonEditor({session,access,lesson}){
  return <div className="tp-lesson" data-testid="teacher-lesson-prep">
   <div className="tp-card-head"><div><div className="tp-eyebrow">第 {text(lesson.position,'—')} 课时</div><h3 className="tp-detail-title">{lesson.title}</h3><p>{lesson.minutes||0} 分钟 · {statusLabel(lesson.status)}</p></div><Icon name="book" size={24}/></div>
   {lesson.summary?<p className="tp-lesson-summary">{lesson.summary}</p>:null}
-  <section className="tp-subsection"><h4><Icon name="book" size={15}/>课件与素材</h4>{assets.length?<div className="tp-material-list">{assets.map(a=><details key={a.id}><summary>{text(a.title,'未命名素材')}<span>{text(a.group||a.kind,'素材')}</span></summary>{a.content?<pre>{String(a.content)}</pre>:null}{a.url?<div className="tp-mono tp-url">资源地址：{String(a.url)}</div>:null}{!a.content&&!a.url?<p className="tp-muted">此素材没有正文或链接。</p>:null}</details>)}</div>:<p className="tp-muted">本节课还没有课程素材。</p>}</section>
+  <section className="tp-subsection"><h4><Icon name="book" size={15}/>课件与素材</h4>{assets.length?<div className="tp-material-list">{assets.map(a=><PrepAsset key={a.id} asset={a} session={session}/>)}</div>:<p className="tp-muted">本节课还没有课程素材。</p>}</section>
   <section className="tp-subsection"><div className="tp-card-head"><h4><Icon name="message" size={15}/>课程默认提示词</h4><span className="tp-readonly"><Icon name="lock" size={12}/>公共模板只读</span></div>{templates.length?<div className="tp-prompts">{templates.map(p=><details key={p.id}><summary>{text(p.title,'提示词')}{p.category?<span>{p.category}</span>:null}</summary>{p.summary?<p>{p.summary}</p>:null}<pre>{p.body||''}</pre></details>)}</div>:<p className="tp-muted">暂未设置默认提示词。</p>}</section>
   {access.prepare?<section className="tp-subsection tp-private-prep"><div className="tp-card-head"><div><h4><Icon name="edit" size={15}/>我的备课</h4><p>仅保存到当前教师账号，不改写课程公共内容。</p></div><span className="tp-readonly"><Icon name="shield" size={13}/>个人资料</span></div>
     <State resource={board} empty={!board.data} title="暂无备课资料" description="刷新课时后再试。">

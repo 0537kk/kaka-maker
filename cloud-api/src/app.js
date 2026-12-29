@@ -29,6 +29,7 @@ import { trustedProxyConfig } from './ops-config.js';
 import { operationsMonitor } from './operations.js';
 import { openRuntimeFile } from './runtime-file.js';
 import { installOrgRateRoutes } from './org-rate-limits.js';
+import registerCourseAssetRoutes from './routes/course-assets.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const VERSION = '1.0.0';
@@ -65,6 +66,7 @@ export async function buildApp({ db, cloudDir = CLOUD_DIR, logger = false, payme
     origin: true,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With'],
+    exposedHeaders: ['Content-Disposition','X-Content-SHA256','Content-Length','Retry-After'],
     credentials: false,
     maxAge: 600,
   });
@@ -110,8 +112,9 @@ export async function buildApp({ db, cloudDir = CLOUD_DIR, logger = false, payme
     // 课程内容：机构侧 / 平台侧
     // 课程中心面向机构内所有已登录角色：学员可以浏览学习，教师可查看备课提示词，管理员可维护课包。
     // 写权限在 routes/courses.js 内按角色与课程来源再做细分校验。
-    registerCourseRoutes(instance, database, { base: '/api/org', preHandler: guard(database, ['org_admin', 'teacher', 'student'], 'course.read'), scope: 'org' });
-    registerCourseRoutes(instance, database, { base: '/api/admin', preHandler: guard(database, ['platform_admin'], 'course.read'), scope: 'platform' });
+    registerCourseRoutes(instance, database, { base: '/api/org', preHandler: guard(database, ['org_admin', 'teacher', 'student'], 'course.read'), scope: 'org',cloudDir });
+    registerCourseRoutes(instance, database, { base: '/api/admin', preHandler: guard(database, ['platform_admin'], 'course.read'), scope: 'platform',cloudDir });
+    await instance.register(async child=>registerCourseAssetRoutes(child,{db:database,cloudDir}));
     await adminRoutes(instance, { db: database });
     await orgRoutes(instance, { db: database });
     await registerPaymentRoutes(instance,{db:database,paymentFetchImpl});

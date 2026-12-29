@@ -2,6 +2,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Icon } from '../components/Icons.jsx';
 import { cloudRequest, timeAgo } from '../cloud.js';
 import {ORG_RATE_CODE,rateWaitSeconds} from '../org-rate-limit.mjs';
+import CourseAssetFiles from './CourseAssetFiles.jsx';
+import {hasCourseFile} from './course-assets.mjs';
 
 const SOURCE_TABS = [
   { value: 'all', label: '全部课程', icon: 'sparkles' },
@@ -190,7 +192,7 @@ export default function Courses({ onGoWorkspace, session }) {
                             {(l.assets || []).length ? (l.assets || []).map((a) => (
                               <div className="asset-block" key={a.id}>
                                 <div className="asset-title"><span className="asset-dot" /> {a.title || '课件内容'} <small>{a.group || '课件'}</small></div>
-                                {a.kind === 'html' ? (
+                                {hasCourseFile(a)?<CourseAssetFiles asset={a} session={session}/>:a.kind === 'html' ? (
                                   <iframe className="asset-html" title={a.title || '课件'} srcDoc={a.content || ''} sandbox="" />
                                 ) : (a.kind === 'text' || !a.kind) ? (
                                   <div className="asset-text">{a.content || ''}</div>

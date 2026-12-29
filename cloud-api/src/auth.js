@@ -133,6 +133,7 @@ function isMeetingRoute(req, meetingId) {
   if (path==='/api/org/student-protection/me' && req.method==='GET') return true;
   if (path==='/api/org/safety-reports' && req.method==='POST') return true;
   if (path===`/api/org/meetings/${meetingId}` || path===`/api/org/meetings/${meetingId}/prompts`) return true;
+  if (req.method==='GET' && new RegExp('^/api/org/meetings/'+meetingId+'/assets/[1-9][0-9]*/(?:download|preview)$').test(path)) return true;
   const knowledgePaths=['/api/org/knowledge/libraries','/api/org/knowledge/search','/api/org/knowledge/resolve','/api/org/knowledge/answer',`/api/org/knowledge/answer/meetings/${meetingId}`];
   const teachingPaths=['/api/org/mcp','/api/org/teaching-features/catalog','/api/org/teaching-features/skills/storyboard_plan','/api/org/teaching-features/skills/debug_reflection','/api/org/teaching-features/skills/lesson_reflection'];
   return path.startsWith('/api/org/ai/') || path==='/api/org/cloud/works' || path.startsWith('/api/org/cloud/works/') || knowledgePaths.includes(path) || teachingPaths.includes(path);

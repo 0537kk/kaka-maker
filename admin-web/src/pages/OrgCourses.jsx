@@ -9,6 +9,7 @@ import {
   ListChecks, Rocket, Award, BookMarked, RefreshCw, AlertTriangle, Info, Search,
 } from 'lucide-react';
 import { canEditCourse, canDuplicateCourse } from '../permissions.js';
+import {CourseFileUpload,CourseAttachmentActions} from './CourseAssetFiles.jsx';
 import { api, useAuth, fmtTime, fmtDate, fmtNum, parseJsonField, STATUS_LABEL } from '../api.js';
 import {
   PageHeader, StatCard, Badge, Button, Modal, Field, Input, Select, Textarea, Tabs, SearchBox, EmptyState, Loading,
@@ -246,12 +247,12 @@ export function CourseEditor({ courseId, scope = 'org', backTo, onAfterDelete })
   };
 
   // 素材
-  const [assetModal, setAssetModal] = useState(null); const [assetForm, setAssetForm] = useState({}); const [assetErr, setAssetErr] = useState(''); const [assetBusy, setAssetBusy] = useState(false);
+  const [assetModal, setAssetModal] = useState(null); const [uploadLesson,setUploadLesson]=useState(null); const [assetForm, setAssetForm] = useState({}); const [assetErr, setAssetErr] = useState(''); const [assetBusy, setAssetBusy] = useState(false);
   const openAsset = (lesson, asset) => { setAssetErr(''); setAssetForm({ group: asset?.group || asset?.group_name || 'slides', title: asset?.title || '', kind: asset?.kind || '', file_path: asset?.file_path || '', url: asset?.url || '', content: asset?.content || '', sort: asset?.sort ?? 1 }); setAssetModal({ lesson, asset }); };
   const saveAsset = async () => {
     if (!String(assetForm.title || '').trim()) { setAssetErr('请填写素材标题'); return; }
     setAssetBusy(true); setAssetErr('');
-    const body = { group: assetForm.group || 'slides', title: assetForm.title.trim(), kind: assetForm.kind || '', file_path: assetForm.file_path || '', url: assetForm.url || '', content: assetForm.content || '', sort: Number(assetForm.sort) || 0 };
+    const body = { group: assetForm.group || 'slides', title: assetForm.title.trim(), sort: Number(assetForm.sort) || 0,...(assetModal?.asset?.attachment||assetModal?.asset?.managed_unavailable?{}:{kind:assetForm.kind||'',url:assetForm.url||'',content:assetForm.content||''}) };
     try {
       if (assetModal.asset) await api(`${base}/assets/${assetModal.asset.id}`, { method: 'PUT', body });
       else await api(`${base}/lessons/${assetModal.lesson.id}/assets`, { method: 'POST', body });
@@ -369,12 +370,12 @@ export function CourseEditor({ courseId, scope = 'org', backTo, onAfterDelete })
                     {l.summary ? <div className="small" style={{ lineHeight: 1.8, color: 'var(--ink-2)', marginBottom: 12 }}>{l.summary}</div> : null}
                     <div className="grid g2" style={{ alignItems: 'start', gap: 14 }}>
                       <div style={{ minWidth: 0 }}>
-                        <div className="row between mb8"><b className="small" style={{ color: 'var(--ink)' }}><Paperclip size={14} style={{ verticalAlign: -2 }} /> 课时素材（{assets.length}）</b>{editable ? <Button variant="soft" size="sm" icon={Plus} onClick={() => openAsset(l)}>添加素材</Button> : null}</div>
-                        {assets.length === 0 ? <div className="small muted" style={{ padding: '10px 0' }}>还没有素材。{editable ? '可以添加课件链接、示例代码、图片或视频地址。' : ''}</div> : (
+                        <div className="row between mb8"><b className="small" style={{ color: 'var(--ink)' }}><Paperclip size={14} style={{ verticalAlign: -2 }} /> 课时素材（{assets.length}）</b>{editable ? <Button variant="soft" size="sm" icon={Plus} onClick={() => openAsset(l)}>添加说明/链接</Button> : null}{editable?<Button variant="soft" size="sm" icon={Upload} onClick={()=>setUploadLesson(l)}>上传真实附件</Button>:null}</div>
+                        {assets.length === 0 ? <div className="small muted" style={{ padding: '10px 0' }}>还没有素材。{editable ? '可上传真实 PPTX、PDF、视频、图片，或添加说明/链接。' : ''}</div> : (
                           <div className="stack" style={{ gap: 8 }}>
                             {assets.map((a) => { const Ico = assetIcon(a.kind); return (
                               <div key={a.id} className="row between" style={{ background: '#fff', border: '1px solid var(--line)', borderRadius: 12, padding: '9px 11px', gap: 8 }}>
-                                <div className="row" style={{ gap: 9, minWidth: 0 }}><div className="stat-ico purple" style={{ width: 30, height: 30, borderRadius: 9 }}><Ico size={15} /></div><div style={{ minWidth: 0 }}><div className="row wrap" style={{ gap: 6 }}><b className="small">{a.title}</b><Badge tone="gray">{GROUP_LABEL[a.group || a.group_name] || a.group || a.group_name || '素材'}{a.kind ? ` · ${a.kind}` : ''}</Badge></div><div className="small muted ellipsis" style={{ maxWidth: 330 }}>{a.content || a.url || a.file_path || '（无链接与正文）'}</div></div></div>
+                                <div className="row" style={{ gap: 9, minWidth: 0 }}><div className="stat-ico purple" style={{ width: 30, height: 30, borderRadius: 9 }}><Ico size={15} /></div><div style={{ minWidth: 0 }}><div className="row wrap" style={{ gap: 6 }}><b className="small">{a.title}</b><Badge tone="gray">{GROUP_LABEL[a.group || a.group_name] || a.group || a.group_name || '素材'}{a.kind ? ` · ${a.kind}` : ''}</Badge></div><div className="small muted ellipsis" style={{ maxWidth: 330 }}>{a.attachment?'实际文件已托管':a.managed_unavailable?'实际文件当前不可用':a.legacy_path_present?'历史资源路径未托管，需上传原件':a.content||a.url||'（无链接与正文）'}</div>{a.attachment&&<CourseAttachmentActions scope={scope} asset={a} editable={editable} siblings={assets} onChange={()=>cr.reload(true)}/>}</div></div>
                                 {editable ? <div className="row" style={{ flex: '0 0 auto' }}><button type="button" className="icon-btn" title="编辑素材" onClick={() => openAsset(l, a)}><Pencil size={14} /></button><button type="button" className="icon-btn" title="删除素材" onClick={() => removeAsset(a)}><Trash2 size={14} /></button></div> : null}
                               </div>
                             ); })}
@@ -438,6 +439,7 @@ export function CourseEditor({ courseId, scope = 'org', backTo, onAfterDelete })
         {lessonModal?.mode === 'add' ? <div className="small muted mt12">添加后可立即为此课时添加素材与提示词卡片。</div> : null}
       </Modal>
 
+      {uploadLesson&&<CourseFileUpload key={uploadLesson.id} scope={scope} lesson={uploadLesson} onClose={()=>setUploadLesson(null)} onUploaded={()=>{toast.success('真实附件已上传并通过完整性校验');setUploadLesson(null);void cr.reload(true);}}/>}
       {/* 新增/编辑素材 */}
       <Modal open={!!assetModal} title={assetModal?.asset ? '编辑素材' : '添加课时素材'} onClose={() => setAssetModal(null)} width={580}
         footer={<><Button variant="outline" onClick={() => setAssetModal(null)}>取消</Button><Button loading={assetBusy} icon={Save} onClick={saveAsset}>{assetModal?.asset ? '保存素材' : '添加素材'}</Button></>}>
@@ -445,10 +447,12 @@ export function CourseEditor({ courseId, scope = 'org', backTo, onAfterDelete })
         <div className="form-grid">
           <Field label="素材标题" required className="span2"><Input value={assetForm.title || ''} onChange={(e) => setAssetForm((s) => ({ ...s, title: e.target.value }))} placeholder="如：课堂演示课件 / 点亮 LED 示例代码" autoFocus /></Field>
           <Field label="分组" hint="如 slides（课件）、code（代码）、video、image、link；可自定义"><Input value={assetForm.group || ''} onChange={(e) => setAssetForm((s) => ({ ...s, group: e.target.value }))} placeholder="slides" /></Field>
+          {!assetModal?.asset?.attachment&&!assetModal?.asset?.managed_unavailable&&<>
           <Field label="类型 kind" hint="如 ppt / pdf / python / video / link"><Input value={assetForm.kind || ''} onChange={(e) => setAssetForm((s) => ({ ...s, kind: e.target.value }))} placeholder="pdf" /></Field>
           <Field label="外部 / 站内链接（可选）" className="span2"><Input value={assetForm.url || ''} onChange={(e) => setAssetForm((s) => ({ ...s, url: e.target.value }))} placeholder="https://… 或留空" /></Field>
-          <Field label="本地 / 资源路径（可选）" hint="课件或素材文件的存放路径，演示环境不实际上传二进制文件" className="span2"><Input value={assetForm.file_path || ''} onChange={(e) => setAssetForm((s) => ({ ...s, file_path: e.target.value }))} placeholder="如 materials/lesson1/slides.pdf" /></Field>
+          {assetModal?.asset?.legacy_path_present&&<div className="notice info span2">历史路径未托管，不是可下载附件。请使用「上传真实附件」上传原件。</div>}
           <Field label="正文 / 说明 / 代码内容（可选）" className="span2"><Textarea rows={5} value={assetForm.content || ''} onChange={(e) => setAssetForm((s) => ({ ...s, content: e.target.value }))} placeholder="可以粘贴示例代码、操作说明或素材备注；课堂中会展示在素材卡片上" /></Field>
+          </>}
           <Field label="排序"><Input type="number" value={assetForm.sort ?? 1} onChange={(e) => setAssetForm((s) => ({ ...s, sort: e.target.value }))} /></Field>
         </div>
       </Modal>
@@ -562,6 +566,7 @@ export function OrgCourseReader({ mode = 'learn' }) {
                         <div className="row" style={{ gap: 10 }}><div className="stat-ico purple" style={{ width: 34, height: 34, borderRadius: 10 }}><Ico size={17} /></div><div><b style={{ fontSize: 14 }}>{a.title}</b><div className="small muted">{groupLabel(a.group || a.group_name)}{a.kind ? ` · ${a.kind}` : ''}{a.file_path ? ` · ${a.file_path}` : ''}</div></div></div>
                         {link ? <a href={link} target="_blank" rel="noreferrer" className="btn outline sm" style={{ textDecoration: 'none' }}><ArrowUpRight size={14} />打开链接</a> : null}
                       </div>
+                      {a.attachment&&<CourseAttachmentActions scope="org" asset={a}/>}{a.legacy_path_present&&!a.attachment&&<p className="small muted">历史路径未托管，暂无可下载原件。</p>}{a.managed_unavailable&&<p className="small muted">附件当前不可用，请联系课程管理员。</p>}
                       {a.content ? <div className="rich-text" style={{ marginTop: 10, whiteSpace: 'pre-wrap', background: '#fff', border: '1px solid var(--line)', borderRadius: 10, padding: '10px 12px', fontSize: 13, lineHeight: 1.8 }}>{a.content}</div> : null}
                     </div>
                   ); })}

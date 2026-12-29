@@ -1,5 +1,6 @@
 // Student classroom presentation and request lifecycle. Server and Electron IPC
 // still authorize membership, model calls and classroom work creation.
+import {courseFileFlags} from './course-assets.mjs';
 const id=value=>{const n=Number(value);return ['number','string'].includes(typeof value)&&Number.isSafeInteger(n)&&n>0?n:null;};
 const count=value=>{const n=Number(value);return value!==null&&value!==''&&['number','string'].includes(typeof value)&&Number.isSafeInteger(n)&&n>=0?n:null;};
 const text=(value,max=240)=>typeof value==='string'?value.slice(0,max):'';
@@ -40,7 +41,7 @@ export function normalizeCurrentClassroom(reply,session){
    const content=text(a.content,100000);
    // Never retain a URL as a link or load remote media. Text is rendered
    // escaped, even when the material happens to contain HTML or code.
-   return [{id:assetId,title:text(a.title)||'未命名素材',group:text(a.group_name||a.group,60),kind:text(a.kind,40),content,hasExternalMaterial:Boolean(typeof a.url==='string'&&a.url.trim())}];
+   return [{id:assetId,title:text(a.title)||'未命名素材',group:text(a.group_name||a.group,60),kind:text(a.kind,40),content,...courseFileFlags(a),hasExternalMaterial:Boolean(typeof a.url==='string'&&a.url.trim())}];
  });
  const prompts=list(d.prompts).flatMap(p=>{
    if(!p||!['builtin','personal'].includes(p.source))return [];

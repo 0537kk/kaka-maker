@@ -1,0 +1,7 @@
+.course-file-box{display:grid;gap:10px;padding:12px;margin:8px 0;border:1px solid rgba(100,116,139,.23);border-radius:12px;background:rgba(248,250,252,.8);min-width:0}
+.course-file-meta,.course-file-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px;min-width:0}
+.course-file-meta strong{overflow-wrap:anywhere;font-size:13px}.course-file-meta>span:last-child{color:#64748b;font-size:12px}
+.course-file-chip{display:inline-block;border-radius:6px;background:#e9e8fd;color:#5546ac;padding:4px 7px;font-size:11px;font-weight:700}
+.course-file-note,.course-file-error{margin:0;font-size:12px;line-height:1.6;color:#475569}.course-file-error{color:#b91c1c}
+.course-file-preview{display:grid;gap:10px;padding:8px;border-radius:10px;background:white;border:1px solid #e2e8f0;min-width:0}
+.course-file-preview .course-file-actions{justify-content:space-between}.course-file-preview img,.course-file-preview video{display:block;max-width:100%;max-height:440px;margin:auto;object-fit:contain}.course-file-pdf{width:100%;height:400px;border:1px solid #e2e8f0;border-radius:6px}

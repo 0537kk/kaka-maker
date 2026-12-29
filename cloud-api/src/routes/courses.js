@@ -2,19 +2,14 @@
 import { rows, row, run, tx, now, insertRow, updateRow, parseJson, pick } from '../db.js';
 import { HttpError } from '../crud.js';
 import { assertPermission, auditAction } from '../permissions.js';
+import { canSeeCourse,allowCourseUnpublished,lessonAssetDto,safeCopyAssetRefs,retireAssetRefs,purgeRetiredAssets } from '../course-asset-storage.js';
 
-export function registerCourseRoutes(app, db, { base, preHandler, scope }) {
+export function registerCourseRoutes(app, db, { base, preHandler, scope,cloudDir }) {
   const platform = scope === 'platform';
 
   const ownSchool = (actor,c) => c.source === 'school' && actor.org_id != null && Number(c.org_id) === Number(actor.org_id);
-  const allowUnpublished = (actor,c) => platform || (ownSchool(actor,c) && ['org_admin','teacher'].includes(actor.role));
-  const courseVisible = (actor, c) => {
-    if (!c) return false;
-    if (platform) return true;
-    if (allowUnpublished(actor,c)) return true;
-    if (c.status !== 'published') return false;
-    return c.source === 'official' || ownSchool(actor,c) || (['school','plaza'].includes(c.source) && c.plaza_status === 'approved');
-  };
+  const allowUnpublished=(actor,c)=>allowCourseUnpublished(actor,c,platform);
+  const courseVisible=(actor,c)=>canSeeCourse(actor,c,platform);
   const prepTeacherId = (req, fallback = null) => {
     const raw = req.query?.teacher_id;
     if (raw === undefined || raw === '') return fallback;
@@ -118,7 +113,7 @@ export function registerCourseRoutes(app, db, { base, preHandler, scope }) {
     const teacherId = prepTeacherId(req,req.user.role === 'teacher' ? req.user.id : null);
     const lessons = rows(db, "SELECT * FROM lessons WHERE series_id = ?" + (allowUnpublished(req.user,c) ? "" : " AND status = 'published'") + " ORDER BY position ASC, id ASC", [c.id]).map((l) => ({
       ...l,
-      assets: rows(db, 'SELECT * FROM lesson_assets WHERE lesson_id = ? ORDER BY "group" ASC, sort ASC, id ASC', [l.id]),
+      assets: rows(db, 'SELECT * FROM lesson_assets WHERE lesson_id = ? ORDER BY "group" ASC, sort ASC, id ASC', [l.id]).map(a=>lessonAssetDto(db,a)),
       prompts: rows(db, 'SELECT * FROM prompt_templates WHERE lesson_id = ? ORDER BY sort ASC, id ASC', [l.id]),
       override: teacherId ? (row(db, 'SELECT * FROM prompt_overrides WHERE lesson_id = ? AND teacher_id = ?', [l.id, teacherId]) || null) : null,
       note: teacherId ? (row(db, 'SELECT * FROM lesson_notes WHERE lesson_id = ? AND teacher_id = ?', [l.id, teacherId]) || null) : null,
@@ -143,8 +138,9 @@ export function registerCourseRoutes(app, db, { base, preHandler, scope }) {
   app.delete(`${base}/courses/:id`, { preHandler }, async (req) => {
     const c = loadCourse(req, req.params.id);
     assertManager(req, c);
-    tx(db, () => {
+    const retired=tx(db, () => {
       const lessonIds = rows(db, 'SELECT id FROM lessons WHERE series_id = ?', [c.id]).map(l => l.id);
+      const refs=rows(db,'SELECT a.blob_id,a.preview_blob_id FROM lesson_assets a JOIN lessons l ON l.id=a.lesson_id WHERE l.series_id=?',[c.id]).flatMap(a=>[a.blob_id,a.preview_blob_id]);
       if(row(db,'SELECT a.id FROM assignments a JOIN lessons l ON l.id=a.lesson_id WHERE l.series_id=? LIMIT 1',[c.id]))throw new HttpError(409,'课包已有作业关联，请归档而非删除','course_in_use');
       for (const lid of lessonIds) {
         run(db, 'DELETE FROM lesson_assets WHERE lesson_id = ?', [lid]);
@@ -155,25 +151,29 @@ export function registerCourseRoutes(app, db, { base, preHandler, scope }) {
       }
       run(db, 'DELETE FROM lessons WHERE series_id = ?', [c.id]);
       run(db, 'DELETE FROM course_series WHERE id = ?', [c.id]);
+      return retireAssetRefs(db,refs);
     });
+    purgeRetiredAssets(db,cloudDir,retired);
     return { ok: true };
   });
 
   app.post(`${base}/courses/:id/duplicate`, { preHandler }, async (req, reply) => {
     assertPermission(req.user,'course.manage');
     if (!platform && req.user.role !== 'org_admin') throw new HttpError(403, '仅机构管理员可复制课包', 'forbidden');
-    const src = loadCourse(req, req.params.id);
     let newId;
     tx(db, () => {
+      const src = loadCourse(req, req.params.id);
       newId = insertRow(db, 'course_series', {
         org_id: platform ? (src.source === 'school' ? src.org_id : null) : Number(req.user.org_id), source: platform ? src.source : 'school', origin_series_id: src.id,
         title: `${src.title}（副本）`, description: src.description, grade: src.grade, difficulty: src.difficulty, cover: src.cover,
         status: 'draft', plaza_status: null, version: 1, tags: src.tags, created_by: req.user.id, created_at: now(), updated_at: now(),
       });
+      const target=row(db,'SELECT * FROM course_series WHERE id=?',[newId]);
       for (const l of rows(db, "SELECT * FROM lessons WHERE series_id = ?" + (allowUnpublished(req.user,src) ? '' : " AND status = 'published'") + ' ORDER BY position', [src.id])) {
         const nl = insertRow(db, 'lessons', { series_id: newId, position: l.position, title: l.title, summary: l.summary, minutes: l.minutes, points_estimate: l.points_estimate, status: l.status, created_at: now() });
         for (const a of rows(db, 'SELECT * FROM lesson_assets WHERE lesson_id = ?', [l.id])) {
-          insertRow(db, 'lesson_assets', { lesson_id: nl, group: a.group, title: a.title, kind: a.kind, file_path: a.file_path, url: a.url, content: a.content, meta_json: a.meta_json, sort: a.sort });
+          const refs=safeCopyAssetRefs(db,a,src,target,nl);
+          insertRow(db,'lesson_assets',{lesson_id:nl,group:a.group,title:a.title,kind:a.kind,url:a.blob_id?null:a.url,content:a.blob_id?null:a.content,meta_json:a.meta_json,sort:a.sort,...refs});
         }
         for (const p of rows(db, 'SELECT * FROM prompt_templates WHERE lesson_id = ?', [l.id])) {
           insertRow(db, 'prompt_templates', { lesson_id: nl, title: p.title, body: p.body, summary: p.summary, category: p.category, sort: p.sort });
@@ -233,11 +233,13 @@ export function registerCourseRoutes(app, db, { base, preHandler, scope }) {
 
   app.delete(`${base}/lessons/:id`, { preHandler }, async (req) => {
     const { lesson, course } = loadLesson(req, req.params.id); assertManager(req, course);
-    tx(db,()=>{
+    const retired=tx(db,()=>{
+      const refs=rows(db,'SELECT blob_id,preview_blob_id FROM lesson_assets WHERE lesson_id=?',[lesson.id]).flatMap(a=>[a.blob_id,a.preview_blob_id]);
       if(row(db,'SELECT id FROM assignments WHERE lesson_id=? LIMIT 1',[lesson.id]))throw new HttpError(409,'课时已有作业关联，请归档而非删除','lesson_in_use');
       for (const t of ['lesson_assets', 'prompt_templates', 'prompt_overrides', 'lesson_notes', 'lesson_examples']) run(db, `DELETE FROM ${t} WHERE lesson_id = ?`, [lesson.id]);
-      run(db, 'DELETE FROM lessons WHERE id = ?', [lesson.id]); touch(course.id);
+      run(db, 'DELETE FROM lessons WHERE id = ?', [lesson.id]); touch(course.id);return retireAssetRefs(db,refs);
     });
+    purgeRetiredAssets(db,cloudDir,retired);
     return { ok: true };
   });
 
@@ -246,26 +248,29 @@ export function registerCourseRoutes(app, db, { base, preHandler, scope }) {
     const { lesson, course } = loadLesson(req, req.params.id); assertManager(req, course);
     const b = req.body || {};
     if (!b.title) throw new HttpError(400, '请填写资源标题', 'invalid_title');
+    if(Object.hasOwn(b,'blob_id')||Object.hasOwn(b,'preview_blob_id')||Object.hasOwn(b,'attachment'))throw new HttpError(400,'实际课件只能通过认证上传入口创建','asset_upload_required');
     const id = insertRow(db, 'lesson_assets', {
       lesson_id: lesson.id, group: b.group || b.group_name || '课件', title: b.title, kind: b.kind || 'html', file_path: b.file_path ?? null, url: b.url ?? null,
       content: b.content ?? null, meta_json: typeof b.meta_json === 'object' && b.meta_json ? JSON.stringify(b.meta_json) : (b.meta_json ?? '{}'), sort: Number(b.sort) || 0,
     });
     touch(course.id);
-    return reply.code(201).send({ data: row(db, 'SELECT * FROM lesson_assets WHERE id = ?', [id]) });
+    return reply.code(201).send({ data: lessonAssetDto(db,row(db,'SELECT * FROM lesson_assets WHERE id=?',[id])) });
   });
 
   app.put(`${base}/assets/:id`, { preHandler }, async (req) => {
     const { asset, course } = loadAsset(req, req.params.id); assertManager(req, course);
-    const data = pick(req.body || {}, ['group', 'title', 'kind', 'file_path', 'url', 'content', 'meta_json', 'sort']);
+    const raw=req.body||{};
+    if(Object.hasOwn(raw,'blob_id')||Object.hasOwn(raw,'preview_blob_id')||Object.hasOwn(raw,'attachment'))throw new HttpError(400,'不能直接改变私有课件引用','asset_upload_required');
+    const data=pick(raw,asset.blob_id?['group','title','sort']:['group','title','kind','file_path','url','content','meta_json','sort']);
     if (data.meta_json && typeof data.meta_json === 'object') data.meta_json = JSON.stringify(data.meta_json);
     updateRow(db, 'lesson_assets', asset.id, data); touch(course.id);
-    return { data: row(db, 'SELECT * FROM lesson_assets WHERE id = ?', [asset.id]) };
+    return { data: lessonAssetDto(db,row(db,'SELECT * FROM lesson_assets WHERE id=?',[asset.id])) };
   });
 
   app.delete(`${base}/assets/:id`, { preHandler }, async (req) => {
-    const { asset, course } = loadAsset(req, req.params.id); assertManager(req, course);
-    run(db, 'DELETE FROM lesson_assets WHERE id = ?', [asset.id]); touch(course.id);
-    return { ok: true };
+    const retired=tx(db,()=>{const { asset, course } = loadAsset(req, req.params.id); assertManager(req, course);run(db,'DELETE FROM lesson_assets WHERE id=?',[asset.id]);touch(course.id);return retireAssetRefs(db,[asset.blob_id,asset.preview_blob_id]);});
+    purgeRetiredAssets(db,cloudDir,retired);
+    return {ok:true};
   });
 
   // ---------- 内置提示词 ----------
