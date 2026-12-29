@@ -31,6 +31,7 @@ test('v16 migration adds nullable expiry only; no valid_until/package reinterpre
  const org=insertRow(db,'orgs',{name:'Legacy org'});
  const uid=insertRow(db,'users',{phone:'13990199991',name:'Legacy student',role:'student',org_id:org,status:'active',password_hash:'legacy synthetic',valid_until:'2000-01-01',package_expire_at:'2050-01-02'});
  const prior=row(db,'SELECT valid_until,package_expire_at,password_hash,status,token_version FROM users WHERE id=?',[uid]);
+ db.exec('DROP TRIGGER IF EXISTS student_media_account_retire');
  if(db.prepare('PRAGMA table_info(users)').all().some(c=>c.name==='account_expires_at'))db.exec('ALTER TABLE users DROP COLUMN account_expires_at');
  db.exec('PRAGMA user_version=16');db.close();
  db=new DatabaseSync(file);assert.ok(!db.prepare('PRAGMA table_info(users)').all().some(c=>c.name==='account_expires_at'));db.close();

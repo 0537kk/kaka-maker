@@ -153,7 +153,7 @@ export function assertStudentAiRequest(db,req,{media=false,text,hermesBody}={}){
   assertStudentConsent(db,a.org_id,a.id,'external_ai');
   const flags=hermesBody?hermesFlags(hermesBody):outboundTextFlags(text);
   if(media||flags.media)assertStudentConsent(db,a.org_id,a.id,'media_upload');
-  if(flags.raw)throw err(403,'学生的图片、音频和文件不能通过普通对话直接上传，请使用专用、逐次确认的图片理解或语音转写入口','student_media_gateway_required');
+  if(flags.raw||flags.media)throw err(403,'学生的媒体及外部媒体引用不能通过普通对话绕过逐份人工审核，请使用专用图片理解或语音转写入口','student_media_gateway_required');
   assertStudentContentSafe(hermesBody??text);
  };
  // Both independent permissions and current tenant/role are checked against

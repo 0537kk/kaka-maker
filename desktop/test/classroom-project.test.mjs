@@ -63,12 +63,13 @@ test('真实主进程IPC：课堂 create / metadata、严格 Hermes 路由、个
         if(defer){const d=defer;defer=null;d.enter();await d.ready;return Response.json({data:current});}
         return Response.json({data:current});
       }
-      if(p==='/api/org/ai/image-generate')return Response.json({data:{url:'https://fixture.invalid/image.png'}});
+      if(p==='/api/org/media-reviews/status')return Response.json({data:{image:{ready:true,enabled:true,model:'kaka-image',provider:'doubao',upstream_model:'fixture-image',binding_version:'a'.repeat(64),format:'png'},audio:{ready:false,enabled:false,model:'kaka-voice',format:'wav'},video:{ready:false,enabled:false,model:'kaka-video',format:null}}});
+      if(p==='/api/org/ai/image-generate')return Response.json({data:{status:'pending_review',model:'kaka-image',points:4,balance_points:20,usage_id:8,review:{id:12,student_id:7,operation:'image_output',direction:'output',status:'pending',revision:1,format:'png',sha256:'b'.repeat(64),size_bytes:32,meeting_id:33,created_at:'2026-01-01T00:00:00.000Z',expires_at:'2099-01-01T00:00:00.000Z',reviewed_at:null,usage_id:8,points:4,balance_points:20}}});
       return Response.json({error:{code:'forbidden',message:'fixture拒绝'}},{status:403});
     }});
   vm.runInContext(fs.readFileSync(mainPath,'utf8')+'\nuserData='+JSON.stringify(dir)+';registerIpc();',ctx,{filename:mainPath});
   const call=(n,p)=>Promise.resolve().then(()=>handlers.get(n)(null,p));
-  assert.equal((await call('auth:login',{account:'x',password:'y'})).ok,true);
+  const login=await call('auth:login',{account:'x',password:'y'});assert.equal(login.ok,true);
   assert.equal((await call('engine:set-model',{modelId:'fixture-chat'})).ok,true);
   const old=await call('projects:create',{title:'个人'});
   const n=await call('projects:create',{title:'课堂作品',meetingId:33,classId:999,classroom:{meetingId:999}});
@@ -82,7 +83,11 @@ test('真实主进程IPC：课堂 create / metadata、严格 Hermes 路由、个
   assert.match(calls.at(-1).route,/\/meetings\/33\/v1$/);
   assert.equal((await call('engine:start',{projectId:old.meta.id,instruction:'个人'})).ok,true);
   assert.match(calls.at(-1).route,/\/hermes\/v1$/);
-  assert.equal((await call('cloud:request',{method:'POST',path:'/api/org/ai/image-generate',projectId:id,body:{prompt:'画图',model:'fixture',meeting_id:999}})).ok,true);
+  assert.equal((await call('projects:activate',{id,expectedEpoch:login.session_epoch,expectedGeneration:0})).ok,true);
+  const env={projectId:id,expectedEpoch:login.session_epoch,expectedGeneration:0},generation={prompt:'画图',model:'kaka-image',request_id:'media-fixture-request-123',confirmed_org_review:true,expected_binding_version:'a'.repeat(64)};
+  assert.equal((await call('cloud:request',{method:'POST',path:'/api/org/ai/image-generate',...env,body:{...generation,meeting_id:999}})).ok,false);
+  const generated=await call('cloud:request',{method:'POST',path:'/api/org/ai/image-generate',...env,body:generation});assert.equal(generated.ok,true,JSON.stringify(generated));
+
   assert.equal(requests.filter(x=>x.p==='/api/org/ai/image-generate').at(-1).body.meeting_id,33);
   const mediaCalls=requests.filter(x=>x.p==='/api/org/ai/image-generate').length;
   deniedScopes=['external_ai'];assert.equal((await call('cloud:request',{method:'POST',path:'/api/org/ai/image-generate',projectId:id,body:{prompt:'不可外发'}})).error.code,'student_consent_required');assert.equal(requests.filter(x=>x.p==='/api/org/ai/image-generate').length,mediaCalls);deniedScopes=[];assert.equal((await call('engine:set-model',{modelId:'fixture-chat'})).ok,true);

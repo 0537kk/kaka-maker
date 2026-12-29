@@ -14,6 +14,7 @@ const {safeProjectRelative,assertPe64,completePythonAllowed}=require('./runtime-
 const institutionProfile=require('./server-profile.cjs');
 const projectTransfer=require('./project-transfer.cjs');
 const { decodeMediaDataUrl, downloadMediaUrl, saveMediaAsset } = require('./media-assets.cjs');
+const studentMediaReview=require('./media-review-policy.cjs');
 const { capabilitiesFromMe, identityValid, desktopAllowed, sessionFailure } = require('./session-policy.cjs');
 const {accountStorage,serverIdentity,safeAccountPath,assertCleanTree,anonymousRuntime,legacyProjectsPresent}=require('./account-storage.cjs');
 const {classroomSource,classroomFromContext,checkClassroomContext,meetingGatewayPath}=require('./classroom-project.cjs');
@@ -890,6 +891,7 @@ async function asrTranscribe(envelope={}){
   try{
     const meta=asrProject(projectId,expectedEpoch,expectedGeneration);
     const parsed=validateAsrRequest(input,expectedAudioHash);
+    if(isStudent()&&!studentMediaReview.positive(parsed.body.review_id))throw studentMediaReview.err('请先提交语音给本机构人工审核，批准后再确认发送。','student_media_review_required',403);
     const source=classroomSource(meta);
     if(session.user?.role==='student'&&!signedIn('class.read')&&!source)
       throw asrError('课堂短时会话只能对当前课堂绑定作品使用语音转文字。','forbidden',403);
@@ -919,6 +921,102 @@ async function asrTranscribe(envelope={}){
   finally{if(asrOperation===op)asrOperation=null;}
 }
 
+
+// Private student media review: fixed same-origin routes, verified current
+// project and identity. Only approved actual output bytes can be saved.
+function assertMediaReviewSession(c){
+ if(!isStudent()||session.user.id!==c.student||session.token!==c.token)throw studentMediaReview.err('登录会话已变化。','session_changed',409);
+ asrProject(c.projectId,c.epoch,c.generation);
+ const source=classroomSource(requireExistingProject(c.projectId));
+ if((source?.meetingId??null)!==c.meeting)throw studentMediaReview.err('作品课堂来源已变化。','invalid_classroom');
+}
+async function checkedMediaReviewProject(envelope,{needsLive=false}={}){
+ const {projectId,expectedEpoch,expectedGeneration}=envelope;
+ if(!isStudent()||!accountSecurity.secureAuthTransport(API_BASE)||!recovery.transport(API_BASE,app.isPackaged,process.env.NODE_ENV).safe)throw studentMediaReview.err('学生私有媒体审核需要已验证的学生账号及安全云端连接。','forbidden',403);
+ const meta=asrProject(projectId,expectedEpoch,expectedGeneration),source=classroomSource(meta);
+ if(!signedIn('class.read')&&!source)throw studentMediaReview.err('课堂交接账号仅可操作其本课堂作品。','forbidden',403);
+ const c={projectId,epoch:expectedEpoch,generation:expectedGeneration,student:session.user.id,token:session.token,meeting:source?.meetingId??null};
+ if(needsLive){
+  if(source)await validateProjectClassroom(source,c.epoch,{needsQuota:false});
+  else if(await currentClassroom(c.epoch))throw studentMediaReview.err('当前已加入进行中的课堂，请在对应课堂作品中申请媒体审核。','meeting_changed');
+  await requireStudentScopes(c.epoch,'external_ai','media_upload');
+ }
+ assertMediaReviewSession(c);return c;
+}
+async function fetchStudentMediaPolicy(c){
+ const r=await cloudFetch('GET',studentMediaReview.ROOT+'/status',undefined,10000,c.token,{noRedirect:true});
+ assertMediaReviewSession(c);
+ if(!r.ok)throw studentMediaReview.err('无法核对学生媒体审核配置。',r.error?.code||'media_review_unavailable',r.status||503);
+ return studentMediaReview.normalizePolicy(r.data?.data);
+}
+async function mediaReviewRequest(envelope={}){
+ const allowed=['action','projectId','expectedEpoch','expectedGeneration','operation','input','requestId','expectedAudioHash','confirm','reviewId','revision','expectedHash','page'];
+ if(!envelope||typeof envelope!=='object'||Array.isArray(envelope)||Object.keys(envelope).some(k=>!allowed.includes(k)))return classroomFailure(studentMediaReview.err());
+ const {action,projectId,operation,input,requestId,expectedAudioHash,confirm,reviewId,revision,expectedHash,page}=envelope;
+ if(!['status','list','get','create','withdraw','save'].includes(action))return classroomFailure(studentMediaReview.err());
+ let pending,c;
+ try{
+  c=await checkedMediaReviewProject(envelope,{needsLive:action==='create'});
+  if(action==='status')return {ok:true,data:await fetchStudentMediaPolicy(c)};
+  if(action==='list'){
+   if(page!==undefined&&(!studentMediaReview.positive(page)||page>10000))throw studentMediaReview.err();
+   const r=await cloudFetch('GET',studentMediaReview.ROOT+'?page='+(page||1)+'&page_size=100',undefined,10000,c.token,{noRedirect:true});
+   assertMediaReviewSession(c);if(!r.ok)return r;
+   if(!Array.isArray(r.data?.data)||!Number.isSafeInteger(r.data.total))throw studentMediaReview.err();
+   const records=r.data.data.filter(v=>v?.meeting_id===c.meeting).map(v=>studentMediaReview.normalizeReview(v,c.student,c.meeting));return {ok:true,data:{rows:records,total:r.data.total,page:page||1,page_size:100}};
+  }
+  if(action==='create'){
+   if(confirm!==true||!['vision_input','asr_input'].includes(operation)||typeof requestId!=='string'||!studentMediaReview.RID.test(requestId)||input?.review_id!==undefined)throw studentMediaReview.err('须确认仅向本机构审核员提交这份确切媒体。','confirmation_required',400);
+   let payload,media;
+   if(operation==='vision_input'){const validated=validateVisionPayload(input);media=validated.image_data_uri;payload={image_data_uri:media,question:validated.question};}
+   else{const parsed=validateAsrRequest(input,expectedAudioHash);media=parsed.body.audio_data_uri;payload={audio_data_uri:media};}
+   const digest=studentMediaReview.sha(Buffer.from(media.slice(media.indexOf(',')+1),'base64'));
+   pending=registerPendingWrite(projectId);
+   const r=await cloudFetch('POST',studentMediaReview.ROOT,{...payload,operation,request_id:requestId,confirmed_org_review:true,...(c.meeting?{meeting_id:c.meeting}:{})},25000,c.token,{noRedirect:true});
+   assertMediaReviewSession(c);if(!r.ok)return r;
+   const result=studentMediaReview.normalizeReview(r.data?.data,c.student,c.meeting);
+   if(result.operation!==operation||result.sha256!==digest)throw studentMediaReview.err('审核回执与本机预览不是相同媒体。');
+   return {ok:true,data:result};
+  }
+  if(!studentMediaReview.positive(reviewId))throw studentMediaReview.err();
+  const route=studentMediaReview.ROOT+'/'+reviewId;
+  const r=await cloudFetch('GET',route,undefined,10000,c.token,{noRedirect:true});
+  assertMediaReviewSession(c);if(!r.ok)return r;
+  const record=studentMediaReview.normalizeReview(r.data?.data,c.student,c.meeting);
+  if(record.id!==reviewId)throw studentMediaReview.err();
+  if(action==='get')return {ok:true,data:record};
+  if(confirm!==true||revision!==record.revision)throw studentMediaReview.err('请刷新确切审核记录并明确确认。','stale_revision');
+  if(action==='withdraw'){
+   const v=await cloudFetch('POST',route+'/withdraw',{revision,confirm:true},10000,c.token,{noRedirect:true});
+   assertMediaReviewSession(c);if(!v.ok)return v;
+   const next=studentMediaReview.normalizeReview(v.data?.data,c.student,c.meeting);
+   if(next.id!==reviewId||next.status!=='retired')throw studentMediaReview.err();
+   return {ok:true,data:next};
+  }
+  const kind=studentMediaReview.assertSaveReview(record,expectedHash);
+  projectWriter(projectId,c.epoch,c.generation);pending=registerPendingWrite(projectId);
+  await requireStudentScopes(c.epoch,'external_ai','media_upload');assertMediaReviewSession(c);
+  const mime=record.format==='png'?'image/png':'audio/wav';
+  const bytesReply=await fetch(API_BASE+route+'/content',{method:'GET',headers:{Authorization:'Bearer '+c.token,Accept:mime},redirect:'error',cache:'no-store',signal:AbortSignal.timeout(20000)});
+  assertMediaReviewSession(c);
+  if(!bytesReply.ok||bytesReply.headers.get('content-type')!==mime||bytesReply.headers.get('x-content-sha256')!==record.sha256)throw studentMediaReview.err('审核原件已不可访问或凭证变化。');
+  let length=0;const parts=[];
+  for await(const p of bytesReply.body??[]){const b=Buffer.from(p);length+=b.length;if(length>record.size_bytes)throw studentMediaReview.err();parts.push(b);}
+  const bytes=Buffer.concat(parts,length);
+  if(length!==record.size_bytes||studentMediaReview.sha(bytes)!==record.sha256)throw studentMediaReview.err('审核原件完整性核对失败。');
+  assertMediaReviewSession(c);projectWriter(projectId,c.epoch,c.generation);
+  await requireStudentScopes(c.epoch,'external_ai','media_upload');assertMediaReviewSession(c);projectWriter(projectId,c.epoch,c.generation);
+  const latest=await cloudFetch('GET',route,undefined,10000,c.token,{noRedirect:true});assertMediaReviewSession(c);
+  if(!latest.ok)throw studentMediaReview.err('审核记录已失效。');
+  const checked=studentMediaReview.normalizeReview(latest.data?.data,c.student,c.meeting);studentMediaReview.assertSaveReview(checked,record.sha256);
+  if(checked.revision!==record.revision||checked.id!==record.id)throw studentMediaReview.err('审核记录版本已变化。');
+  const rid=safeProjectId(projectId),meta=requireExistingProject(rid),root=projectDir(rid);projectPath(path.join(root,'assets'));
+  const asset=decodeMediaDataUrl(kind,'data:'+mime+';base64,'+bytes.toString('base64'));
+  const saved=saveMediaAsset(root,kind,asset);meta.updatedAt=nowIso();writeMeta(rid,meta);
+  return {ok:true,data:{...saved,review:record}};
+ }catch(e){return c&&c.epoch!==sessionEpoch?changedSession():classroomFailure(e);}
+ finally{if(pending)pendingProjectWrites.delete(pending);}
+}
 
 // Owner-only reviewed public showcase. No renderer-selected work ID, arbitrary
 // endpoint, filesystem path, raw source snapshot, or external link destination.
@@ -1905,6 +2003,7 @@ function registerIpc() {
     // RAG answers must use the project/session-bound agent bridge, not a
     // generic cloud request that could bypass the explicit model/refs consent.
     if(endpoint===ASR_PATH||endpoint.startsWith(ASR_PATH+'/'))return {ok:false,status:403,error:{code:'asr_ipc_required',message:'语音转写必须使用当前作品专用的音频确认操作。'}};
+    if(endpoint===studentMediaReview.ROOT||endpoint.startsWith(studentMediaReview.ROOT+'/'))return {ok:false,status:403,error:{code:'media_review_ipc_required',message:'学生媒体审核须使用本人当前作品专用入口。'}};
     if(endpoint===SHARE_ROOT||endpoint.startsWith(SHARE_ROOT+'/'))return {ok:false,status:403,error:{code:'share_ipc_required',message:'公开分享必须从已验证的本人作品操作。'}};
     if(endpoint===MCP_PATH||endpoint.startsWith(MCP_PATH+'/')||endpoint===TEACHING_ROOT||endpoint.startsWith(TEACHING_ROOT+'/'))return {ok:false,status:403,error:{code:'teaching_ipc_required',message:'教学工具必须通过当前作品的官方只读抽屉访问。'}};
     if(endpoint===KNOWLEDGE_ANSWER||endpoint.startsWith(KNOWLEDGE_ANSWER+'/'))return {ok:false,status:403,error:{code:'agent_send_required',message:'请通过知识库引用问答确认后发送。'}};
@@ -1922,6 +2021,7 @@ function registerIpc() {
         requireProject('ai.use','work.manage');requireFileGeneration(projectId,expectedGeneration);
         const source=classroomSource(requireExistingProject(projectId));
         const clean=validateVisionPayload(body);
+        if(isStudent()&&!studentMediaReview.positive(clean.review_id))throw studentMediaReview.err('请先提交图片给本机构人工审核，批准后再确认发送。','student_media_review_required',403);
         const canonical=source?visionMeetingPath(source.meetingId):VISION_PATH;
         if((endpoint!==VISION_PATH&&endpoint!==canonical)||(clean.meeting_id!==undefined&&clean.meeting_id!==source?.meetingId))throw Object.assign(new Error('图片请求必须使用当前项目的课堂来源。'),{status:403,code:'forbidden'});
         // Validate classroom first; if ended, no image can fall back to personal charging.
@@ -1941,7 +2041,7 @@ function registerIpc() {
         delete clean.meeting_id;if(source)clean.meeting_id=source.meetingId;
         // The server rechecks the binding pin at upstream dispatch, including
         // model/credential/price changes after the preceding GET.
-        const response=await cloudFetch('POST',canonical,clean,120000);
+        const response=await cloudFetch('POST',canonical,clean,120000,undefined,{noRedirect:true});
         if(epoch!==sessionEpoch)return changedSession();
         ensureSameSession(epoch,'ai.use','work.manage');requireFileGeneration(projectId,expectedGeneration);requireExistingProject(projectId);
         return response;
@@ -1963,12 +2063,24 @@ function registerIpc() {
         const source=classroomSource(requireExistingProject(projectId));write=registerPendingWrite(projectId);
         if(source)await validateProjectClassroom(source,epoch,{needsQuota:true});
         ensureSameSession(epoch,'work.manage','ai.use');projectWriter(projectId,epoch,expectedGeneration);requireExistingProject(projectId);
-        await requireStudentScopes(epoch,'external_ai');
+        await requireStudentScopes(epoch,'external_ai',...(isStudent()?['media_upload']:[]));
         ensureSameSession(epoch,'work.manage','ai.use');projectWriter(projectId,epoch,expectedGeneration);
         const catalog=await cloudFetch('GET','/api/org/ai/runtime-config',undefined,3500);
         ensureSameSession(epoch,'work.manage','ai.use');projectWriter(projectId,epoch,expectedGeneration);
         const modelId=body?.model;
         assertPackagePaid(normalizePackageEntitlement(catalog.ok?catalog.data?.data?.package_entitlement:null),modelId);
+        if(isStudent()){
+          const kind=endpoint.includes('image-generate')?'image':endpoint.includes('audio-generate')?'audio':'video';
+          if(kind==='video')throw studentMediaReview.err('学生视频尚无已核实的媒体审核交付协议，本次没有发送生成请求。','student_media_review_unavailable',403);
+          if(apiPath!==endpoint)throw studentMediaReview.err();
+          const ctx=await checkedMediaReviewProject({projectId,expectedEpoch:epoch,expectedGeneration},{needsLive:true});
+          const policy=await fetchStudentMediaPolicy(ctx);
+          body=studentMediaReview.generationBody(body,kind,policy[kind]);
+          const result=await cloudFetch('POST',endpoint,{...body,...(source?{meeting_id:source.meetingId}:{})},240000,undefined,{noRedirect:true});
+          assertMediaReviewSession(ctx);
+          if(!result.ok)return result;
+          return {...result,data:{data:studentMediaReview.normalizeGeneration(result.data?.data,ctx.student,ctx.meeting)}};
+        }
         body={...body};delete body.meeting_id;
         if(source)body.meeting_id=source.meetingId;
         return await cloudFetch(method,apiPath,body);
@@ -2171,6 +2283,7 @@ function registerIpc() {
     return { ok: true, path: r, savedAt: meta.updatedAt };
   });
   ipcMain.handle('projects:save-media', async (_e, { id, kind,url,expectedEpoch,expectedGeneration } = {}) => {
+    if(isStudent())throw studentMediaReview.err('学生云端生成的媒体必须审核通过后，通过受控保存入口获取确切原件。','media_review_ipc_required',403);
     projectWriter(id,expectedEpoch,expectedGeneration);requireProject('ai.use');
     const rid = safeProjectId(id); const meta = readMeta(rid); if (!meta) throw new Error('项目不存在');
     if (!['image', 'audio', 'video'].includes(kind)) throw new Error('不支持的媒体类型');
@@ -2248,6 +2361,7 @@ function registerIpc() {
   for(const action of ['list','create','preview','restore'])ipcMain.handle('checkpoints:'+action,(_e,envelope)=>checkpointRequest(action,envelope));
   for(const action of ['current','list','read','startNew'])ipcMain.handle('chats:'+action,(_e,envelope)=>chatRequest(action,envelope));
 
+  ipcMain.handle('media-review:request',(_e,envelope)=>mediaReviewRequest(envelope));
   ipcMain.handle('asr:config',(_e,envelope)=>asrConfig(envelope));
   ipcMain.handle('asr:transcribe',(_e,envelope)=>asrTranscribe(envelope));
 

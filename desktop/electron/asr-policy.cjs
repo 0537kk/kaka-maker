@@ -34,14 +34,15 @@ function canonicalWav(uri){
  return {sampleCount,durationMs:sampleCount/16,audioHash:crypto.createHash('sha256').update(b).digest('hex')};
 }
 function validateAsrRequest(body,expectedAudioHash){
- if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).some(k=>!['confirmed','audio_data_uri','request_id','expected_provider','expected_upstream_model','expected_binding_version'].includes(k)))
+ if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).some(k=>!['confirmed','audio_data_uri','request_id','expected_provider','expected_upstream_model','expected_binding_version','review_id'].includes(k)))
    throw err('语音转文字请求不得携带路径、URL、项目或任意额外字段。');
  if(body.confirmed!==true)throw err('必须明确同意将这段选中的语音发送给所选服务。','confirmation_required');
  if(typeof body.request_id!=='string'||!/^[A-Za-z0-9_-]{16,128}$/.test(body.request_id))throw err('语音转写请求编号不合法。','invalid_request_id');
  if(body.expected_provider!==PROVIDER||!validUpstreamModelId(body.expected_upstream_model)||!hex(body.expected_binding_version))throw err('请重新确认真实语音转写服务绑定。','asr_model_changed',409);
+ if(body.review_id!==undefined&&!positive(body.review_id))throw err('审核编号无效。','invalid_media_review');
  const audio=canonicalWav(body.audio_data_uri);
  if(!hex(expectedAudioHash)||audio.audioHash!==expectedAudioHash)throw err('音频预览内容已变化，请重新选择并确认。','asr_audio_changed',409);
- return {...audio,body:{confirmed:true,audio_data_uri:body.audio_data_uri,request_id:body.request_id,expected_provider:PROVIDER,expected_upstream_model:body.expected_upstream_model,expected_binding_version:body.expected_binding_version}};
+ return {...audio,body:{confirmed:true,audio_data_uri:body.audio_data_uri,request_id:body.request_id,expected_provider:PROVIDER,expected_upstream_model:body.expected_upstream_model,expected_binding_version:body.expected_binding_version,...(body.review_id!==undefined?{review_id:body.review_id}:{})}};
 }
 function matchesAsrBinding(body,b){return Boolean(b&&body.expected_provider===b.provider&&body.expected_upstream_model===b.upstream_model&&body.expected_binding_version===b.binding_version);}
 function asrPoints(b,sampleCount){

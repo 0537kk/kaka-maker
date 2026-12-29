@@ -4,6 +4,7 @@ import {k} from '../cloud.js';
 import {requestWorkspaceCloud} from '../classroom-work.mjs';
 import {prepareVisionImage} from '../vision-image.mjs';
 import './VisionTool.css';
+import {useStudentInputMediaReview,StudentInputMediaReview} from './StudentInputMediaReview.jsx';
 
 const API='/api/org/ai/vision-analyze',CONFIG='/api/org/ai/runtime-config';
 const LABELS={doubao:'豆包',deepseek:'DeepSeek'};
@@ -28,6 +29,11 @@ export default function VisionTool({session,projectId,expectedGeneration,project
  const [question,setQuestion]=useState(''),[confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false),[result,setResult]=useState(null),[error,setError]=useState('');
  const alive=useRef(true),selectionSeq=useRef(0),bindingSeq=useRef(0),requestLock=useRef(false);
  const epoch=session?.epoch;
+ const student=session?.user?.role==='student';
+ const env={projectId,expectedEpoch:epoch,expectedGeneration};
+ const review=useStudentInputMediaReview({student,env,operation:'vision_input',mediaKey:image&&question.trim()?image.dataUri+'|'+question.trim():null,
+  buildInput:()=>({confirmed:true,question:question.trim(),image_data_uri:image.dataUri,expected_provider:binding.provider,expected_upstream_model:binding.upstreamModel,expected_binding_version:binding.bindingVersion})});
+ useEffect(()=>{setConfirmed(false);},[review.record?.status,review.record?.id]);
  const request=(path,opts={})=>requestWorkspaceCloud(k,path,{...opts,expectedEpoch:epoch,...(opts.projectId?{expectedGeneration}:{})});
  async function loadBinding(){
    const seq=++bindingSeq.current;
@@ -68,21 +74,21 @@ export default function VisionTool({session,projectId,expectedGeneration,project
  }
  async function submit(e){
    e.preventDefault();
-   if(!alive.current||requestLock.current||!confirmed||!binding||!image||preparing||!question.trim()||question.length>2000||!Number.isSafeInteger(epoch)||!projectId)return;
+   if(!alive.current||requestLock.current||!confirmed||!binding||!image||preparing||!question.trim()||question.length>2000||!Number.isSafeInteger(epoch)||!projectId||student&&(!review.approved||!(Date.parse(review.record?.expires_at)>Date.now())))return;
    const approved=binding,chosen=image,prompt=question.trim();
    requestLock.current=true;setBusy(true);setConfirmed(false);setResult(null);setError('');
    try{
      const response=await request(API,{method:'POST',projectId,body:{
        confirmed:true,question:prompt,image_data_uri:chosen.dataUri,
-       expected_provider:approved.provider,expected_upstream_model:approved.upstreamModel,expected_binding_version:approved.bindingVersion,
+       expected_provider:approved.provider,expected_upstream_model:approved.upstreamModel,expected_binding_version:approved.bindingVersion,...(student?{review_id:review.record.id}:{})
      }});
      if(!alive.current)return;
      const parsed=normalizeResult(response,approved);
-     setResult(parsed);notify?.('图片理解完成，可以手动复制文字结果。','success');
+     if(student)review.markConsumed();setResult(parsed);notify?.('图片理解完成，可以手动复制文字结果。','success');
    }catch(e){
      if(!alive.current)return;
      setError(message(e)+(e?.code==='network_error'?'。请求状态可能未知，请核对积分记录，不要盲目重复提交。':''));
-     if(['vision_model_changed','model_not_configured'].includes(e?.code))await loadBinding();
+     if(student)void review.refresh();if(['vision_model_changed','model_not_configured'].includes(e?.code))await loadBinding();
    }finally{if(alive.current){requestLock.current=false;setBusy(false);}}
  }
  async function copyResult(){
@@ -101,14 +107,15 @@ export default function VisionTool({session,projectId,expectedGeneration,project
    {bindingError?<p className="vision-notice error" role="alert">{bindingError}</p>:null}
    <div className="vision-privacy"><Icon name="shield" size={20}/><div><b>先保护自己的隐私</b><p>不能上传人脸、姓名、住址、证件、账号、聊天截图等隐私资料；也不要在问题中填写这些信息。仅选择一张你有权使用、没有隐私内容的图片。</p><p>图片先在本机缩放并重新编码成 PNG，移除原始元数据。只有点「确认发送」才会共享下方预览和问题，不会上传原文件或目录。</p></div></div>
    <form className="vision-form" onSubmit={submit}>
-    <label className="vision-file-label">选择一张本地图片<input type="file" aria-label="选择一张本地图片" accept="image/png,image/jpeg,image/webp" disabled={!ready||busy} onChange={selectImage}/><small>静态 PNG / JPEG / WebP，原图 ≤ 12 MiB、≤ 1600 万像素。</small></label>
+    <label className="vision-file-label">选择一张本地图片<input type="file" aria-label="选择一张本地图片" accept="image/png,image/jpeg,image/webp" disabled={!ready||busy||review.active||review.busy} onChange={selectImage}/><small>静态 PNG / JPEG / WebP，原图 ≤ 12 MiB、≤ 1600 万像素。</small></label>
     {preparing?<div className="vision-loading" role="status">正在本地准备安全预览…（未上传）</div>:null}
     {imageError?<p className="vision-notice error" role="alert">{imageError}</p>:null}
-    {image?<div className="vision-preview" data-testid="vision-local-preview"><img draggable={false} alt="本地 PNG 发送预览" src={image.dataUri}/><div className="vision-preview-meta"><span>仅发送此预览 · {image.width} × {image.height} · {(image.bytes/1024).toFixed(1)} KiB PNG</span><button type="button" className="vision-outline" disabled={busy} onClick={removeImage}>移除图片</button></div></div>:<div className="vision-preview-empty"><Icon name="image" size={30}/><span>还没有选择图片。预览只在本机生成。</span></div>}
-    <label>你想了解什么？<textarea aria-label="图片理解问题" maxLength={2000} rows={4} disabled={busy} value={question} onChange={e=>{setQuestion(e.target.value);setConfirmed(false);setError('');}} placeholder="例如：请解释图里的几何图形，或帮我观察这个作品的配色。"/></label>
-    <label className="vision-confirm"><input type="checkbox" aria-label="确认仅共享选中图片" checked={confirmed} disabled={!ready||!image||preparing||!question.trim()||busy} onChange={e=>setConfirmed(e.target.checked)}/><span>我确认仅共享选中的 PNG 预览及问题给{ready?binding.providerLabel:'所选服务商'}，不含人脸或个人隐私资料，并知悉本次会消耗机构 AI 积分{ready?'（按实际用量计费）':''}。</span></label>
+    {image?<div className="vision-preview" data-testid="vision-local-preview"><img draggable={false} alt="本地 PNG 发送预览" src={image.dataUri}/><div className="vision-preview-meta"><span>仅发送此预览 · {image.width} × {image.height} · {(image.bytes/1024).toFixed(1)} KiB PNG</span><button type="button" className="vision-outline" disabled={busy||review.active||review.busy} onClick={removeImage}>移除图片</button></div></div>:<div className="vision-preview-empty"><Icon name="image" size={30}/><span>还没有选择图片。预览只在本机生成。</span></div>}
+    <label>你想了解什么？<textarea aria-label="图片理解问题" maxLength={2000} rows={4} disabled={busy||review.active||review.busy} value={question} onChange={e=>{setQuestion(e.target.value);setConfirmed(false);setError('');}} placeholder="例如：请解释图里的几何图形，或帮我观察这个作品的配色。"/></label>
+    {student&&<StudentInputMediaReview review={review} ready={Boolean(ready&&image&&question.trim()&&!busy&&!preparing)} noun="图片"/>}
+    <label className="vision-confirm"><input type="checkbox" aria-label="确认仅共享选中图片" checked={confirmed} disabled={!ready||!image||preparing||!question.trim()||busy||student&&!review.approved} onChange={e=>setConfirmed(e.target.checked)}/><span>我确认仅共享选中的 PNG 预览及问题给{ready?binding.providerLabel:'所选服务商'}，不含人脸或个人隐私资料，并知悉本次会消耗机构 AI 积分{ready?'（按实际用量计费）':''}。</span></label>
     {error?<p className="vision-notice error" role="alert">{error}</p>:null}
-    <div className="vision-actions"><button className="vision-outline" type="button" onClick={close}>{busy?'关闭并丢弃等待结果':result?'丢弃并关闭':'取消'}</button><button type="submit" className="km-btn" aria-label="确认发送图片理解" disabled={!ready||!image||preparing||!confirmed||!question.trim()||busy}>{busy?'正在分析…':'确认发送'}</button></div>
+    <div className="vision-actions"><button className="vision-outline" type="button" onClick={close}>{busy?'关闭并丢弃等待结果':result?'丢弃并关闭':'取消'}</button><button type="submit" className="km-btn" aria-label="确认发送图片理解" disabled={!ready||!image||preparing||!confirmed||!question.trim()||busy||student&&!review.approved}>{busy?'正在分析…':'确认发送'}</button></div>
    </form>
    {busy?<p className="vision-muted" role="status">已经提交请求；关闭不会撤回已发送的图片或保证退还积分。</p>:null}
    {result?<section className="vision-result" data-testid="vision-result" aria-label="图片理解结果">

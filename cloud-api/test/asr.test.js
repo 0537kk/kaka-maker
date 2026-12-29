@@ -1,3 +1,4 @@
+import {approveSyntheticMedia} from './support/media-review-fixtures.js';
 import {grantSyntheticStudentConsents} from './support/student-consent-fixtures.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -53,7 +54,8 @@ async function fixture(t){
  const runtime=async()=> (await call(peer,'GET','/api/org/ai/runtime-config')).data;
  const payload=async(extra={})=>{const m=(await runtime()).asr_model;return {confirmed:true,audio_data_uri:uri(wav()),request_id:randomUUID(),expected_provider:m.provider,expected_upstream_model:m.upstream_model,expected_binding_version:m.binding_version,...extra};};
  t.after(async()=>{await app.close();server.closeAllConnections();await new Promise(resolve=>server.close(resolve));db.close();fs.rmSync(dir,{recursive:true,force:true});for(const [k,v] of Object.entries(previous)){if(v===undefined)delete process.env[k];else process.env[k]=v;}});
- return {db,org,org2,admin,teacher,student,peer,foreign,meeting,cls,calls,base,call,cfg,bind,runtime,payload,setResponse:(v,s=200)=>{response=v;status=s;},delay:v=>{delay=v;}};
+ const approved=(uid,body,scope)=>approveSyntheticMedia(call,uid,row(db,"SELECT id FROM users WHERE org_id=? AND role='org_admin'",[org]).id,'asr_input',body,scope);
+ return {db,org,org2,admin,teacher,student,peer,foreign,meeting,cls,calls,base,call,cfg,bind,runtime,payload,approved,setResponse:(v,s=200)=>{response=v;status=s;},delay:v=>{delay=v;}};
 }
 test('独立 ASR 默认停用；显式配置不改变旧六槽/默认模型，密钥只返回掩码及绑定版本',async t=>{
  const f=await fixture(t);const before=runtimeConfigForClient(f.db),providers=rows(f.db,'SELECT * FROM ai_providers'),models=rows(f.db,'SELECT * FROM ai_models');
@@ -75,7 +77,7 @@ test('独立 ASR 默认停用；显式配置不改变旧六槽/默认模型，�
 });
 test('real multipart protocol, duration pricing, isolated usage, no voice/transcript on disk, persistent dedupe',async t=>{
  const f=await fixture(t);await f.bind();
- const audio=wav(16001),req=await f.payload({audio_data_uri:uri(audio)});
+ const audio=wav(16001),req=await f.approved(f.peer,await f.payload({audio_data_uri:uri(audio)}));
  const result=(await f.call(f.peer,'POST',API,req)).data;
  assert.deepEqual([result.text,result.model,result.upstream_model,result.usage.duration_ms,result.usage.points,result.balance_points],['合成语音转写结果','kaka-asr',MODEL,16001/16,3,997]);
  assert.equal(result.request_id,req.request_id);assert.equal(f.calls.length,1);const sent=f.calls[0];
@@ -124,21 +126,21 @@ test('地址白名单/私网拒绝，地址或模型变化要重新确认及重�
 test('supplier redirect/failure/missing transcript never bills, dedupes failed requests, insufficient point budget prevents outgoing call',async t=>{
  const f=await fixture(t);await f.bind();
  for(const [response,status] of [[{error:'private marker'},500],[{text:'redirect'},302],[{no_text:'missing'},200],[{text:' '},200],[{text:'x'.repeat(20001)},200]]){
-  f.setResponse(response,status);const request=await f.payload();
+  f.setResponse(response,status);const request=await f.approved(f.peer,await f.payload());
   await f.call(f.peer,'POST',API,request,502);
   const dup=await f.call(f.peer,'POST',API,request,409);assert.equal(dup.error.code,'asr_request_finished');
  }
  assert.equal(f.calls.length,5);assert.equal(row(f.db,'SELECT COUNT(*) n FROM usage_records').n,0);
  assert.equal(row(f.db,'SELECT balance_points FROM orgs WHERE id=?',[f.org]).balance_points,1000);
  run(f.db,'UPDATE orgs SET balance_points=1 WHERE id=?',[f.org]);
- await f.call(f.peer,'POST',API,await f.payload(),402);assert.equal(f.calls.length,5);
+ await f.call(f.peer,'POST',API,await f.approved(f.peer,await f.payload()),402);assert.equal(f.calls.length,5);
 });
 test('strict课堂必须真实签到/同租户/有效课时，成功 ASR 计一次 cap 且结束不回退',async t=>{
  const f=await fixture(t);await f.bind();const req=await f.payload(),url=API+'/meetings/'+f.meeting,scope={meeting_id:f.meeting,class_id:f.cls};
  await f.call(f.foreign,'POST',url,req,404);
  await f.call(f.peer,'POST',url,req,403);
  await f.call(f.student,'POST',url,{...req,meeting_id:f.meeting+1},403);
- const ok=(await f.call(f.student,'POST',url,req,200,scope)).data;assert.equal(ok.meeting.id,f.meeting);
+ const ok=(await f.call(f.student,'POST',url,await f.approved(f.student,req,scope),200,scope)).data;assert.equal(ok.meeting.id,f.meeting);
  assert.equal(row(f.db,'SELECT meeting_id FROM usage_records').meeting_id,f.meeting);
  await f.call(f.student,'POST',url,await f.payload(),429);
  run(f.db,"UPDATE meetings SET state='ended' WHERE id=?",[f.meeting]);
@@ -148,7 +150,7 @@ test('strict课堂必须真实签到/同租户/有效课时，成功 ASR 计一�
 });
 test('concurrent duplicate request reserves once and classroom cap/balance shared',async t=>{
  const f=await fixture(t);await f.bind();
- let release;f.delay(new Promise(r=>release=r));const req=await f.payload();
+ let release;f.delay(new Promise(r=>release=r));const req=await f.approved(f.peer,await f.payload());
  const first=f.call(f.peer,'POST',API,req);
  for(let i=0;i<100&&!f.calls.length;i++)await new Promise(r=>setTimeout(r,10));
  assert.equal(f.calls.length,1);
@@ -167,11 +169,11 @@ test('student ASR requires both independent permissions before claim, multipart 
  await f.call(actor,'POST',P,{scope:'external_ai',granted:false,confirm:true});
  await f.call(f.peer,'POST',API,req,403);assert.equal(f.calls.length,0);
  grantSyntheticStudentConsents(f.db,[f.peer],['external_ai']);
- await f.call(f.peer,'POST',API,req);assert.equal(f.calls.length,1);
+ await f.call(f.peer,'POST',API,await f.approved(f.peer,req));assert.equal(f.calls.length,1);
 });
 
 test('student ASR with a protected transcript executes once, settles actual duration without storing transcript or retrying',async t=>{
- const f=await fixture(t);await f.bind();const req=await f.payload(),text='synthetic.voice@example.invalid';
+ const f=await fixture(t);await f.bind();const req=await f.approved(f.peer,await f.payload()),text='synthetic.voice@example.invalid';
  f.setResponse({text});const rejected=await f.call(f.peer,'POST',API,req,422);assert.equal(rejected.error.code,'student_output_protected');assert.ok(!JSON.stringify(rejected).includes(text));
  const u=row(f.db,'SELECT * FROM usage_records');assert.equal(u.points,2);const record=row(f.db,'SELECT * FROM asr_requests');assert.equal(record.status,'succeeded');assert.equal(record.usage_id,u.id);const event=row(f.db,'SELECT * FROM student_content_events');assert.equal(event.modality,'asr');assert.equal(event.usage_id,u.id);
  assert.ok(!JSON.stringify({u,record,event}).includes(text));assert.equal((await f.call(f.peer,'POST',API,req,409)).error.code,'asr_already_processed');assert.equal(f.calls.length,1);

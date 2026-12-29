@@ -136,7 +136,7 @@ CREATE TABLE IF NOT EXISTS knowledge_bases (id INTEGER PRIMARY KEY AUTOINCREMENT
 CREATE TABLE IF NOT EXISTS knowledge_docs (id INTEGER PRIMARY KEY AUTOINCREMENT, kb_id INTEGER, title TEXT, content TEXT, revision INTEGER NOT NULL DEFAULT 1, created_at TEXT DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS inbox_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, org_id INTEGER, title TEXT, body TEXT, kind TEXT DEFAULT 'system', read_at TEXT, created_at TEXT DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS ai_models (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE, provider TEXT DEFAULT 'mock', base_url TEXT, modality TEXT DEFAULT 'chat', upstream_model TEXT, code_compatibility_confirmed INTEGER DEFAULT 0, vision_compatibility_confirmed INTEGER DEFAULT 0, input_price REAL DEFAULT 0, output_price REAL DEFAULT 0, price_per_call REAL DEFAULT 0, currency TEXT DEFAULT 'CNY', enabled INTEGER DEFAULT 1, is_default INTEGER DEFAULT 0, created_at TEXT DEFAULT (datetime('now')));
-CREATE TABLE IF NOT EXISTS ai_media_jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, org_id INTEGER NOT NULL, user_id INTEGER, provider TEXT, model_name TEXT, upstream_model TEXT, upstream_task_id TEXT UNIQUE, status TEXT DEFAULT 'submitted', points INTEGER DEFAULT 0, balance_points INTEGER, usage_id INTEGER, settled INTEGER DEFAULT 0, refunded INTEGER DEFAULT 0, result_json TEXT DEFAULT '{}', created_at TEXT, updated_at TEXT);
+CREATE TABLE IF NOT EXISTS ai_media_jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, org_id INTEGER NOT NULL, user_id INTEGER, provider TEXT, model_name TEXT, upstream_model TEXT, upstream_task_id TEXT UNIQUE, student_review_required INTEGER NOT NULL DEFAULT 0 CHECK(student_review_required IN(0,1)), status TEXT DEFAULT 'submitted', points INTEGER DEFAULT 0, balance_points INTEGER, usage_id INTEGER, settled INTEGER DEFAULT 0, refunded INTEGER DEFAULT 0, result_json TEXT DEFAULT '{}', created_at TEXT, updated_at TEXT);
 -- 真实大模型供应商配置。API Key 只以 AES-256-GCM 密文保存在服务端，永远不通过接口下发。
 CREATE TABLE IF NOT EXISTS ai_providers (
   provider TEXT PRIMARY KEY, api_key_enc TEXT, key_last4 TEXT, base_url TEXT, default_model TEXT, upstream_model TEXT DEFAULT 'deepseek-chat',
@@ -863,3 +863,62 @@ CREATE TRIGGER IF NOT EXISTS academic_ledger_validate BEFORE INSERT ON academic_
   WHERE s.id=NEW.session_id AND s.org_id=NEW.org_id AND s.status='attendance_confirmed' AND s.lesson_units=-NEW.units_signed
   AND r.student_id=NEW.student_id AND r.status IN ('present','late') AND s.source_session_id IS NEW.source_session_id)
  BEGIN SELECT RAISE(ABORT,'invalid academic ledger entry'); END;
+
+-- v26: per-asset, short-lived student media review. Payloads are logically
+-- removed on reject/consume/retire/expiry; original history is metadata only.
+CREATE TABLE IF NOT EXISTS student_media_policies(
+ kind TEXT PRIMARY KEY CHECK(kind IN ('image','audio')),enabled INTEGER NOT NULL CHECK(enabled IN(0,1)),binding_version TEXT,updated_by INTEGER NOT NULL,updated_ms INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS student_media_reviews(
+ id INTEGER PRIMARY KEY AUTOINCREMENT,org_id INTEGER NOT NULL,student_id INTEGER NOT NULL,
+ operation TEXT NOT NULL CHECK(operation IN ('vision_input','asr_input','image_output','audio_output')),
+ request_digest TEXT NOT NULL,intent_digest TEXT NOT NULL,meeting_id INTEGER,class_id INTEGER,
+ external_rev INTEGER NOT NULL,media_rev INTEGER NOT NULL,
+ binding_version TEXT,format TEXT NOT NULL CHECK(format IN('png','wav')),sha256 TEXT,size_bytes INTEGER NOT NULL CHECK(size_bytes>=0 AND size_bytes<=5242880),payload BLOB,
+ status TEXT NOT NULL CHECK(status IN('generating','pending','approved','rejected','consumed','expired','retired','failed')),
+ revision INTEGER NOT NULL DEFAULT 1,created_ms INTEGER NOT NULL,expires_ms INTEGER NOT NULL,updated_ms INTEGER NOT NULL,
+ reviewed_by INTEGER,reviewed_ms INTEGER,usage_id INTEGER,balance_points INTEGER,points INTEGER,
+ UNIQUE(org_id,student_id,operation,request_digest),
+ CHECK((meeting_id IS NULL AND class_id IS NULL) OR (meeting_id IS NOT NULL AND class_id IS NOT NULL)),
+ CHECK((payload IS NULL) OR (sha256 IS NOT NULL AND length(payload)=size_bytes AND status IN('pending','approved'))),
+ CHECK((status NOT IN('pending','approved')) OR (payload IS NOT NULL AND size_bytes>0 AND sha256 IS NOT NULL)),
+ CHECK((status NOT IN('approved','rejected')) OR (reviewed_by IS NOT NULL AND reviewed_ms>=created_ms AND reviewed_ms<expires_ms AND revision>=2))
+);
+CREATE INDEX IF NOT EXISTS idx_student_media_org ON student_media_reviews(org_id,status,expires_ms);
+CREATE INDEX IF NOT EXISTS idx_student_media_owner ON student_media_reviews(org_id,student_id,id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_student_media_usage ON student_media_reviews(usage_id) WHERE usage_id IS NOT NULL;
+CREATE TRIGGER IF NOT EXISTS student_media_no_replace BEFORE INSERT ON student_media_reviews
+ WHEN EXISTS(SELECT 1 FROM student_media_reviews WHERE id=NEW.id OR (org_id=NEW.org_id AND student_id=NEW.student_id AND operation=NEW.operation AND request_digest=NEW.request_digest))
+ BEGIN SELECT RAISE(ABORT,'media review history retained'); END;
+CREATE TRIGGER IF NOT EXISTS student_media_no_delete BEFORE DELETE ON student_media_reviews
+ BEGIN SELECT RAISE(ABORT,'media review history retained'); END;
+CREATE TRIGGER IF NOT EXISTS student_media_immutable BEFORE UPDATE ON student_media_reviews
+ WHEN NEW.id IS NOT OLD.id OR NEW.org_id IS NOT OLD.org_id OR NEW.student_id IS NOT OLD.student_id OR NEW.operation IS NOT OLD.operation OR NEW.request_digest IS NOT OLD.request_digest OR NEW.intent_digest IS NOT OLD.intent_digest OR NEW.meeting_id IS NOT OLD.meeting_id OR NEW.class_id IS NOT OLD.class_id OR NEW.external_rev IS NOT OLD.external_rev OR NEW.media_rev IS NOT OLD.media_rev OR NEW.binding_version IS NOT OLD.binding_version OR NEW.format IS NOT OLD.format OR NEW.created_ms IS NOT OLD.created_ms OR NEW.expires_ms IS NOT OLD.expires_ms
+ OR OLD.sha256 IS NOT NULL AND (NEW.sha256 IS NOT OLD.sha256 OR NEW.size_bytes IS NOT OLD.size_bytes)
+ OR OLD.usage_id IS NOT NULL AND (NEW.usage_id IS NOT OLD.usage_id OR NEW.points IS NOT OLD.points OR NEW.balance_points IS NOT OLD.balance_points)
+ OR OLD.reviewed_by IS NOT NULL AND (NEW.reviewed_by IS NOT OLD.reviewed_by OR NEW.reviewed_ms IS NOT OLD.reviewed_ms)
+ OR OLD.status IN('rejected','consumed','expired','retired','failed') AND (NEW.status<>OLD.status OR NEW.payload IS NOT NULL)
+ OR OLD.status='approved' AND NEW.status NOT IN('approved','expired','retired','consumed')
+ OR OLD.status='pending' AND NEW.status NOT IN('approved','rejected','expired','retired')
+ OR OLD.status='generating' AND NEW.status NOT IN('generating','pending','failed','retired','expired')
+ OR OLD.payload IS NOT NULL AND NEW.payload IS NOT NULL AND NEW.payload IS NOT OLD.payload
+ BEGIN SELECT RAISE(ABORT,'media review immutable proof'); END;
+-- Changes retire outstanding reviews rather than reviving old permissions.
+CREATE TRIGGER IF NOT EXISTS student_media_consent_retire AFTER UPDATE ON student_safety_consents
+ WHEN NEW.scope IN('external_ai','media_upload') AND NEW.revision<>OLD.revision
+ BEGIN UPDATE student_media_reviews SET status='retired',payload=NULL,revision=revision+1,updated_ms=CAST(strftime('%s','now') AS INTEGER)*1000
+ WHERE org_id=NEW.org_id AND student_id=NEW.student_id AND status IN('pending','approved','generating'); END;
+CREATE TRIGGER IF NOT EXISTS student_media_org_retire AFTER UPDATE OF status,contract_start,contract_end ON orgs
+ WHEN NEW.status IS NOT OLD.status OR NEW.contract_start IS NOT OLD.contract_start OR NEW.contract_end IS NOT OLD.contract_end
+ BEGIN UPDATE student_media_reviews SET status='retired',payload=NULL,revision=revision+1,updated_ms=CAST(strftime('%s','now') AS INTEGER)*1000
+ WHERE org_id=OLD.id AND status IN('pending','approved','generating'); END;
+CREATE TRIGGER IF NOT EXISTS student_media_member_retire AFTER DELETE ON class_members
+ BEGIN UPDATE student_media_reviews SET status='retired',payload=NULL,revision=revision+1,updated_ms=CAST(strftime('%s','now') AS INTEGER)*1000
+ WHERE class_id=OLD.class_id AND student_id=OLD.user_id AND status IN('pending','approved','generating'); END;
+CREATE TRIGGER IF NOT EXISTS student_media_class_retire AFTER UPDATE OF status,org_id ON classes
+ WHEN NEW.status IS NOT OLD.status OR NEW.org_id IS NOT OLD.org_id
+ BEGIN UPDATE student_media_reviews SET status='retired',payload=NULL,revision=revision+1,updated_ms=CAST(strftime('%s','now') AS INTEGER)*1000
+ WHERE class_id=OLD.id AND status IN('pending','approved','generating'); END;
+CREATE TRIGGER IF NOT EXISTS student_media_meeting_end AFTER UPDATE OF state ON meetings WHEN NEW.state<>OLD.state
+ BEGIN UPDATE student_media_reviews SET status='retired',payload=NULL,revision=revision+1,updated_ms=CAST(strftime('%s','now') AS INTEGER)*1000
+ WHERE meeting_id=OLD.id AND operation IN('vision_input','asr_input') AND status IN('pending','approved','generating'); END;

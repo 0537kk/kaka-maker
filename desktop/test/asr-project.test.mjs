@@ -14,7 +14,7 @@ const pathAsr='/api/org/ai/asr-transcribe',binding={id:'kaka-asr',modality:'asr'
 function fixtureWav(){const b=Buffer.alloc(44+32000);b.write('RIFF');b.writeUInt32LE(b.length-8,4);b.write('WAVEfmt ',8);b.writeUInt32LE(16,16);b.writeUInt16LE(1,20);b.writeUInt16LE(1,22);b.writeUInt32LE(16000,24);b.writeUInt32LE(32000,28);b.writeUInt16LE(2,32);b.writeUInt16LE(16,34);b.write('data',36);b.writeUInt32LE(32000,40);for(let i=0;i<16000;i++)b.writeInt16LE(Math.round(Math.sin(i*0.03)*1200),44+i*2);return b;}
 const bytes=fixtureWav(),audioHash=createHash('sha256').update(bytes).digest('hex'),uri='data:audio/wav;base64,'+bytes.toString('base64');
 const quote={provider_host:binding.provider_host,provider_label:binding.provider_label,price_per_minute:120,estimated_points:2};
-const input={confirmed:true,audio_data_uri:uri,request_id:'asr-fixture-id-0001',expected_provider:binding.provider,expected_upstream_model:binding.upstream_model,expected_binding_version:binding.binding_version};
+const input={confirmed:true,review_id:11,audio_data_uri:uri,request_id:'asr-fixture-id-0001',expected_provider:binding.provider,expected_upstream_model:binding.upstream_model,expected_binding_version:binding.binding_version};
 function hold(){let enter,release;const entered=new Promise(r=>enter=r),ready=new Promise(r=>release=r);return {entered,ready,enter,release};}
 test('真实main ASR：独立真实模型可用目录、固定IPC/音频pin/积分报价、当前project/epoch/gen、严格课堂和handoff、重复及在途结果拒绝',async t=>{
  let deniedScopes=[];
@@ -53,6 +53,7 @@ test('真实main ASR：独立真实模型可用目录、固定IPC/音频pin/积�
  const invoke=(over={})=>call('asr:transcribe',{...env,input,expectedAudioHash:audioHash,expectedQuote:quote,...over});
  for(const over of [{expectedEpoch:undefined},{expectedGeneration:undefined},{projectId:other.id},{input:{...input,confirmed:false}},{input:{...input,meeting_id:33}},{expectedAudioHash:'b'.repeat(64)},{expectedQuote:{...quote,estimated_points:1}}])assert.equal((await invoke(over)).ok,false);
  assert.equal(billable.length,0);
+ assert.equal((await invoke({input:{...input,review_id:undefined}})).error.code,'student_media_review_required');
  assert.equal((await call('cloud:request',{method:'POST',path:pathAsr,body:input})).ok,false);assert.equal(billable.length,0);
  selectedBinding={...binding,binding_version:'b'.repeat(64),price_per_minute:60};assert.equal((await invoke()).error.code,'asr_model_changed');assert.equal(billable.length,0);selectedBinding=null;assert.equal((await invoke()).error.code,'model_not_configured');selectedBinding=binding;
  deniedScopes=['media_upload'];assert.equal((await invoke()).error.code,'student_consent_required');assert.equal(billable.length,0);deniedScopes=['external_ai'];assert.equal((await invoke()).error.code,'student_consent_required');assert.equal(billable.length,0);deniedScopes=[];

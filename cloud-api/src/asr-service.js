@@ -107,7 +107,7 @@ export function validateAsrAudio(uri){
  return {wav,sampleCount,duration_ms:sampleCount/16};
 }
 export function validateAsrRequest(b){
- const allowed=['confirmed','audio_data_uri','request_id','expected_provider','expected_upstream_model','expected_binding_version','meeting_id'];
+ const allowed=['confirmed','audio_data_uri','request_id','expected_provider','expected_upstream_model','expected_binding_version','meeting_id','review_id'];
  check(plain(b)&&Object.keys(b).every(k=>allowed.includes(k))&&typeof b.request_id==='string'&&ID.test(b.request_id),400,'ASR 请求参数无效','invalid_asr_request');
  check(b.confirmed===true,400,'请先明确确认向所示供应商发送此音频','asr_confirmation_required');
  check(typeof b.expected_provider==='string'&&typeof b.expected_upstream_model==='string'&&typeof b.expected_binding_version==='string'&&SHA.test(b.expected_binding_version),400,'请重新确认当前 ASR 模型与计费','invalid_asr_binding');

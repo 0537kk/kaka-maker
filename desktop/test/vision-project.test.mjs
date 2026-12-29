@@ -17,7 +17,7 @@ function chunk(type,data){const kind=Buffer.from(type),len=Buffer.alloc(4),crc=B
 function png(width=1,height=1,metadata=false){const ihdr=Buffer.alloc(13);ihdr.writeUInt32BE(width);ihdr.writeUInt32BE(height,4);ihdr[8]=8;ihdr[9]=6;return Buffer.concat([Buffer.from('89504e470d0a1a0a','hex'),chunk('IHDR',ihdr),...(metadata?[chunk('tEXt',Buffer.from('PrivateName\0EXIF FIXTURE'))]:[]),chunk('IDAT',zlib.deflateSync(Buffer.from([0,0,100,200,255]))),chunk('IEND',Buffer.alloc(0))]);}
 const clean=png(),withMeta=png(1,1,true);
 const uri='data:image/png;base64,'+clean.toString('base64');
-const payload={confirmed:true,question:'这是什么？',image_data_uri:uri,expected_provider:binding.provider,expected_upstream_model:binding.upstream_model,expected_binding_version:binding.binding_version};
+const payload={confirmed:true,review_id:11,question:'这是什么？',image_data_uri:uri,expected_provider:binding.provider,expected_upstream_model:binding.upstream_model,expected_binding_version:binding.binding_version};
 test('浏览器纯图片尺寸与元数据剥除：只接受受限 PNG/JPEG/WebP, 不读取目录或远程图片',async()=>{
  const {inspectRaster,stripCanvasPng}=await import('../src/vision-image.mjs');
  assert.equal(inspectRaster(withMeta).kind,'png');assert.equal(inspectRaster(withMeta).width,1);
@@ -64,6 +64,7 @@ test('真实主进程 IPC：图片确认及project/epoch必填，严格课堂与
  for(const args of [{expectedEpoch:undefined},{projectId:undefined},{body:{...payload,confirmed:false}},{body:{...payload,image_data_uri:'https://fixture.invalid'}}]){
    assert.equal((await invoke(args)).ok,false);assert.equal(count(),0);
  }
+ assert.equal((await invoke({body:{...payload,review_id:undefined}})).error.code,'student_media_review_required');assert.equal(count(),0);
  deniedScopes=['media_upload'];assert.equal((await invoke()).error.code,'student_consent_required');assert.equal(count(),0);deniedScopes=['external_ai'];assert.equal((await invoke()).error.code,'student_consent_required');assert.equal(count(),0);deniedScopes=[];
  assert.equal((await invoke()).ok,true);assert.equal(count(),1);assert.equal(requests.filter(x=>x.p.startsWith(pathVision)).at(-1).p,pathVision);
  assert.equal((await invoke({projectId:classroom.meta.id})).ok,true);let last=requests.filter(x=>x.p.startsWith(pathVision)).at(-1);assert.equal(last.p,pathVision+'/meetings/33');assert.equal(last.b.meeting_id,33);

@@ -73,9 +73,9 @@ test('kaka 四个模型行分别绑定真实供应商；图片、视频、音频
     return { status: res.status, text, json };
   }
   async function login(account, password) { const r = await call('/api/auth/login', { method: 'POST', body: { account, password } }); assert.equal(r.status, 200, r.text); return r.json; }
-  const admin = await login('13800000099', 'KakaDevOnlyFixture!2026'); const student = await login('13800000003', 'student123');
+  const admin = await login('13800000099', 'KakaDevOnlyFixture!2026'); const teacher = await login('13800000002', 'teacher123');
   const asAdmin = (route, method, body) => call(route, { method, token: admin.token, body });
-  const asStudent = (route, method, body) => call(route, { method, token: student.token, body });
+  const asTeacher = (route, method, body) => call(route, { method, token: teacher.token, body });
   const balance = () => Number(row(db, 'SELECT balance_points FROM orgs WHERE id = 1').balance_points);
   const usages = () => rows(db, 'SELECT * FROM usage_records ORDER BY id DESC');
   const idFor = (name) => row(db, 'SELECT id FROM ai_models WHERE name = ?', [name]).id;
@@ -112,7 +112,7 @@ test('kaka 四个模型行分别绑定真实供应商；图片、视频、音频
 
   await t.test('kaka-image 真正 POST /images/generations，成功按次 8 分，返回的 PNG 数据与账本一致', async () => {
     const b0 = balance(); const u0 = usages().length; const r0 = ark.state.requests.length;
-    const r = await asStudent('/api/org/ai/image-generate', 'POST', { prompt: '橘猫宇航员', model: 'kaka-image' });
+    const r = await asTeacher('/api/org/ai/image-generate', 'POST', { prompt: '橘猫宇航员', model: 'kaka-image' });
     assert.equal(r.status, 200, r.text); assert.equal(r.json.data.url, `data:image/png;base64,${PNG_B64}`); assert.equal(r.json.data.points, 8); assert.equal(r.json.data.provider, 'doubao'); assert.equal(r.json.data.provider_label, '豆包'); assert.equal(r.json.data.upstream_model, 'doubao-seedream-4-0-250828'); assert.equal(r.json.data.demo_notice, null); assert.equal(r.json.data.balance_points, b0 - 8); assert.equal(balance(), b0 - 8); assert.equal(usages().length, u0 + 1);
     const req = ark.state.requests[r0]; assert.equal(req.path, '/ark/v3/images/generations'); assert.equal(req.auth, `Bearer ${ARK_KEY}`); assert.deepEqual(req.body, { model: 'doubao-seedream-4-0-250828', prompt: '橘猫宇航员', response_format: 'b64_json', sequential_image_generation: 'disabled', watermark: false });
     const u = usages()[0]; assert.equal(u.model, 'kaka-image'); assert.equal(u.modality, 'image'); assert.equal(u.points, 8); assert.equal(u.source, 'doubao'); assert.equal(u.org_id, 1); const d = JSON.parse(u.detail); assert.equal(d.upstream_model, 'doubao-seedream-4-0-250828'); assert.equal(d.provider_label, '豆包'); assert.match(d.cost_basis, /豆包/);
@@ -120,16 +120,16 @@ test('kaka 四个模型行分别绑定真实供应商；图片、视频、音频
 
   await t.test('图片上游失败不扣积分且错误不回显 Key；不存在的占位/错误能力被拒绝', async () => {
     const b0 = balance(); const u0 = usages().length; const r0 = ark.state.requests.length;
-    const r = await asStudent('/api/org/ai/image-generate', 'POST', { prompt: 'FAIL_IMAGE', model: 'kaka-image' });
+    const r = await asTeacher('/api/org/ai/image-generate', 'POST', { prompt: 'FAIL_IMAGE', model: 'kaka-image' });
     assert.equal(r.status, 502); assert.equal(r.text.includes(ARK_KEY), false); assert.equal(r.json.error.code, 'upstream_error'); assert.equal(balance(), b0); assert.equal(usages().length, u0);
     const req = ark.state.requests[r0]; assert.equal(req.body.model, 'doubao-seedream-4-0-250828');
-    const empty = await asStudent('/api/org/ai/image-generate', 'POST', { prompt: '  ', model: 'kaka-image' }); assert.equal(empty.status, 400); assert.equal(balance(), b0);
-    const wrongKind = await asStudent('/api/org/ai/video-generate', 'POST', { prompt: 'x', model: 'kaka-image' }); assert.equal(wrongKind.status, 400); assert.equal(balance(), b0);
+    const empty = await asTeacher('/api/org/ai/image-generate', 'POST', { prompt: '  ', model: 'kaka-image' }); assert.equal(empty.status, 400); assert.equal(balance(), b0);
+    const wrongKind = await asTeacher('/api/org/ai/video-generate', 'POST', { prompt: 'x', model: 'kaka-image' }); assert.equal(wrongKind.status, 400); assert.equal(balance(), b0);
   });
 
   await t.test('Seedream 返回 JPEG 的 b64_json 时按真实魔数标记 image/jpeg，不误标成 PNG', async () => {
     const r0 = ark.state.requests.length;
-    const r = await asStudent('/api/org/ai/image-generate', 'POST', { prompt: 'JPEG_IMAGE 清晨的向日葵', model: 'kaka-image' });
+    const r = await asTeacher('/api/org/ai/image-generate', 'POST', { prompt: 'JPEG_IMAGE 清晨的向日葵', model: 'kaka-image' });
     assert.equal(r.status, 200, r.text);
     assert.equal(r.json.data.url, `data:image/jpeg;base64,${JPEG_B64}`);
     assert.equal(ark.state.requests[r0].body.model, 'doubao-seedream-4-0-250828');
@@ -138,32 +138,32 @@ test('kaka 四个模型行分别绑定真实供应商；图片、视频、音频
 
   await t.test('kaka-video POST 创建异步任务并预扣 50，轮询只查不重复扣，成功后返回成片 URL', async () => {
     const b0 = balance(); const u0 = usages().length; const r0 = ark.state.requests.length;
-    const created = await asStudent('/api/org/ai/video-generate', 'POST', { prompt: '海浪灯塔', model: 'kaka-video' });
+    const created = await asTeacher('/api/org/ai/video-generate', 'POST', { prompt: '海浪灯塔', model: 'kaka-video' });
     assert.equal(created.status, 200, created.text); assert.equal(created.json.data.status, 'queued'); assert.equal(created.json.data.points, 50); assert.equal(created.json.data.balance_points, b0 - 50); assert.equal(balance(), b0 - 50); assert.equal(usages().length, u0 + 1); assert.ok(created.json.data.task_id > 0);
     const creq = ark.state.requests[r0]; assert.equal(creq.method, 'POST'); assert.equal(creq.path, '/ark/v3/contents/generations/tasks'); assert.deepEqual(creq.body, { model: 'doubao-seedance-1-0-pro-250528', content: [{ type: 'text', text: '海浪灯塔' }] });
     let u = usages()[0]; assert.equal(u.model, 'kaka-video'); assert.equal(u.modality, 'video'); assert.equal(u.points, 50); assert.equal(u.source, 'doubao');
     const taskId = created.json.data.task_id;
-    const running = await asStudent(`/api/org/ai/video-generate/${taskId}`);
+    const running = await asTeacher(`/api/org/ai/video-generate/${taskId}`);
     assert.equal(running.status, 200, running.text); assert.equal(running.json.data.status, 'running'); assert.equal(running.json.data.points, 50); assert.equal(balance(), b0 - 50); assert.equal(usages().length, u0 + 1);
-    const done = await asStudent(`/api/org/ai/video-generate/${taskId}`);
+    const done = await asTeacher(`/api/org/ai/video-generate/${taskId}`);
     assert.equal(done.status, 200, done.text); assert.equal(done.json.data.status, 'succeeded'); assert.equal(done.json.data.url, 'https://example.test/kaka-result.mp4'); assert.equal(done.json.data.upstream_model, 'doubao-seedance-1-0-pro-250528'); assert.equal(done.json.data.provider_label, '豆包'); assert.equal(balance(), b0 - 50); assert.equal(usages().length, u0 + 1);
     const getReq = ark.state.requests.at(-1); assert.equal(getReq.method, 'GET'); assert.equal(getReq.path, '/ark/v3/contents/generations/tasks/task-ok');
   });
 
   await t.test('异步视频 failed：仅退一次 50 分，usage 标记 points=0/refunded，重复查询不重复退款', async () => {
     const b0 = balance(); const u0 = usages().length;
-    const created = await asStudent('/api/org/ai/video-generate', 'POST', { prompt: 'FAIL_VIDEO', model: 'kaka-video' });
+    const created = await asTeacher('/api/org/ai/video-generate', 'POST', { prompt: 'FAIL_VIDEO', model: 'kaka-video' });
     assert.equal(created.status, 200, created.text); assert.equal(balance(), b0 - 50); assert.equal(usages().length, u0 + 1);
-    const failed = await asStudent(`/api/org/ai/video-generate/${created.json.data.task_id}`);
+    const failed = await asTeacher(`/api/org/ai/video-generate/${created.json.data.task_id}`);
     assert.equal(failed.status, 200, failed.text); assert.equal(failed.json.data.status, 'failed'); assert.equal(failed.json.data.refunded, true); assert.equal(failed.json.data.points, 0); assert.equal(failed.json.data.balance_points, b0); assert.equal(balance(), b0);
     const u = usages()[0]; assert.equal(u.points, 0); const d = JSON.parse(u.detail); assert.equal(d.refunded, true); assert.equal(d.refund_points, 50); assert.equal(d.refund_reason, 'failed');
-    const again = await asStudent(`/api/org/ai/video-generate/${created.json.data.task_id}`); assert.equal(again.status, 200); assert.equal(again.json.data.refunded, true); assert.equal(balance(), b0); assert.equal(usages().length, u0 + 1);
+    const again = await asTeacher(`/api/org/ai/video-generate/${created.json.data.task_id}`); assert.equal(again.status, 200); assert.equal(again.json.data.refunded, true); assert.equal(balance(), b0); assert.equal(usages().length, u0 + 1);
     assert.equal(rows(db, "SELECT * FROM point_ledger WHERE kind = 'ai_usage_refund'").length, 1);
   });
 
   await t.test('kaka-voice POST /contents/generations 真实文生音频，按次 4 分，返回可保存音频 URL', async () => {
     const b0 = balance(); const u0 = usages().length; const r0 = ark.state.requests.length;
-    const r = await asStudent('/api/org/ai/audio-generate', 'POST', { prompt: '欢迎来到我的创作空间', model: 'kaka-voice' });
+    const r = await asTeacher('/api/org/ai/audio-generate', 'POST', { prompt: '欢迎来到我的创作空间', model: 'kaka-voice' });
     assert.equal(r.status, 200, r.text); assert.equal(r.json.data.url, `data:audio/mpeg;base64,${MP3_B64}`); assert.equal(r.json.data.points, 4); assert.equal(r.json.data.balance_points, b0 - 4); assert.equal(r.json.data.provider_label, '豆包'); assert.equal(r.json.data.upstream_model, 'doubao-tts-1.0'); assert.equal(balance(), b0 - 4); assert.equal(usages().length, u0 + 1);
     const req = ark.state.requests[r0]; assert.equal(req.path, '/ark/v3/contents/generations'); assert.deepEqual(req.body, { model: 'doubao-tts-1.0', content: [{ type: 'text', text: '欢迎来到我的创作空间' }] });
     const u = usages()[0]; assert.equal(u.model, 'kaka-voice'); assert.equal(u.modality, 'audio'); assert.equal(u.points, 4); assert.equal(u.source, 'doubao');

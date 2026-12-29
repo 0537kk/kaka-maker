@@ -6,6 +6,7 @@ import { getMediaRuntime, upstreamUrl, upstreamErrorMessage, getProviderState } 
 import { PROVIDER_DEFAULTS } from './ai-provider-catalog.js';
 import {assertStudentAiRequest} from './student-protection.js';
 import {safeStudentUsage} from './student-ai-output.js';
+import {assertStudentMediaPolicy,inlineGeneratedBytes,completeStudentGeneration,failStudentGeneration,generationReceipt} from './student-media-review.js';
 
 const mask = (text, secret) => {
   let s = String(text || '').replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 300);
@@ -25,7 +26,9 @@ async function upstreamFetch(rt, suffix, { method = 'POST', body, student=false,
     throw new HttpError(502, `${rt.label} 媒体服务${why}，请稍后重试${noChargeNote}`, 'upstream_unreachable');
   }
   if(student&&!res.ok){try{await res.body?.cancel();}catch{}throw new HttpError(res.status===429?429:502,'外部媒体服务请求未成功，请稍后重试或联系机构管理员。','upstream_error');}
-  const text = await res.text();
+  let text;
+  if(student){const parts=[];let length=0;for await(const piece of res.body??[]){const b=Buffer.from(piece);length+=b.length;if(length>9*1024*1024)throw new HttpError(502,'媒体服务响应超出审核大小限制，未交付媒体','media_review_output_unavailable');parts.push(b);}try{text=new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(parts));}catch{throw new HttpError(502,'媒体服务返回无效响应','upstream_bad_response');}}
+  else text=await res.text();
   if (!res.ok) {
     const message = student?'外部媒体服务请求未成功，请稍后重试或联系机构管理员。':upstreamErrorMessage(res.status, mask(text, rt.apiKey), rt.apiKey, rt.provider);
     throw new HttpError(res.status === 429 ? 429 : 502, message, 'upstream_error');
@@ -108,11 +111,17 @@ export async function generateImage(db, { req, orgId, userId, prompt, model, mee
   const balance = row(db, 'SELECT balance_points FROM orgs WHERE id = ?', [orgId]);
   if (!balance || Number(balance.balance_points || 0) < points) throw new HttpError(402, '机构积分余额不足，请联系机构管理员充值后再试', 'insufficient_points');
   assertStudentAiRequest(db,req,{text:prompt});
+  const claim=assertStudentMediaPolicy(db,req,'image',model,prompt,meetingId,{claim:true});
+  if(claim?.replay)return generationReceipt(claim.record,model,rt);
+  try{
   const payload = await upstreamFetch(rt, '/images/generations', {student:req.user?.role==='student', body: { model: rt.upstreamModel, prompt, response_format: 'b64_json', sequential_image_generation: 'disabled', watermark: false } });
   const url = findMediaUrl(payload, 'image');
   if (!url) throw new HttpError(502, `${rt.label} 未返回图片数据，请检查 ${model.name} 绑定的模型是否支持图片生成；本次未扣积分`, 'upstream_bad_response');
+  const bytes=claim?inlineGeneratedBytes('image',url):null;
+  if(claim){return tx(db,()=>{const billed=settleMedia(db,{model,rt,orgId,userId,meetingId,prompt,points,modality:'image',detail:{mode:'student-media-reviewed',upstream_usage:safeStudentUsage(payload.usage)}});const record=completeStudentGeneration(db,req,claim.record,bytes,billed);return generationReceipt(record,model,rt);});}
   const billed = tx(db, () => settleMedia(db, { model, rt, orgId, userId, meetingId, prompt, points, modality: 'image', detail: { images: Array.isArray(payload.data) ? payload.data.length : 1, upstream_usage: safeStudentUsage(payload.usage) } }));
   return { url, prompt, model: model.name, upstream_model: rt.upstreamModel, provider: rt.provider, provider_label: rt.label, ...billed, demo_notice: null };
+  }catch(e){failStudentGeneration(db,claim?.record);throw e;}
 }
 
 /** 豆包 Seedream/Seedance 任务创建。先预扣积分；上游未受理不扣。 */
@@ -184,8 +193,11 @@ export async function pollVideo(db, { orgId, userId, meetingId=null, taskId,stud
   // not just students. A new package restriction may not be used to bypass
   // the authorization gate by fabricating or polling an unproved old task.
   assertVideoSubmissionProof(job);
+  student=student||job.student_review_required===1;
   if(job.refunded===1)return refundedVideoReceipt(db,job);
   if(job.refunded!==0||job.proof_points!==job.points)throw invalidVideoProof();
+  const withheld=j=>({task_id:j.id,status:'review_unavailable',model:j.model_name,points:j.points,balance_points:row(db,'SELECT balance_points FROM orgs WHERE id=?',[orgId])?.balance_points,message:'已受理任务生成结束，但没有已核实的学生视频审核交付通道，结果暂不展示。'});
+  if(student&&job.status==='succeeded')return withheld(job);
   // 查询已受理的任务只依赖提交时的供应商与任务编号。管理员之后改模型映射，
   // 不应让已预扣积分的任务失去查询与退款路径。
   const providerState = getProviderState(db, job.provider);
@@ -207,6 +219,10 @@ export async function pollVideo(db, { orgId, userId, meetingId=null, taskId,stud
   }
   if (state === 'succeeded' || state === 'success') {
     const url = p?.content?.video_url || p?.content?.video?.url || p?.video_url || p?.data?.video_url;
+    if(student){
+      run(db,"UPDATE ai_media_jobs SET status='succeeded',updated_at=? WHERE id=?",[now(),job.id]);
+      return withheld(job);
+    }
     if (typeof url !== 'string' || !url) throw new HttpError(502, `${rt.label} 标记任务成功但未返回视频地址，请稍后重试`, 'upstream_bad_response');
     run(db, 'UPDATE ai_media_jobs SET status = ?, updated_at = ? WHERE id = ?', ['succeeded', now(), job.id]);
     return { task_id: job.id, status: 'succeeded', url, model: job.model_name, upstream_model: job.upstream_model, provider: job.provider, provider_label: rt.label, points: job.points, balance_points: row(db, 'SELECT balance_points FROM orgs WHERE id = ?', [orgId])?.balance_points, usage: student?safeStudentUsage(p?.usage):(p?.usage||null) };
@@ -222,9 +238,15 @@ export async function generateAudio(db, { req, orgId, userId, prompt, model, mee
   const before = row(db, 'SELECT balance_points FROM orgs WHERE id = ?', [orgId]);
   if (!before || Number(before.balance_points || 0) < points) throw new HttpError(402, '机构积分余额不足，请联系机构管理员充值后再试', 'insufficient_points');
   assertStudentAiRequest(db,req,{text:prompt});
+  const claim=assertStudentMediaPolicy(db,req,'audio',model,prompt,meetingId,{claim:true});
+  if(claim?.replay)return generationReceipt(claim.record,model,rt);
+  try{
   const payload = await upstreamFetch(rt, '/contents/generations', {student:req.user?.role==='student', body: { model: rt.upstreamModel, content: [{ type: 'text', text: prompt }] }, timeout: 240000 });
   const url = findMediaUrl(payload, 'audio');
   if (!url) throw new HttpError(502, `${rt.label} 未返回音频数据，请确认 ${model.name} 选择的是支持文生音频的 SeedAudio 模型；本次未扣积分`, 'upstream_bad_response');
+  const bytes=claim?inlineGeneratedBytes('audio',url):null;
+  if(claim){return tx(db,()=>{const billed=settleMedia(db,{model,rt,orgId,userId,meetingId,prompt,points,modality:'audio',detail:{mode:'student-media-reviewed',upstream_usage:safeStudentUsage(payload.usage)}});const record=completeStudentGeneration(db,req,claim.record,bytes,billed);return generationReceipt(record,model,rt);});}
   const billed = tx(db, () => settleMedia(db, { model, rt, orgId, userId, meetingId, prompt, points, modality: 'audio', detail: { upstream_usage: safeStudentUsage(payload.usage) } }));
   return { url, prompt, model: model.name, upstream_model: rt.upstreamModel, provider: rt.provider, provider_label: rt.label, ...billed, demo_notice: null };
+  }catch(e){failStudentGeneration(db,claim?.record);throw e;}
 }

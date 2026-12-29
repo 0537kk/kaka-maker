@@ -20,6 +20,7 @@ const {signToken}=await import('../src/auth.js');
 const {saveProviderConfig,saveModelBinding,runtimeConfigForClient}=await import('../src/ai-provider.js');
 const {saveAsrConfig,asrModelForClient,publicAsrConfig}=await import('../src/asr-service.js');
 const {grantSyntheticStudentConsents}=await import('./support/student-consent-fixtures.js');
+const {legacyAcceptedSyntheticVideo}=await import('./support/media-review-fixtures.js');
 const DS='http://127.0.0.1:40591/deepseek',ARK='http://127.0.0.1:40592/ark';
 const DS_KEY='synthetic-entitlement-ds-key-only', ARK_KEY='synthetic-entitlement-ark-key-only';
 const I='/api/org/ai',H=I+'/hermes',K='/api/org/knowledge',CODE=H+'/models/kaka-code';
@@ -196,17 +197,19 @@ test('paid video already accepted under a valid package can still be queried and
  const body={model:'kaka-video',prompt:'A rotating polygon'},jobs=[];
  for(const user of [f.peer,f.teacher]){
   f.bind(user,f.ownPkg,FUTURE);
-  const r=await f.api(user,'POST',I+'/video-generate',body);assert.equal(r.statusCode,200);
-  const id=r.json().data.task_id;assert.ok(id);jobs.push({user,id});
+  let id;
+  if(user===f.peer){const blocked=await f.api(user,'POST',I+'/video-generate',body);assert.equal(blocked.statusCode,503);assert.equal(blocked.json().error.code,'student_media_review_unavailable');id=legacyAcceptedSyntheticVideo(f.db,{org:f.org,user,taskId:'synthetic-video-job-999',points:8,upstreamModel:'synthetic-video'});}
+  else{const r=await f.api(user,'POST',I+'/video-generate',body);assert.equal(r.statusCode,200);id=r.json().data.task_id;}
+  assert.ok(id);jobs.push({user,id});
   f.bind(user,f.ownPkg,PAST);
   denial(await f.api(user,'POST',I+'/video-generate',body),'package_expired');
  }
- const paid=ledger(f);assert.equal(paid.jobs,2);assert.equal(paid.usage,2);assert.equal(f.outbound.length,2);
+ const paid=ledger(f);assert.equal(paid.jobs,2);assert.equal(paid.usage,2);assert.equal(f.outbound.length,1);
  const inaccessible=await f.api(f.student,'GET',I+'/video-generate/'+jobs[0].id);assert.equal(inaccessible.statusCode,404);
  for(const {user,id} of jobs){
-  const result=await f.api(user,'GET',I+'/video-generate/'+id);assert.equal(result.statusCode,200);assert.equal(result.json().data.status,'succeeded');
+  const result=await f.api(user,'GET',I+'/video-generate/'+id);assert.equal(result.statusCode,200);assert.equal(result.json().data.status,user===f.peer?'review_unavailable':'succeeded');if(user===f.peer)assert.equal(result.json().data.url,undefined);
  }
- assert.deepEqual(ledger(f),paid);assert.equal(f.outbound.length,4);
+ assert.deepEqual(ledger(f),paid);assert.equal(f.outbound.length,3);
 });
 
 test('unproven teacher or org-admin job is not an excuse to fetch an upstream video after entitlement changes',async t=>{

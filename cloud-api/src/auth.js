@@ -131,6 +131,8 @@ function isMeetingRoute(req, meetingId) {
   const path=String(req.url||'').split('?')[0];
   if (path==='/api/auth/me' || path==='/api/auth/logout' || path==='/api/org/meetings/current') return true;
   if (path==='/api/org/student-protection/me' && req.method==='GET') return true;
+  if(path==='/api/org/media-reviews'&&['GET','POST'].includes(req.method)||req.method==='GET'&&(path==='/api/org/media-reviews/status'||/^\/api\/org\/media-reviews\/[1-9][0-9]*(?:\/content)?$/.test(path)))return true;
+  if(req.method==='POST'&&/^\/api\/org\/media-reviews\/[1-9][0-9]*\/withdraw$/.test(path))return true;
   if (path==='/api/org/safety-reports' && req.method==='POST') return true;
   if (path===`/api/org/meetings/${meetingId}` || path===`/api/org/meetings/${meetingId}/prompts`) return true;
   if (req.method==='GET' && new RegExp('^/api/org/meetings/'+meetingId+'/assets/[1-9][0-9]*/(?:download|preview)$').test(path)) return true;

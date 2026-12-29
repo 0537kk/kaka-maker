@@ -5,6 +5,7 @@ import {can} from '../permissions.js';
 import StudentContentEvents from './StudentContentEvents.jsx';
 import {Badge,Button,Field,Input,Loading,Modal,PageHeader,Select} from '../components.jsx';
 import {guardianApi,guardianFailure} from './guardian-policy.js';
+import {StudentMediaReviewPanel} from './StudentMediaReviewPanel.jsx';
 import {PROTECTION_SCOPES,PROTECTION_LABELS,studentProtectionAccess,parseProtectionStudent,parseProtectionState,protectionConsentBody,protectionActionAllowed,protectionFailure} from './protection-policy.js';
 
 const INTRO='所有学生账号按未成年人保护规则处理，真实外部AI、媒体上传、公开作品分享三项默认为未授予，分别核对。每次有效许可期限365天（可提前撤销），由服务器按实时有效期执行。';
@@ -81,6 +82,7 @@ export function StudentProtectionPage({user}){
  {!manage&&<Notice>当前账号仅能查看保护许可，不能授予或撤销。</Notice>}</section>
  {loadError&&<Notice error>{loadError}</Notice>}{notice&&<Notice>{notice}</Notice>}{error&&!dialogCurrent&&<Notice error>{error}</Notice>}
  {!student?<Notice>请先选择本机构的有效学员；不会为未选择学员展示或猜测授权状态。</Notice>:loading?<Loading text="正在读取实时保护许可…"/>:currentState?<section data-testid="student-protection-state"><div className="row between wrap mb12"><h3>{currentState.student_name} · 单项保护许可</h3><span className="small muted">服务器实际记录</span></div><ScopeCards state={currentState} readonly={!manage} allowAction={allowed} busy={busy} onGrant={scope=>begin(scope,true)} onRevoke={scope=>begin(scope,false)}/></section>:<Notice error>尚未核对当前学员的三项许可；禁止授予、撤销或显示猜测结果。</Notice>}
+ {manage&&<StudentMediaReviewPanel user={user}/>}
  {dialogCurrent&&<Modal open title={dialog.granted?'授予单项监护许可':'撤销单项监护许可'} width={550} onClose={close} footer={<><Button type="button" variant="outline" disabled={busy} onClick={close}>取消</Button><Button type="button" variant={dialog.granted?'primary':'danger'} loading={busy} disabled={!confirmed||!allowed(dialog.scope,dialog.granted)} onClick={submit}>{dialog.granted?'确认授予单项许可':'确认撤销单项许可'}</Button></>}>
  <div className="pay-order-box" style={{display:'block',padding:12}}><div className="small muted">仅当前学员及当前用途</div><b>{student.name} · {PROTECTION_SCOPES[dialog.scope].label}</b><p className="small muted" style={{margin:'8px 0 0'}}>{PROTECTION_SCOPES[dialog.scope].description}</p></div>
  {dialog.granted?<Notice>请先在线下向该学员的监护人核验身份关系，并取得对此单一用途的明确许可。记录有效期365天，不自动授予其他用途。{PRIVACY}</Notice>:<Notice error>撤销后此项真实外部能力即不可用，本机和演示功能不受影响。即使当前未授予或已过期，也可明确记录撤销。{dialog.scope==='public_share'?'现有匿名分享链接立即失效，重新授予也不会让原链接自动恢复。':'不会自动授予或撤销其他单项用途。'}</Notice>}

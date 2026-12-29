@@ -13,7 +13,7 @@ test('真实主进程与 checkpoint core：恢复锁、运行/同步/在途媒�
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'kaka-checkpoint-ipc-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
  const handlers=new Map(),protocols=new Map(),runtimes=[],requests=[];
  let userId=7,media=null,drain=null,drainFail=false,cloudHold=null,runFlag=false;
- const user=()=>({id:userId,org_id:9,role:'student',status:'active',capabilities:['class.read','work.read','work.manage','ai.use']});
+ const user=()=>({id:userId,org_id:9,role:'teacher',status:'active',capabilities:['class.read','work.read','work.manage','ai.use']});
  class Runtime {
    constructor(o){this.o=o;this.active=null;this.started=false;this.closed=false;runtimes.push(this);}
    async start(){this.started=true;}

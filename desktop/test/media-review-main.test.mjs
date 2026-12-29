@@ -1,0 +1,57 @@
+import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import vm from 'node:vm';import http from 'node:http';import crypto from 'node:crypto';import zlib from 'node:zlib';
+import {createRequire} from 'node:module';import {fileURLToPath} from 'node:url';import {once} from 'node:events';
+import {openDb,row,insertRow} from '../../cloud-api/src/db.js';
+import {buildApp} from '../../cloud-api/src/app.js';
+import {signToken} from '../../cloud-api/src/auth.js';
+import {saveModelBinding,runtimeConfigForClient} from '../../cloud-api/src/ai-provider.js';
+import {grantSyntheticStudentConsents} from '../../cloud-api/test/support/student-consent-fixtures.js';
+const mainPath=fileURLToPath(new URL('../electron/main.cjs',import.meta.url)),req=createRequire(mainPath),sha=b=>crypto.createHash('sha256').update(b).digest('hex');
+function PNG(){const head=Buffer.alloc(13);head.writeUInt32BE(1);head.writeUInt32BE(1,4);head[8]=8;head[9]=2;const chunk=(type,data)=>{const t=Buffer.from(type),h=Buffer.alloc(4),c=Buffer.alloc(4);h.writeUInt32BE(data.length);let n=0xffffffff;for(const x of Buffer.concat([t,data])){n^=x;for(let i=0;i<8;i++)n=(n>>>1)^((n&1)?0xedb88320:0);}c.writeUInt32BE((n^0xffffffff)>>>0);return Buffer.concat([h,t,data,c]);};return Buffer.concat([Buffer.from('89504e470d0a1a0a','hex'),chunk('IHDR',head),chunk('IDAT',zlib.deflateSync(Buffer.from([0,4,6,8]))),chunk('IEND',Buffer.alloc(0))]);}
+test('native actual temporary Fastify + loopback provider: input review before real vision, generation pending, exact approved original saved only via fixed native IPC',async t=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'media-review-native-')),old=process.env.KAKA_AI_ENC_KEY;process.env.KAKA_AI_ENC_KEY='synthetic-only-native-media-review';t.after(()=>{if(old===undefined)delete process.env.KAKA_AI_ENC_KEY;else process.env.KAKA_AI_ENC_KEY=old;fs.rmSync(dir,{recursive:true,force:true});});
+ const png=PNG(),uri='data:image/png;base64,'+png.toString('base64'),requests=[];
+ const upstream=http.createServer(async(r,s)=>{let b='';for await(const c of r)b+=c;requests.push(r.url);s.setHeader('Content-Type','application/json');s.end(JSON.stringify(r.url.endsWith('/images/generations')?{data:[{b64_json:png.toString('base64')}]}:{choices:[{message:{content:'Safe synthetic educational answer'}}],usage:{prompt_tokens:100,completion_tokens:20}}));});
+ upstream.listen(0,'127.0.0.1');await once(upstream,'listening');t.after(()=>new Promise(resolve=>{upstream.closeAllConnections();upstream.close(resolve);}));
+ const db=openDb(path.join(dir,'fixture.sqlite')),cloudDir=path.join(dir,'cloud');fs.mkdirSync(cloudDir);const org=insertRow(db,'orgs',{name:'Synthetic Native',balance_points:1000});
+ const user=(role,o,n)=>insertRow(db,'users',{role,org_id:o,name:'Fixture user',status:'active',phone:'1399183000'+n,password_hash:'fixture'});
+ const platform=user('platform_admin',null,1),admin=user('org_admin',org,2),student=user('student',org,3);grantSyntheticStudentConsents(db,[student],['external_ai','media_upload']);
+ for(const [name,modality] of [['kaka-chat','chat'],['kaka-image','image'],['kaka-voice','audio'],['kaka-video','video']])insertRow(db,'ai_models',{name,modality,provider:'kaka',base_url:'mock://kaka-demo',enabled:1,price_per_call:3,input_price:1,output_price:2});
+ const app=await buildApp({db,cloudDir});const base=await app.listen({host:'127.0.0.1',port:0});
+ t.after(async()=>{await app.close();db.close();});
+ const provider='http://127.0.0.1:'+upstream.address().port+'/fixture';
+ for(const [name,model,extra] of [['kaka-image','fixture-inline',{}],['kaka-vision','fixture-vision',{confirm_vision_compatible:true,input_price:1,output_price:2}]])saveModelBinding(db,{name,provider:'doubao',base_url:provider,api_key:'synthetic-fixture-key',upstream_model:model,enabled:true,price_per_call:3,...extra});
+ const token=(id)=>signToken(row(db,'SELECT * FROM users WHERE id=?',[id]));
+ const api=async(u,method,p,payload)=>{const r=await fetch(base+p,{method,headers:{authorization:'Bearer '+token(u),...(payload?{'content-type':'application/json'}:{})},...(payload?{body:JSON.stringify(payload)}:{})});assert.ok(r.ok,await r.clone().text());return r.json();};
+ let policy=(await api(platform,'GET','/api/admin/student-media-policy')).data.image;
+ policy=(await api(platform,'PUT','/api/admin/student-media-policy/image',{enabled:true,confirm_inline_output:true,expected_binding_version:policy.binding_version})).data.image;
+ class Runtime{constructor(o){this.o=o;this.active=null;}async start(){}async shutdown(){}status(){return {state:'ready',ready:true};}}
+ const handlers=new Map(),userData=path.join(dir,'native');fs.mkdirSync(userData);
+ const electron={app:{isPackaged:false,setName(){},setPath(){},getVersion(){return '1'},getPath(){return userData;},whenReady(){return {then(){}}},on(){}},ipcMain:{handle:(n,f)=>handlers.set(n,f)},protocol:{registerSchemesAsPrivileged(){},handle(){}},safeStorage:{isEncryptionAvailable(){return false;}},shell:{openPath:async()=>''}};
+ const localFetch=fetch;
+ const ctx=vm.createContext({require:n=>n==='electron'?electron:n==='./hermes-runtime.cjs'?{HermesRuntime:Runtime}:req(n),__dirname:path.dirname(mainPath),__filename:mainPath,process:{...process,env:{NODE_ENV:'test',KAKA_USER_DATA:userData,KAKA_NO_KEYCHAIN:'1',KAKA_CLOUD_API:base},resourcesPath:userData},console,Buffer,URL,Response,Headers,TextEncoder,TextDecoder,AbortController,AbortSignal,setTimeout,clearTimeout,
+ fetch:async(url,opts)=>{const p=new URL(url);assert.equal(p.origin,new URL(base).origin);if(p.pathname==='/api/auth/login')return Response.json({token:token(student)});return localFetch(url,opts);}});
+ vm.runInContext(fs.readFileSync(mainPath,'utf8')+'\nuserData='+JSON.stringify(userData)+';registerIpc();',ctx,{filename:mainPath});
+ const call=(n,p)=>Promise.resolve().then(()=>handlers.get(n)(null,p));
+ const login=await call('auth:login',{account:'fixture',password:'fixture'});assert.equal(login.ok,true,JSON.stringify(login));
+ const project=await call('projects:create',{title:'Synthetic current project'}),env={projectId:project.meta.id,expectedEpoch:login.session_epoch,expectedGeneration:project.fileGeneration??0};
+ assert.equal((await call('projects:activate',{id:env.projectId,expectedEpoch:env.expectedEpoch,expectedGeneration:env.expectedGeneration})).ok,true);
+ const review=(action,extra={})=>call('media-review:request',{action,...env,...extra});
+ const cloud=(p,body)=>call('cloud:request',{method:'POST',path:p,...env,body});
+ assert.equal((await cloud('/api/org/media-reviews',{})).error.code,'media_review_ipc_required');
+ await assert.rejects(call('projects:save-media',{id:env.projectId,kind:'image',url:'https://fixture.invalid/unsafe.png',expectedEpoch:env.expectedEpoch,expectedGeneration:env.expectedGeneration}),e=>e.code==='media_review_ipc_required');
+ const vision=runtimeConfigForClient(db).vision_model,input={confirmed:true,question:'Describe a synthetic shape',image_data_uri:uri,expected_provider:vision.provider,expected_upstream_model:vision.upstream_model,expected_binding_version:vision.binding_version};
+ assert.equal((await cloud('/api/org/ai/vision-analyze',input)).error.code,'student_media_review_required');assert.equal(requests.length,0);
+ const initial=await review('create',{operation:'vision_input',requestId:'review-native-input-1234567',confirm:true,input});assert.equal(initial.ok,true,JSON.stringify(initial));assert.equal(initial.data.sha256,sha(png));assert.equal(initial.data.status,'pending');
+ assert.equal((await cloud('/api/org/ai/vision-analyze',{...input,review_id:initial.data.id})).ok,false);assert.equal(requests.length,0);
+ await api(admin,'POST','/api/org/media-reviews/'+initial.data.id+'/decision',{revision:initial.data.revision,decision:'approved',confirm:true});
+ const approved=await review('get',{reviewId:initial.data.id});assert.equal(approved.data.status,'approved');
+ const answer=await cloud('/api/org/ai/vision-analyze',{...input,review_id:initial.data.id});assert.equal(answer.ok,true,JSON.stringify(answer));assert.equal(answer.data.data.text,'Safe synthetic educational answer');assert.equal(requests.length,1);
+ const cfg=await review('status');assert.equal(cfg.data.image.ready,true);
+ const gen=await cloud('/api/org/ai/image-generate',{prompt:'Synthetic shape',model:'kaka-image',request_id:'review-native-gen-1234567',confirmed_org_review:true,expected_binding_version:cfg.data.image.binding_version});
+ assert.equal(gen.ok,true,JSON.stringify(gen));const r=gen.data.data.review;assert.equal(r.status,'pending');assert.equal(gen.data.data.url,undefined);assert.equal(requests.length,2);
+ assert.equal((await review('save',{reviewId:r.id,revision:r.revision,expectedHash:r.sha256,confirm:true})).ok,false);
+ const done=(await api(admin,'POST','/api/org/media-reviews/'+r.id+'/decision',{revision:r.revision,decision:'approved',confirm:true})).data;
+ const incorrect=await review('save',{reviewId:r.id,revision:done.revision,expectedHash:'b'.repeat(64),confirm:true});assert.equal(incorrect.ok,false);
+ const saved=await review('save',{reviewId:r.id,revision:done.revision,expectedHash:done.sha256,confirm:true});assert.equal(saved.ok,true,JSON.stringify(saved));assert.equal(saved.data.review.id,r.id);
+ const root=(await call('app:info')).paths.projects;assert.deepEqual(fs.readFileSync(path.join(root,env.projectId,saved.data.path)),png);
+});

@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const DATA_DIR = process.env.KAKA_DATA_DIR || path.resolve(__dirname, '..', 'data');
 export const CLOUD_DIR = path.join(DATA_DIR, 'cloud');
-export const CURRENT_SCHEMA_VERSION = 25;
+export const CURRENT_SCHEMA_VERSION = 26;
 
 export function openDb(dbPath = process.env.KAKA_DB || path.join(DATA_DIR, 'kaka.sqlite')) {
   fs.mkdirSync(path.dirname(dbPath), { recursive: true });
@@ -343,6 +343,33 @@ function migrateRbac(db) {
       // Never infer dated classes, confirmed attendance or lesson credits from legacy schedule/meetings.
       db.exec('PRAGMA user_version = 25');
     }
+    if(version<26){
+      for(const t of ['student_media_policies','student_media_reviews'])if(Number(db.prepare('SELECT COUNT(*) n FROM '+t).get().n)>0)throw new Error('学生媒体审核迁移发现未核实记录');
+      const channels=new Set(db.prepare('PRAGMA table_info(ai_media_jobs)').all().map(x=>x.name));
+      if(!channels.has('student_review_required'))db.exec('ALTER TABLE ai_media_jobs ADD COLUMN student_review_required INTEGER NOT NULL DEFAULT 0 CHECK(student_review_required IN(0,1))');
+      db.exec(`UPDATE ai_media_jobs SET student_review_required=1 WHERE NOT EXISTS(SELECT 1 FROM users u WHERE u.id=ai_media_jobs.user_id AND u.org_id=ai_media_jobs.org_id AND u.role IN('teacher','org_admin'))`);
+      db.exec('PRAGMA user_version = 26');
+    }
+    db.exec(`CREATE TRIGGER IF NOT EXISTS student_media_account_retire AFTER UPDATE OF status,role,org_id,account_expires_at,token_version ON users
+ WHEN NEW.status IS NOT OLD.status OR NEW.role IS NOT OLD.role OR NEW.org_id IS NOT OLD.org_id OR NEW.account_expires_at IS NOT OLD.account_expires_at OR NEW.token_version IS NOT OLD.token_version
+ BEGIN UPDATE student_media_reviews SET status='retired',payload=NULL,revision=revision+1,updated_ms=CAST(strftime('%s','now') AS INTEGER)*1000
+ WHERE student_id=OLD.id AND status IN('pending','approved','generating'); END;
+`);
+    db.exec(`CREATE TRIGGER IF NOT EXISTS student_media_legacy_video_retire_role AFTER UPDATE OF role,org_id ON users
+     WHEN OLD.role='student' OR NEW.role='student' OR NEW.org_id IS NOT OLD.org_id
+     BEGIN UPDATE ai_media_jobs SET student_review_required=1 WHERE user_id=OLD.id; END;
+     CREATE TRIGGER IF NOT EXISTS student_media_legacy_video_no_restore BEFORE UPDATE OF student_review_required ON ai_media_jobs
+     WHEN OLD.student_review_required=1 AND NEW.student_review_required<>1 BEGIN SELECT RAISE(ABORT,'student media delivery retained'); END;`);
+    db.exec(`CREATE TRIGGER IF NOT EXISTS student_media_model_policy_retire AFTER UPDATE OF provider,base_url,upstream_model,enabled,price_per_call,name,modality ON ai_models
+     WHEN NEW.provider IS NOT OLD.provider OR NEW.base_url IS NOT OLD.base_url OR NEW.upstream_model IS NOT OLD.upstream_model OR NEW.enabled IS NOT OLD.enabled OR NEW.price_per_call IS NOT OLD.price_per_call OR NEW.name IS NOT OLD.name OR NEW.modality IS NOT OLD.modality
+     BEGIN UPDATE student_media_policies SET enabled=0,binding_version=NULL,updated_ms=CAST(strftime('%s','now') AS INTEGER)*1000
+     WHERE (kind='image' AND (OLD.name='kaka-image' OR NEW.name='kaka-image')) OR (kind='audio' AND (OLD.name='kaka-voice' OR NEW.name='kaka-voice')); END;
+     CREATE TRIGGER IF NOT EXISTS student_media_provider_policy_retire AFTER UPDATE OF base_url,api_key_enc,enabled ON ai_providers
+     WHEN NEW.base_url IS NOT OLD.base_url OR NEW.api_key_enc IS NOT OLD.api_key_enc OR NEW.enabled IS NOT OLD.enabled
+     BEGIN UPDATE student_media_policies SET enabled=0,binding_version=NULL,updated_ms=CAST(strftime('%s','now') AS INTEGER)*1000
+     WHERE kind IN (SELECT CASE name WHEN 'kaka-image' THEN 'image' WHEN 'kaka-voice' THEN 'audio' END FROM ai_models WHERE provider=OLD.provider AND name IN ('kaka-image','kaka-voice')); END;
+     CREATE TRIGGER IF NOT EXISTS student_media_model_policy_delete AFTER DELETE ON ai_models
+     BEGIN UPDATE student_media_policies SET enabled=0,binding_version=NULL,updated_ms=CAST(strftime('%s','now') AS INTEGER)*1000 WHERE (kind='image' AND OLD.name='kaka-image') OR (kind='audio' AND OLD.name='kaka-voice'); END;`);
     db.exec('COMMIT');
   } catch (err) {
     db.exec('ROLLBACK');

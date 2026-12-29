@@ -4,6 +4,7 @@ import {changedDefaultRate,RATE_PRECEDENCE,parseRateLimit} from './rate-limit-po
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import CodeModelPanel from './CodeModelPanel.jsx';
 import AsrConfigPanel from './AsrConfigPanel.jsx';
+import StudentMediaPolicyPanel from './StudentMediaReviewPanel.jsx';
 import SmsStatusPanel from './SmsStatusPanel.jsx';
 import {PaymentStatus,OrderStatus} from './RechargeShared.jsx';
 import RefundPanel from './RefundPanel.jsx';
@@ -248,6 +249,7 @@ export function SuperBilling() {
           <div style={{ padding: '0 12px 14px' }}>
             {providerQ.error ? <div className="login-err" style={{ margin: '8px 4px' }}>{providerQ.error.message || String(providerQ.error)}</div> : null}
             <div className="notice info" style={{ margin: '6px 4px 12px' }}><Info size={15} /><span>{boundModels.length ? <>{boundModels.map((m) => <span key={m.id} style={{ marginRight: 12 }}><b className="mono">{m.name}</b> → <b>{m.provider === 'doubao' ? '豆包' : 'DeepSeek'}</b> <span className="mono">{m.upstream_model}</span></span>)}。四行分别启用、分别计费；点对应行的“编辑”可修改它的供应商与真实模型。</> : <>四个 kaka 模型尚未绑定真实模型。点任意一行的“编辑”选择供应商、填写该供应商 API Key，系统会读取真实 /models、按这一行的能力填入上游模型，并补齐尚未配置的同厂 kaka 行。未启用对话模型时桌面端使用 <b className="mono">kaka-local</b> 离线演示。</>}</span></div>
+            <StudentMediaPolicyPanel refreshKey={JSON.stringify([models.filter(m=>['kaka-image','kaka-voice'].includes(m.name)).map(m=>[m.name,m.provider,m.upstream_model,m.enabled,m.price_per_call]),providerQ.data])}/>
             {['code','vision'].map(slot => <CodeModelPanel key={slot} slot={slot} models={models} config={provider} modelLoading={modelsQ.loading} providerLoading={providerQ.loading} modelError={modelsQ.error} providerError={providerQ.error} onReload={reloadModels}
               onSaved={(result) => {
                 const next = models.some(m=>String(m.id)===String(result.model.id)) ? models.map(m=>String(m.id)===String(result.model.id)?result.model:m) : [...models,result.model];

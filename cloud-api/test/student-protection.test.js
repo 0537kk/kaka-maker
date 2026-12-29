@@ -1,3 +1,4 @@
+import {legacyAcceptedSyntheticVideo} from './support/media-review-fixtures.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -82,12 +83,13 @@ test('demo remains available, actual chat/Hermes/code and text-to-media blocked 
  }
  assert.equal(f.calls.length,0);assert.equal(f.bal(),before);assert.equal(f.usage(),u);
  await f.consent('external_ai');await f.call(f.student,'POST',H,chat);assert.equal(f.calls.length,1);
- await f.call(f.student,'POST','/api/org/ai/image-generate',{prompt:'Synthetic image',model:'kaka-image'});assert.equal(f.calls.length,2);
- const video=(await f.call(f.student,'POST','/api/org/ai/video-generate',{prompt:'Synthetic video',model:'kaka-video'})).data;assert.equal(f.calls.length,3);
+ await f.call(f.student,'POST','/api/org/ai/image-generate',{prompt:'Synthetic image',model:'kaka-image'},503);
+ await f.call(f.student,'POST','/api/org/ai/video-generate',{prompt:'Synthetic video',model:'kaka-video'},503);assert.equal(f.calls.length,1);
+ const video=legacyAcceptedSyntheticVideo(f.db,{org:f.org,user:f.student,taskId:'fixture-task',points:2,upstreamModel:'seedance-test',meetingId:f.meeting});
  await f.consent('external_ai',false);
- await f.call(f.student,'POST',H,chat,403);assert.equal(f.calls.length,3);
- await f.call(f.student,'GET','/api/org/ai/video-generate/'+video.task_id);assert.equal(f.calls.length,4); // opaque already-submitted task reconciliation
- await f.call(f.teacher,'POST',H,chat);assert.equal(f.calls.length,5);
+ await f.call(f.student,'POST',H,chat,403);assert.equal(f.calls.length,1);
+ const old=(await f.call(f.student,'GET','/api/org/ai/video-generate/'+video)).data;assert.equal(old.status,'review_unavailable');assert.equal(old.url,undefined);assert.equal(f.calls.length,2); // opaque already-submitted task reconciliation
+ await f.call(f.teacher,'POST',H,chat);assert.equal(f.calls.length,3);
 });
 test('separate media permission cannot be bypassed by Hermes structured or text media references',async t=>{
  const f=await fixture(t);f.configure();await f.consent('external_ai');
@@ -108,8 +110,8 @@ test('separate media permission cannot be bypassed by Hermes structured or text 
   {...chat,tools:[{type:'file_search',file_ids:['fixture-file']}]}
  ]){const e=await f.call(f.student,'POST',H,body,403);assert.equal(e.error.code,'student_media_gateway_required');}
  assert.equal(f.calls.length,0);assert.equal(f.bal(),b);
- await f.call(f.student,'POST',H,{...chat,messages:[{role:'user',content:'A reference is https://fixture.invalid/example.png'}]});
- assert.equal(f.calls.length,1);
+ assert.equal((await f.call(f.student,'POST',H,{...chat,messages:[{role:'user',content:'A reference is https://fixture.invalid/example.png'}]},403)).error.code,'student_media_gateway_required');
+ assert.equal(f.calls.length,0);
 });
 test('public share requires independent persisted consent, expiry and regrant retire old tokens, adults unaffected',async t=>{
  const f=await fixture(t),{w,revision}=await f.work();

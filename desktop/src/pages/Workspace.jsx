@@ -7,6 +7,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Icon } from '../components/Icons.jsx';
 import Mascot from '../components/Mascot.jsx';
 import VisionTool from './VisionTool.jsx';
+import StudentGeneratedMedia from './StudentGeneratedMedia.jsx';
 import AsrTool from './AsrTool.jsx';
 import CreativeMaterialLibrary from './CreativeMaterialLibrary.jsx';
 import KnowledgeTool from './KnowledgeTool.jsx';
@@ -149,6 +150,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
   const runOutputRef = useRef(null);
   const mediaSeqRef = useRef(0);
   const protectedAccess=protectionAccess(session),externalAllowed=protectedAccess.external_ai,mediaUploadAllowed=externalAllowed&&protectedAccess.media_upload;
+  const studentMedia=session?.user?.role==='student';
   const projectFiles = project?.files || [];
   const modelOptions = Array.isArray(engine?.models) && engine.models.length ? engine.models : [{ id: 'kaka-local', label: 'kaka-local · 本地离线演示', provider: 'local', demo: true, description: '本地离线规则演示模型：不联网、不调用 DeepSeek、不消耗外部 API' }];
   const activeModelId=engine?.model||'kaka-local',entitlement=engine?.packageEntitlement;
@@ -718,6 +720,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
     setMediaPrompt(''); setMediaModel(null); setMediaResult(null); setMediaError(''); setMediaStatus(''); setMediaBusy(false);
     setMediaModelsLoading(true);
     setPlusOpen(false); setModelOpen(false); setMaterialsOpen(false);
+    if(studentMedia){setMediaModelsLoading(false);return;}
     try {
       const res = await cloudRequest('/api/org/ai/models');
       if (seq !== mediaSeqRef.current) return;
@@ -931,7 +934,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
       mediaSeqRef.current++;setMediaTool(null);setMediaResult(null);setMediaBusy(false);
       if(runningRef.current?.realModel){void stopActive(true);notify(CONSENT_MESSAGE,'info');}
     }
-    if(!mediaUploadAllowed){setVisionTool(null);setAsrTool(null);}
+    if(!mediaUploadAllowed){setVisionTool(null);setAsrTool(null);if(studentMedia){setMediaTool(null);mediaSeqRef.current++;}}
   },[externalAllowed,mediaUploadAllowed]);
 
   async function send(instructionArg) {
@@ -1228,7 +1231,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
                 {entitlementNotice?<div className="km-input-hint" role="status" data-testid="package-entitlement-status" style={{padding:'5px 8px',lineHeight:1.5}}><span>{entitlementNotice}</span></div>:null}
                 <div className="km-quick-row" aria-label="创作工具">
                   {[['image', '生成图片', '图片', 'image'], ['video', '生成视频', '视频', 'video'], ['mic', '生成播客', '播客', 'audio'], ['audio', '生成配音', '配音', 'audio']].map(([icon, label, noun, kind]) => (
-                    <button type="button" key={label} className="km-tool-btn" disabled={!externalAllowed||Boolean(paidBlock(kind==='audio'?'kaka-voice':`kaka-${kind}`))} title={!externalAllowed?CONSENT_MESSAGE:paidBlock(kind==='audio'?'kaka-voice':`kaka-${kind}`)||undefined} onClick={() => openMediaTool(kind, label, noun)}><Icon name={icon} size={15} />{label}</button>
+                    <button type="button" key={label} className="km-tool-btn" disabled={!externalAllowed||studentMedia&&kind!=='video'&&!mediaUploadAllowed||Boolean(paidBlock(kind==='audio'?'kaka-voice':`kaka-${kind}`))} title={!externalAllowed||studentMedia&&kind!=='video'&&!mediaUploadAllowed?CONSENT_MESSAGE:paidBlock(kind==='audio'?'kaka-voice':`kaka-${kind}`)||undefined} onClick={() => openMediaTool(kind, label, noun)}><Icon name={icon} size={15} />{label}</button>
                   ))}
                   <button type="button" className="km-tool-btn" aria-label="图片理解" disabled={!mediaUploadAllowed||Boolean(paidBlock('kaka-vision'))||!engine?.visionModel||!project?.meta?.id||opening||loading||!Number.isSafeInteger(session?.epoch)} title={!mediaUploadAllowed?CONSENT_MESSAGE:paidBlock('kaka-vision')||(engine?.visionModel?'只理解明确选择的一张图片':'图片理解尚未配置，请刷新模型目录或联系老师')} onClick={openVisionTool}><Icon name="eye" size={15}/>图片理解{!engine?.visionModel?'（未开通）':''}</button>
                   <button type="button" className="km-tool-btn" aria-label="语音转文字" disabled={!mediaUploadAllowed||Boolean(paidBlock('kaka-asr'))||!engine?.asrModel||!k.asr?.config||!k.asr?.transcribe||!project?.meta?.id||opening||loading||runningHere||runBusy||syncing||publishing||mediaBusy||!Number.isSafeInteger(session?.epoch)} title={!mediaUploadAllowed?CONSENT_MESSAGE:paidBlock('kaka-asr')||(engine?.asrModel?'仅转写明确选择的本地 WAV 语音':'语音转写尚未配置，请刷新模型目录或联系老师')} onClick={openAsrTool}><Icon name="audio" size={15}/>语音转文字{!engine?.asrModel?'（未开通）':''}</button>
@@ -1453,7 +1456,8 @@ export default function Workspace({ user, session, access, notify, engine, onMod
       {knowledgeAllowed&&knowledgeTool&&knowledgeTool.projectId===meta.id&&knowledgeTool.epoch===session?.epoch&&knowledgeTool.generation===(project?.fileGeneration??0)&&<KnowledgeTool key={knowledgeTool.epoch+':'+knowledgeTool.projectId+':'+knowledgeTool.generation+':'+knowledgeModelKey} session={session} projectId={knowledgeTool.projectId} expectedGeneration={knowledgeTool.generation} projectTitle={knowledgeTool.projectTitle} initialQuestion={knowledgeTool.initialQuestion} model={knowledgeModel} notify={notify} onModelChange={onModelChange} onClose={()=>setKnowledgeTool(null)}/>}
       {access.ai&&mediaUploadAllowed&&asrTool&&asrTool.projectId===meta.id&&asrTool.identity===sessionIdentity&&asrTool.epoch===session?.epoch&&asrTool.generation===(project?.fileGeneration??0)&&<AsrTool key={asrTool.epoch+':'+asrTool.projectId+':'+asrTool.generation} session={session} projectId={asrTool.projectId} expectedGeneration={asrTool.generation} projectTitle={asrTool.projectTitle} notify={notify} canInsert={!runningHere&&!runBusy} onInsertDraft={insertAsrDraft} onClose={()=>setAsrTool(null)}/>}
       {access.ai&&mediaUploadAllowed&&visionTool&&visionTool.projectId===meta.id&&visionTool.epoch===session?.epoch&&visionTool.generation===(project?.fileGeneration??0)&&<VisionTool key={visionTool.epoch+':'+visionTool.projectId+':'+visionTool.generation} session={session} projectId={visionTool.projectId} expectedGeneration={visionTool.generation} projectTitle={visionTool.projectTitle} notify={notify} onClose={()=>setVisionTool(null)}/>}
-      {access.ai && mediaTool && (
+      {access.ai&&studentMedia&&mediaTool&&<StudentGeneratedMedia key={session?.epoch+':'+meta.id+':'+(project?.fileGeneration??0)+':'+mediaTool.kind} tool={mediaTool} session={session} projectId={meta.id} generation={project?.fileGeneration??0} notify={notify} onSaved={()=>refreshFiles(meta.id,project?.fileGeneration??0)} onClose={closeMediaTool}/>}
+      {access.ai && !studentMedia && mediaTool && (
         <div className="km-modal-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) closeMediaTool(); }}>
           <div className="km-media-modal" role="dialog" aria-modal="true" aria-label={`${mediaTool.label} · 真实模型`}>
             <div className="km-modal-head">

@@ -23,8 +23,8 @@ test('主进程真实 IPC / kaka:// 处理器由已验证会话门禁，撤销�
     async interrupt(id){this.interrupted=id;this.active=null;return {ok:true};}
   }
   const org={id:9,name:'测试机构',status:'active'};
-  const user={id:10,role:'student',status:'active',org_id:9,capabilities:['work.read','work.manage','ai.use','class.read']};
-  let role='student';
+  const user={id:10,role:'teacher',status:'active',org_id:9,capabilities:['work.read','work.manage','ai.use','class.read']};
+  let role='teacher';
   const mainPath=fileURLToPath(new URL('../electron/main.cjs',import.meta.url));
   const localRequire=createRequire(mainPath);
   const stub={
@@ -77,7 +77,7 @@ test('主进程真实 IPC / kaka:// 处理器由已验证会话门禁，撤销�
   serverMode='good';role='platform_admin';
   assert.equal((await call('auth:login',{account:'test',password:'test'})).ok,true);
   await gate();assert.equal((await call('app:info')).paths.projects,null);assert.equal((await call('cloud:request',{method:'GET',path:'/api/admin/orgs'})).status,403);
-  role='student';
+  role='teacher';
   assert.equal((await call('auth:login',{account:'test',password:'test'})).ok,true);
   assert.equal(ctx.testSignedIn(),true);
   const created=await call('projects:create',{title:'合成作品'});

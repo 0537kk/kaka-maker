@@ -12,6 +12,7 @@ import {
   upstreamUrl, upstreamErrorMessage, chargeChatUsage, normalizeThinkingOptions, estimateTokens as roughTokens,
 } from '../ai-provider.js';
 import { generateImage, submitVideo, pollVideo, generateAudio } from '../ai-media.js';
+import {validateInputReview,assertStudentMediaPolicy,generationReceipt} from '../student-media-review.js';
 import { validateVisionImage } from '../vision-input.js';
 import {assertStudentAiRequest,studentConsentGranted} from '../student-protection.js';
 import {assertStudentContentSafe} from '../student-content-safety.js';
@@ -465,7 +466,7 @@ export default async function aiRoutes(app, { db }) {
   // binding against the server-selected current binding; it is never a route selector.
   const visionAnalyze=async req=>{
     const orgId=orgOf(req),b=req.body;
-    const allowed=new Set(['confirmed','question','image_data_uri','meeting_id','expected_provider','expected_upstream_model','expected_binding_version']);
+    const allowed=new Set(['confirmed','question','image_data_uri','meeting_id','expected_provider','expected_upstream_model','expected_binding_version','review_id']);
     if(!b||typeof b!=='object'||Array.isArray(b)||Object.keys(b).some(k=>!allowed.has(k)))
       throw new HttpError(400,'只允许明确确认的一张 PNG 图及问题','invalid_vision_input');
     if(b.confirmed!==true)throw new HttpError(400,'请先明确确认向所示供应商发送此图片','image_confirmation_required');
@@ -483,6 +484,7 @@ export default async function aiRoutes(app, { db }) {
     assertStudentAiRequest(db,req,{media:true,text:b.question});
     const image=validateVisionImage(b.image_data_uri);
     const question=b.question.trim(),modelRow=rt.modelRow,outputLimit=1024;
+    validateInputReview(db,req,{id:b.review_id,operation:'vision_input',uri:b.image_data_uri,question,meetingId:meeting?.id??null});
     // Different providers tokenize images differently. Reserve a conservative
     // estimate before the upstream request and settle only reported real usage.
     const estimatedInput=roughTokens(question)+Math.ceil(image.width*image.height/64)+128;
@@ -490,6 +492,7 @@ export default async function aiRoutes(app, { db }) {
     const release=reserve(req,orgId,meeting,maxCost,modelRow.name);
     try{
       assertStudentAiRequest(db,req,{media:true,text:b.question});
+      validateInputReview(db,req,{id:b.review_id,operation:'vision_input',uri:b.image_data_uri,question,meetingId:meeting?.id??null,consume:true});
       let upstream;
       try{
         upstream=await fetch(upstreamUrl(rt.baseUrl),{method:'POST',redirect:'error',
@@ -536,6 +539,7 @@ export default async function aiRoutes(app, { db }) {
     const scoped=classroomRouteBody(req,b),meeting=contextMeeting(req,scoped),meetingId=meeting?.id??null;
     const rt=getAsrRuntime(db);assertAsrBinding(rt,b);
     const audio=validateAsrAudio(b.audio_data_uri),points=asrPoints(rt,audio);
+    validateInputReview(db,req,{id:b.review_id,operation:'asr_input',uri:b.audio_data_uri,meetingId});
     const release=reserve(req,orgId,meeting,points,ASR_ID);
     let id;
     const validateContext=()=>{
@@ -553,6 +557,7 @@ export default async function aiRoutes(app, { db }) {
           validateContext();assertPackageModel(db,userId,ASR_ID);assertStudentAiRequest(db,req,{media:true});assertAsrBinding(getAsrRuntime(db),b);
           const balance=Number(row(db,'SELECT balance_points FROM orgs WHERE id=?',[orgId])?.balance_points||0);
           if(balance<(pendingOrg.get(orgId)||0))throw new HttpError(402,'机构积分余额不足','insufficient_points');
+          validateInputReview(db,req,{id:b.review_id,operation:'asr_input',uri:b.audio_data_uri,meetingId,consume:true});
         });
       }catch(e){
         if(e instanceof HttpError)throw e;
@@ -644,6 +649,9 @@ export default async function aiRoutes(app, { db }) {
     const model = resolveModel(b.model, 'image');
     const meeting = contextMeeting(req,b);
     assertStudentAiRequest(db,req,{text:prompt});
+    assertPackageModel(db,req.user.id,model.name);
+    const prior=assertStudentMediaPolicy(db,req,'image',model,prompt,meeting?.id??null);
+    if(prior?.replay)return {data:generationReceipt(prior.record,model)};
     return { data: await withBudget(req,orgId,meeting,model.price_per_call,model.name,()=>generateImage(db, { req, orgId, userId: req.user.id, prompt, model, meetingId: meeting?.id ?? null })) };
   });
 
@@ -654,6 +662,9 @@ export default async function aiRoutes(app, { db }) {
     const model = resolveModel(b.model, 'video');
     const meeting = contextMeeting(req,b);
     assertStudentAiRequest(db,req,{text:prompt});
+    assertPackageModel(db,req.user.id,model.name);
+    const prior=assertStudentMediaPolicy(db,req,'video',model,prompt,meeting?.id??null);
+    if(prior?.replay)return {data:generationReceipt(prior.record,model)};
     return { data: await withBudget(req,orgId,meeting,model.price_per_call,model.name,()=>submitVideo(db, { req, orgId, userId: req.user.id, prompt, model, meetingId: meeting?.id ?? null })) };
   });
 
@@ -670,6 +681,9 @@ export default async function aiRoutes(app, { db }) {
     const model = resolveModel(b.model, 'audio');
     const meeting = contextMeeting(req,b);
     assertStudentAiRequest(db,req,{text:prompt});
+    assertPackageModel(db,req.user.id,model.name);
+    const prior=assertStudentMediaPolicy(db,req,'audio',model,prompt,meeting?.id??null);
+    if(prior?.replay)return {data:generationReceipt(prior.record,model)};
     return { data: await withBudget(req,orgId,meeting,model.price_per_call,model.name,()=>generateAudio(db, { req, orgId, userId: req.user.id, prompt, model, meetingId: meeting?.id ?? null })) };
   });
 }

@@ -1,3 +1,4 @@
+import {approveSyntheticMedia} from './support/media-review-fixtures.js';
 import {grantSyntheticStudentConsents} from './support/student-consent-fixtures.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -58,7 +59,8 @@ async function fixture(t,{factory=false}={}){
  const rowOf=name=>row(db,'SELECT * FROM ai_models WHERE name=?',[name]);
  const bind=(extra={},status=200)=>{const slot=rowOf('kaka-vision');assert.ok(slot,'vision slot exists');return call(admin,'PUT','/api/admin/ai-models/'+slot.id+'/integration',{provider:'doubao',base_url:BASE,api_key:KEY,upstream_model:V,enabled:true,model_catalog:catalog,input_price:4,output_price:6,...extra},status);};
  const request=(extra={})=>{const v=runtimeConfigForClient(db).vision_model;assert.ok(v,'vision slot ready');return {confirmed:true,question:'Describe the attached synthetic image',image_data_uri:uri(png()),expected_provider:v.provider,expected_upstream_model:v.upstream_model,expected_binding_version:v.binding_version,...extra};};
- return {db,org,admin,teacher,student,peer,foreign,meeting,cls,call,bind,request,rowOf,requests};
+ const approved=(uid,body,scope)=>approveSyntheticMedia(call,uid,row(db,"SELECT id FROM users WHERE org_id=? AND role='org_admin'",[org]).id,'vision_input',body,scope);
+ return {db,org,admin,teacher,student,peer,foreign,meeting,cls,call,bind,request,rowOf,requests,approved};
 }
 test('vision discovery needs explicit modality evidence; no name inference and factory slot disabled',async t=>{
  const values=normalizeCatalog(catalog);
@@ -81,7 +83,7 @@ test('vision discovery needs explicit modality evidence; no name inference and f
 test('real independent vision protocol only sends confirmed PNG and question, bills own token pricing and never leaks content to usage',async t=>{
  const f=await fixture(t);await f.bind();
  const req=f.request();
- const result=(await f.call(f.peer,'POST',URL,req)).data;
+ const result=(await f.call(f.peer,'POST',URL,await f.approved(f.peer,req))).data;
  assert.equal(result.text,'synthetic visual description');assert.equal(result.model,'kaka-vision');assert.equal(result.upstream_model,V);assert.equal(result.usage.points,7);assert.equal(result.balance_points,993);
  const b=f.requests[0];assert.deepEqual(b.messages[0].content,[{type:'text',text:req.question},{type:'image_url',image_url:{url:req.image_data_uri}}]);
  const u=row(f.db,'SELECT * FROM usage_records');assert.deepEqual([u.model,u.modality,u.source,u.points],['kaka-vision','vision','doubao',7]);assert.ok(!u.detail.includes(req.question)&&!u.detail.includes(req.image_data_uri));
@@ -106,7 +108,7 @@ test('strict classroom vision is bound to live attended meeting, cap/handoff and
  const req=f.request(),path=URL+'/meetings/'+f.meeting,scope={meeting_id:f.meeting,class_id:f.cls};
  await f.call(f.foreign,'POST',path,req,404);await f.call(f.peer,'POST',path,req,403);
  await f.call(f.student,'POST',path,{...req,meeting_id:f.meeting+1},403);
- await f.call(f.student,'POST',path,req,200,scope);assert.equal(row(f.db,'SELECT meeting_id FROM usage_records').meeting_id,f.meeting);
+ await f.call(f.student,'POST',path,await f.approved(f.student,req,scope),200,scope);assert.equal(row(f.db,'SELECT meeting_id FROM usage_records').meeting_id,f.meeting);
  await f.call(f.student,'POST',path,req,429);
  run(f.db,"UPDATE meetings SET state='ended' WHERE id=?",[f.meeting]);
  await f.call(f.student,'POST',path,req,409);await f.call(f.student,'POST',path,req,401,scope);
@@ -114,8 +116,8 @@ test('strict classroom vision is bound to live attended meeting, cap/handoff and
 });
 test('provider errors and missing actual usage do not bill; inactive vision fails closed; shared credentials require confirmation',async t=>{
  const f=await fixture(t);await f.bind();
- await f.call(f.peer,'POST',URL,f.request({question:'fail'}),502);
- await f.call(f.peer,'POST',URL,f.request({question:'no-usage'}),502);
+ await f.call(f.peer,'POST',URL,await f.approved(f.peer,f.request({question:'fail'})),502);
+ await f.call(f.peer,'POST',URL,await f.approved(f.peer,f.request({question:'no-usage'})),502);
  assert.equal(row(f.db,'SELECT COUNT(*) n FROM usage_records').n,0);
  const old=f.request(),id=f.rowOf('kaka-vision').id;
  const code=f.rowOf('kaka-code').id;
@@ -174,13 +176,13 @@ test('student vision needs independent media and external consent before provide
  const e2=await f.call(f.peer,'POST',URL,req,403);assert.equal(e2.error.code,'student_consent_required');assert.equal(f.requests.length,0);
  grantSyntheticStudentConsents(f.db,[f.peer],['external_ai']);
  const privacy=await f.call(f.peer,'POST',URL,{...req,question:'请将图片发送到 learner@example.invalid'},422);assert.equal(privacy.error.code,'student_content_protected');assert.equal(f.requests.length,0);assert.equal(row(f.db,'SELECT COUNT(*) n FROM usage_records').n,0);
- await f.call(f.peer,'POST',URL,req);assert.equal(f.requests.length,1);
+ await f.call(f.peer,'POST',URL,await f.approved(f.peer,req));assert.equal(f.requests.length,1);
 });
 
 test('student vision description is reviewed before exposure and valid actual usage retained when rejected',async t=>{
  const f=await fixture(t);await f.bind();const privateText='synthetic.vision@example.invalid';
  globalThis.fetch=async()=>Response.json({choices:[{message:{content:privateText}}],usage:{prompt_tokens:1000,completion_tokens:500}});
- const e=await f.call(f.peer,'POST',URL,f.request(),422);assert.equal(e.error.code,'student_output_protected');assert.ok(!JSON.stringify(e).includes(privateText));
+ const e=await f.call(f.peer,'POST',URL,await f.approved(f.peer,f.request()),422);assert.equal(e.error.code,'student_output_protected');assert.ok(!JSON.stringify(e).includes(privateText));
  const u=row(f.db,'SELECT * FROM usage_records');assert.equal(u.modality,'vision');assert.ok(u.points>0);
  const event=row(f.db,'SELECT * FROM student_content_events');assert.equal(event.modality,'vision');assert.equal(event.usage_id,u.id);assert.ok(!JSON.stringify(event).includes(privateText));
 });
