@@ -7,6 +7,7 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import {fixtureAccountPaths} from './e2e-fixture-paths.mjs';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
@@ -256,7 +257,8 @@ try {
   await win.waitForTimeout(350);
   test('桌面端选择「高」后偏好与运行状态生效，提示明确且按钮仍只显示模型名', Boolean(highStatus) && (await win.locator('.km-reasoning-levels button[aria-checked="true"]').innerText()).trim() === '高' && (await win.locator('.km-model-option').innerText()).includes('· 高') && (await win.locator('.km-model-btn').innerText()).trim() === 'deepseek-flash' && [...await win.locator('.toast.success').allInnerTexts()].some((t) => t.includes('思考已开启') && t.includes('推理强度：高')), `reasoning=${JSON.stringify(highStatus?.reasoning || null)}`);
   await shot('03c-model-reasoning-high');
-  const configText = fs.readFileSync(path.join(dataDir, 'hermes-home', 'config.yaml'), 'utf8');
+  const fixturePaths=await fixtureAccountPaths(win,dataDir);
+  const configText = fs.readFileSync(path.join(fixturePaths.hermesHome, 'config.yaml'), 'utf8');
   test('Hermes 配置实际使用 deepseek-flash、agent.reasoning_effort=high 与充足输出预算', configText.includes('${KAKA_GATEWAY_TOKEN}') && configText.includes(`${API}/api/org/ai/hermes/v1`) && /default: "deepseek-flash"/.test(configText) && /reasoning_effort: "high"/.test(configText) && /max_tokens: 8192/.test(configText) && !configText.includes(TEST_KEY), 'config.yaml 使用变量占位并写入所选推理强度');
   // 关闭思考 → Hermes 明确收到 none；重新开启后仍保留用户选的高档。
   await win.locator('.km-reasoning-switch').click();
@@ -265,7 +267,7 @@ try {
     try { const s = await statusNow(); if (s?.ready && s?.state === 'ready' && s?.reasoning?.thinking === false) { offStatus = s; break; } } catch { /* 重启中 */ }
     await sleep(350);
   }
-  const offConfig = fs.readFileSync(path.join(dataDir, 'hermes-home', 'config.yaml'), 'utf8');
+  const offConfig = fs.readFileSync(path.join(fixturePaths.hermesHome, 'config.yaml'), 'utf8');
   test('关闭思考后状态与 Hermes 配置同步为 none，五档强度禁用且模型按钮保持纯名称', Boolean(offStatus) && /reasoning_effort: "none"/.test(offConfig) && (await win.locator('.km-reasoning-switch').getAttribute('aria-checked')) === 'false' && (await win.locator('.km-reasoning-levels button').evaluateAll((els) => els.every((el) => el.disabled && el.getAttribute('aria-checked') === 'false'))) && (await win.locator('.km-model-option').innerText()).trim().replace(/\s+/g, ' ').startsWith('deepseek-flash') && !(await win.locator('.km-model-option').innerText()).includes('· 高') && (await win.locator('.km-model-btn').innerText()).trim() === 'deepseek-flash', '关闭思考 → reasoning_effort none；界面不再显示强度后缀');
   await shot('03d-model-reasoning-off');
   await win.locator('.km-reasoning-switch').click();
@@ -274,7 +276,7 @@ try {
     try { const s = await statusNow(); if (s?.ready && s?.state === 'ready' && s?.reasoning?.thinking === true && s?.reasoning?.effort === 'high') { reenabled = s; break; } } catch { /* 重启中 */ }
     await sleep(350);
   }
-  test('重新开启思考保留用户选择的高档，真实调用配置恢复 high', Boolean(reenabled) && /reasoning_effort: "high"/.test(fs.readFileSync(path.join(dataDir, 'hermes-home', 'config.yaml'), 'utf8')), `reasoning=${JSON.stringify(reenabled?.reasoning || null)}`);
+  test('重新开启思考保留用户选择的高档，真实调用配置恢复 high', Boolean(reenabled) && /reasoning_effort: "high"/.test(fs.readFileSync(path.join(fixturePaths.hermesHome, 'config.yaml'), 'utf8')), `reasoning=${JSON.stringify(reenabled?.reasoning || null)}`);
   await win.locator('.km-model-btn').click();
 
   // 3) 真实上游兼容协议：工具调用流式分片 → Hermes write_file → 第二次请求携带工具结果 → 最终回复
@@ -334,7 +336,7 @@ try {
     const html = await window.kaka.projects.read({ id, path: 'index.html' });
     return { files: files.map((f) => f.path), missing, html: html.content };
   }, { id: projectId, file: PYTHON_FILE });
-  const trashFiles = path.join(dataDir, '.trash', 'files');
+  const trashFiles = fixturePaths.trashFiles;
   const backupNames = fs.existsSync(trashFiles) ? fs.readdirSync(trashFiles).filter((name) => name.endsWith('快速排序.py')) : [];
   const backupContent = backupNames.length === 1 ? fs.readFileSync(path.join(trashFiles, backupNames[0]), 'utf8') : '';
   test('右侧删除只删除所选文件：Python 已移走，index.html 完整保留并可继续预览', afterDelete.missing && afterDelete.files.length === 1 && afterDelete.files[0] === 'index.html' && afterDelete.html === PAGE && confirmMessages.some((m) => m.includes('只会删除这一个文件') && m.includes('快速排序/快速排序.py')) && backupNames.length === 1 && backupContent === PYTHON_CODE, `remaining=${afterDelete.files.join(',')} backup=${backupNames.length}`);
@@ -360,8 +362,8 @@ try {
   test('每轮思考模式真实调用写入 deepseek 用量台账并扣减机构积分', usageRows.length === calls.length && usageRows.every((r) => r.source === 'deepseek' && r.model === 'kaka-chat' && r.input_tokens === 1200 && r.output_tokens === 300 && r.points === 2 && String(r.detail).includes('deepseek-flash')) && orgBefore.balance - orgAfter.balance === points && points === calls.length * 2, `calls=${calls.length} records=${usageRows.length} points=${points} balance ${orgBefore.balance}→${orgAfter.balance}`);
   const filesToScan = [];
   const walk = (dir) => { for (const ent of fs.readdirSync(dir, { withFileTypes: true })) { const p = path.join(dir, ent.name); if (ent.isDirectory()) walk(p); else if (/\.(json|yaml|yml|log|txt)$/.test(ent.name) && fs.statSync(p).size < 2e6) filesToScan.push(p); } };
-  walk(path.join(dataDir, 'hermes-home'));
-  const userPref = path.join(dataDir, 'model-preference.json'); if (fs.existsSync(userPref)) filesToScan.push(userPref);
+  walk(fixturePaths.hermesHome);
+  for (const pref of [fixturePaths.modelPreference,fixturePaths.reasoningPreference]) if(fs.existsSync(pref)) filesToScan.push(pref);
   const leaked = filesToScan.filter((f) => fs.readFileSync(f, 'utf8').includes(TEST_KEY));
   const bodyText = await win.locator('body').innerText();
   test('桌面配置、日志、偏好与页面均不泄露供应商 API Key', leaked.length === 0 && !bodyText.includes(TEST_KEY), `scanned=${filesToScan.length}`);

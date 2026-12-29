@@ -5,6 +5,7 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import {fixtureAccountPaths} from './e2e-fixture-paths.mjs';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
@@ -278,7 +279,8 @@ try {
   const modelBtn = (await win.locator('.km-model-btn').innerText()).trim();
   const footer = await win.locator('.km-composer-foot').innerText();
   test('客户端模型按钮只显示实际模型名，Footer 标明豆包云端代理与按用量计费', modelBtn === CHAT_MODEL && footer.includes(CHAT_MODEL) && footer.includes('经咔咔云端网关调用') && footer.includes('按用量') && !footer.includes('不联网'), `${modelBtn} · ${footer.replace(/\n/g, ' ').slice(0, 130)}`);
-  const configPath = path.join(dataDir, 'hermes-home', 'config.yaml');
+  const fixturePaths=await fixtureAccountPaths(win,dataDir);
+  const configPath = path.join(fixturePaths.hermesHome, 'config.yaml');
   const configText = fs.readFileSync(configPath, 'utf8');
   test('Hermes 配置实际绑定配置的豆包模型，无思考字段、无 DeepSeek 高预算、无明文 Key', new RegExp(`default: "${CHAT_MODEL}"`).test(configText) && /max_tokens: 2048/.test(configText) && !/agent:|reasoning_effort/.test(configText) && configText.includes('${KAKA_GATEWAY_TOKEN}') && configText.includes(`${API}/api/org/ai/hermes/v1`) && !configText.includes(TEST_KEY));
   await shot('03-workspace-doubao');
@@ -294,6 +296,7 @@ try {
   await win.waitForFunction(() => [...document.querySelectorAll('.km-msg.assistant .km-bubble')].some((b) => b.innerText.includes('豆包真实模型已完成创作')), null, { timeout: 90000 });
   await win.waitForFunction(() => [...document.querySelectorAll('.km-file-row')].some((row) => row.innerText.includes('index.html')), null, { timeout: 15000 });
   const projectId = (await win.evaluate(() => window.kaka.projects.list()))[0].id;
+  const workspaceRoot=fixturePaths.projects;
   const disk = await win.evaluate(({ id }) => window.kaka.projects.read({ id, path: 'index.html' }), { id: projectId });
   test('云端网关收到真实豆包流式响应后，Hermes 实际调用 write_file 写出作品文件', disk.content === PAGE && disk.content.includes('豆包大模型'), `${projectId}/index.html · ${Buffer.byteLength(disk.content)} bytes`);
   await win.locator('.km-stage-tabs button', { hasText: '对话' }).click();
@@ -341,8 +344,12 @@ try {
     await win.waitForFunction(() => document.querySelector('.km-media-result-meta')?.innerText.includes('已保存：assets/generated-'), null, { timeout: 10000 });
     const meta = (await modal.locator('.km-media-result-meta').innerText()).replace(/\n/g, ' ');
     const relative = meta.match(/已保存：(assets\/generated-[A-Za-z0-9_.-]+)/)?.[1] || '';
-    const diskFile = path.join(dataDir, 'projects', projectId, relative);
-    const bytes = relative && fs.existsSync(diskFile) ? fs.readFileSync(diskFile) : Buffer.alloc(0);
+    const diskFile = path.join(workspaceRoot, projectId, relative);
+    const bytes = relative && fs.existsSync(diskFile) ? (() => {
+      const realFile = fs.realpathSync(diskFile);
+      if (!realFile.startsWith(workspaceRoot + path.sep)) throw new Error('已生成媒体文件不在当前账号的隔离工作区内');
+      return fs.readFileSync(realFile);
+    })() : Buffer.alloc(0);
     const fixture = kind === 'image' ? SAMPLE.png : kind === 'audio' ? SAMPLE.mp3 : SAMPLE.mp4;
     await shot(`05-desktop-${label}-result`);
     const previewSelector = kind === 'image' ? '.km-media-image' : kind === 'video' ? '.km-media-video' : '.km-media-audio';
@@ -382,7 +389,8 @@ try {
 
   const filesToScan = [];
   const walk = (dir) => { for (const ent of fs.readdirSync(dir, { withFileTypes: true })) { const p = path.join(dir, ent.name); if (ent.isDirectory()) walk(p); else if (/\.(json|yaml|yml|log|txt)$/.test(ent.name) && fs.statSync(p).size < 2e6) filesToScan.push(p); } };
-  walk(path.join(dataDir, 'hermes-home'));
+  walk(fixturePaths.hermesHome);
+  for(const pref of [fixturePaths.modelPreference,fixturePaths.reasoningPreference]) if(fs.existsSync(pref))filesToScan.push(pref);
   const leaked = filesToScan.filter((f) => fs.readFileSync(f, 'utf8').includes(TEST_KEY));
   const bodyText = await win.locator('body').innerText();
   test('豆包 Key 不下发桌面，配置、日志、页面均不泄露', leaked.length === 0 && !bodyText.includes(TEST_KEY), `scanned=${filesToScan.length}`);

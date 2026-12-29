@@ -97,12 +97,13 @@ export default function App() {
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const toastTimer = useRef(null);
   function resetSession(message='') {
-    sessionRef.current=null;setSession(null);setAuthNotice(message);setPage('workspace');setProjects([]);setCurrentId(null);setOpenRequest(null);setNewSessionNonce(0);setUserMenuOpen(false);setAboutOpen(false);setToast(null);
+    sessionRef.current=null;setSession(null);setAuthNotice(message);setInfo(old=>old?{...old,paths:{...old.paths,projects:null}}:old);setPage('workspace');setProjects([]);setCurrentId(null);setOpenRequest(null);setNewSessionNonce(0);setUserMenuOpen(false);setAboutOpen(false);setToast(null);
   }
   function adoptSession(reply,{login=false}={}) {
     const next=normalizeSession(reply);
     if(!next)return false;
     sessionRef.current=next;setSession(next);setAuthNotice('');
+    if(reply.storage)setInfo(old=>old?{...old,paths:{...old.paths,projects:reply.storage.projects||null},legacy_projects_pending:Boolean(reply.storage.legacy_projects_pending)}:old);
     if(login)setPage(firstPage(desktopAccess(next)));
     else setPage(old=>desktopAccess(next)[old]===true?old:firstPage(desktopAccess(next)));
     return true;
@@ -244,6 +245,7 @@ export default function App() {
             <div className="km-brand-copy"><div className="km-brand-name">咔咔创客</div><div className="km-brand-slogan">跟阿飞一起做出游戏和动画</div></div>
           </div>
           <div className="km-hi">Hi，{user.name || '小创客'}！一起创作吧！</div>
+          {info?.legacy_projects_pending&&access.workspace&&<div role="status" className="km-hi" title="历史共同目录保留，需获得明确授权后才可迁移到账号">历史本机作品待授权迁移，原文件未动。</div>}
 
           <nav className="km-sidenav" aria-label="主导航">
             {access.workspace&&<button type="button" className="km-side-new" onClick={() => { setPage('workspace'); setNewSessionNonce((v) => v + 1); setUserMenuOpen(false); }} title="新建会话（⌘N）">
@@ -341,7 +343,7 @@ export default function App() {
               <div><small>运行模式</small><b>{modeLabel}</b></div>
               <div><small>云端服务地址</small><b className="mono">{info?.apiBase}</b></div>
               <div className="span2"><small>当前账号</small><b>{user.name} · {roleLabel}{session.org?.name ? ` · ${session.org.name}` : ''}</b></div>
-              <div className="span2"><small>本机作品目录</small><b className="mono path">{info?.paths?.projects || '—'}</b></div>
+              <div className="span2"><small>当前账号专属本机作品目录</small><b className="mono path">{info?.paths?.projects || '—'}</b>{info?.legacy_projects_pending&&<small>历史共同目录已原样保留，须经授权确认归属后另行迁移。</small>}</div>
             </div>
             <div className="about-engine-note">
               <b><Icon name="cpu" size={14} /> 本机引擎如何工作</b>
@@ -358,7 +360,7 @@ export default function App() {
               )}
             </div>
             <div className="about-foot">
-              <button type="button" className="ghost-btn" onClick={() => { k.app.openProjectsDir(); notify('已经帮你打开本机作品文件夹', 'info'); }}><Icon name="folder" size={15} />打开作品文件夹</button>
+              {access.workspace&&<button type="button" className="ghost-btn" onClick={async()=>{try{const r=await k.app.openProjectsDir();notify(r?.ok?'已打开当前账号专属作品文件夹':(r?.error||'无法打开作品文件夹'),r?.ok?'info':'error');}catch(e){notify(e.message||'无法打开作品文件夹','error');}}}><Icon name="folder" size={15}/>打开作品文件夹</button>}
               <span>仅站内社区 · 不提供对外分享站 · © 2026 KAKA MAKER</span>
             </div>
           </div>

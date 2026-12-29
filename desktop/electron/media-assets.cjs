@@ -134,12 +134,13 @@ function saveMediaAsset(projectDir, kind, asset, now = new Date()) {
   if (!asset || !Buffer.isBuffer(asset.buffer)) throw new Error('没有可保存的媒体数据');
   const checked = validateBytes(kind, asset.mime, asset.buffer);
   const dir = path.join(projectDir, 'assets');
-  fs.mkdirSync(dir, { recursive: true });
+  fs.mkdirSync(dir,{recursive:true,mode:0o700});
+  const st=fs.lstatSync(dir);if(st.isSymbolicLink()||!st.isDirectory())throw new Error('素材目录不能是链接或非目录');
   const stamp = now.toISOString().replace(/[-:.TZ]/g, '').slice(0, 14);
   const name = `generated-${kind}-${stamp}-${crypto.randomBytes(4).toString('hex')}.${checked.ext}`;
   const abs = path.join(dir, name);
-  const tmp = `${abs}.kaka-tmp-${process.pid}`;
-  fs.writeFileSync(tmp, asset.buffer);
+  const tmp = `${abs}.kaka-tmp-${crypto.randomBytes(12).toString('hex')}`;
+  fs.writeFileSync(tmp,asset.buffer,{flag:'wx',mode:0o600});
   try { fs.renameSync(tmp, abs); } catch (e) { try { fs.rmSync(tmp, { force: true }); } catch { /* ignore */ } throw e; }
   return { path: `assets/${name}`, size: asset.buffer.length, mime: asset.mime };
 }

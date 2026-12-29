@@ -10,6 +10,7 @@ const { HermesRuntime } = require('./hermes-runtime.cjs');
 const { RuntimeBootstrap } = require('./runtime-bootstrap.cjs');
 const { decodeMediaDataUrl, downloadMediaUrl, saveMediaAsset } = require('./media-assets.cjs');
 const { capabilitiesFromMe, identityValid, desktopAllowed, sessionFailure } = require('./session-policy.cjs');
+const {accountStorage,safeAccountPath,assertCleanTree,anonymousRuntime,legacyProjectsPresent}=require('./account-storage.cjs');
 
 const APP_ROOT = path.join(__dirname, '..');
 const RENDERER_DIST = path.join(APP_ROOT, 'dist');
@@ -49,7 +50,8 @@ const engineRootDir = () => process.env.KAKA_ENGINE_ROOT || (app.isPackaged ? (a
 
 let mainWindow = null;
 let userData = '';
-let projectsRoot = '';
+let projectsRoot = null;
+let activeAccount=null;
 let session = { token: null, user: null, org: null };
 let sessionVerified = false;
 let sessionEpoch=0;
@@ -70,10 +72,30 @@ function safeProjectId(id) {
   if (typeof id !== 'string' || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(id)) throw new Error('非法的项目标识');
   return id;
 }
+function projectPath(target,{mustExist=false}={}) {
+  if(!activeAccount||!projectsRoot)throw new Error('当前无已验证的本机账号目录');
+  return safeAccountPath(activeAccount,target,{mustExist});
+}
 function projectDir(id) {
-  const dir = path.join(projectsRoot, safeProjectId(id));
-  if (!dir.startsWith(projectsRoot + path.sep)) throw new Error('非法的项目路径');
-  return dir;
+  if(!activeAccount||!projectsRoot)throw new Error('当前无已验证的本机账号目录');
+  projectPath(projectsRoot,{mustExist:true});
+  return projectPath(path.join(projectsRoot,safeProjectId(id)));
+}
+function requireExistingProject(id) {
+  const meta=readMeta(id);
+  if(!meta)throw new Error('项目不存在或已被删除');
+  return meta;
+}
+function storageSummary(){
+  let current=null;
+  if(activeAccount&&projectsRoot&&signedIn('work.read')){
+    try{current=projectPath(projectsRoot,{mustExist:true});}catch{/* 不公开无效账号目录 */}
+  }
+  return {projects:current,legacy_projects_pending:legacyProjectsPresent(userData)};
+}
+function runtimeUserData(){
+  const storage=activeAccount||anonymousRuntime(userData);
+  return assertCleanTree(storage,storage.runtime);
 }
 function safeRel(rel) {
   const raw = String(rel ?? '').replace(/\\/g, '/').trim();
@@ -86,12 +108,11 @@ function safeRel(rel) {
 function resolveIn(base, rel) {
   const abs = path.resolve(base, ...rel.split('/'));
   if (abs !== base && !abs.startsWith(base + path.sep)) throw new Error('文件不能越出当前项目目录');
-  return abs;
+  return projectPath(abs);
 }
 function atomicWrite(abs, content) {
-  const tmp = `${abs}.kaka-tmp-${process.pid}`;
-  fs.writeFileSync(tmp, content);
-  try { fs.renameSync(tmp, abs); } catch (e) { try { fs.rmSync(tmp, { force: true }); } catch { /* ignore */ } throw e; }
+  const tmp=`${abs}.kaka-tmp-${crypto.randomBytes(12).toString('hex')}`;
+  try { fs.writeFileSync(tmp,content,{flag:'wx',mode:0o600});fs.renameSync(tmp,abs); }catch(e){try{fs.rmSync(tmp,{force:true});}catch{/* ignore */}throw e;}
 }
 function mimeOf(file) {
   const ext = path.extname(file).toLowerCase();
@@ -106,17 +127,20 @@ function mimeOf(file) {
 }
 
 // ---------------------------------------------------------------------------
-// 项目存储（全部在 userData/projects 下）
+// 项目存储（只允许经 /me 确认的服务器、机构、账号对应根；旧共同目录不读取、不迁移）
 // ---------------------------------------------------------------------------
 const nowIso = () => new Date().toISOString();
 function readMeta(id) {
-  const file = path.join(projectDir(id), 'meta.json');
-  try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; }
+  const file=projectPath(path.join(projectDir(id),'meta.json'));
+  try {
+    const meta=JSON.parse(fs.readFileSync(file,'utf8'));
+    return meta&&meta.id===id?meta:null;
+  }catch{return null;}
 }
 function writeMeta(id, meta) {
   const dir = projectDir(id);
   fs.mkdirSync(dir, { recursive: true });
-  atomicWrite(path.join(dir, 'meta.json'), JSON.stringify(meta, null, 2));
+  atomicWrite(projectPath(path.join(dir,'meta.json')),JSON.stringify(meta,null,2));
   return meta;
 }
 function listProjectFiles(id) {
@@ -125,15 +149,14 @@ function listProjectFiles(id) {
   const walk = (dir, prefix = '', depth = 0) => {
     if (depth > 6) return;
     let entries = [];
-    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    try { entries=fs.readdirSync(projectPath(dir,{mustExist:true}),{withFileTypes:true}); } catch { return; }
     for (const entry of entries) {
       if (entry.name.startsWith('.') || entry.name.endsWith('.kaka-tmp')) continue;
       const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
       if (['meta.json', 'chats.json'].includes(rel)) continue;
       if (entry.isDirectory()) walk(path.join(dir, entry.name), rel, depth + 1);
-      else if (entry.isFile()) {
-        let size = 0; try { size = fs.statSync(path.join(dir, entry.name)).size; } catch { /* ignore */ }
-        out.push({ path: rel, size });
+      else if(entry.isFile()){
+        try{const size=fs.statSync(projectPath(path.join(dir,entry.name),{mustExist:true})).size;out.push({path:rel,size});}catch{/* 跳过链接和无效文件 */}
       }
     }
   };
@@ -189,11 +212,10 @@ function moveProjectFileToTrash(id, rel) {
   const abs = resolveIn(root, rel);
   const lst = fs.lstatSync(abs);
   if (!lst.isFile() || lst.isSymbolicLink()) throw new Error('只能删除工作区里的单个普通文件');
-  const trash = path.join(userData, '.trash', 'files');
-  fs.mkdirSync(trash, { recursive: true });
-  const dest = path.join(trash, `${id}-${Date.now()}-${path.basename(abs)}`);
-  try { fs.renameSync(abs, dest); }
-  catch { fs.copyFileSync(abs, dest); fs.unlinkSync(abs); }
+  const trash=projectPath(path.join(activeAccount.trash,'files'));
+  fs.mkdirSync(trash,{recursive:true,mode:0o700});
+  const dest=projectPath(path.join(trash,`${id}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}-${path.basename(abs)}`));
+  fs.renameSync(abs,dest);
   let parent = path.dirname(abs);
   while (parent !== root && parent.startsWith(root + path.sep)) {
     try { if (fs.readdirSync(parent).length !== 0) break; fs.rmdirSync(parent); } catch { break; }
@@ -202,23 +224,25 @@ function moveProjectFileToTrash(id, rel) {
   return { ok: true, path: rel, trashed: true };
 }
 function readChats(id) {
+  const file=projectPath(path.join(projectDir(id),'chats.json'));
   try {
-    const list = JSON.parse(fs.readFileSync(path.join(projectDir(id), 'chats.json'), 'utf8'));
+    const list=JSON.parse(fs.readFileSync(file,'utf8'));
     return Array.isArray(list) ? list : [];
   } catch { return []; }
 }
 function moveProjectToTrash(id) {
   const dir = projectDir(id);
-  if (!fs.existsSync(dir)) return { ok: true };
-  const trash = path.join(userData, '.trash');
-  fs.mkdirSync(trash, { recursive: true });
-  const dest = path.join(trash, `${id}-${Date.now()}`);
-  try { fs.renameSync(dir, dest); } catch { fs.rmSync(dir, { recursive: true, force: true }); return { ok: true }; }
-  // 只保留最近 20 个回收站副本
-  try {
-    const items = fs.readdirSync(trash).map(n => path.join(trash, n)).sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs);
-    for (const old of items.slice(20)) fs.rmSync(old, { recursive: true, force: true });
-  } catch { /* ignore */ }
+  requireExistingProject(id);
+  const trash=projectPath(path.join(activeAccount.trash,'projects'));
+  fs.mkdirSync(trash,{recursive:true,mode:0o700});
+  const dest=projectPath(path.join(trash,`${id}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}`));
+  // 同一账号内移动，失败则保留源目录，不以删除作为兜底。
+  fs.renameSync(dir,dest);
+  // 保持原来最近20个项目回收副本的规则，仅处理当前账号路径。
+  try{
+    const items=fs.readdirSync(trash,{withFileTypes:true}).filter(x=>x.isDirectory()).map(x=>projectPath(path.join(trash,x.name))).sort((a,b)=>fs.lstatSync(b).mtimeMs-fs.lstatSync(a).mtimeMs);
+    for(const old of items.slice(20))fs.rmSync(projectPath(old),{recursive:true,force:true});
+  }catch{/* 不影响已完成的移动 */}
   return { ok: true };
 }
 
@@ -245,6 +269,7 @@ function restoreSession() {
 }
 function clearSession() {
   sessionVerified = false;
+  activeAccount=null;projectsRoot=null;
   sessionEpoch+=1;stopProjectRunsForProject(null);
   session = { token: null, user: null, org: null };
   cloudModelCatalog = localModelCatalog('signed-out');
@@ -268,7 +293,8 @@ function signedIn(capability) {
   return sessionVerified && desktopAllowed(session.user,session.org,capability);
 }
 function requireProject(...caps){
-  if (!caps.every(cap=>signedIn(cap))) throw new Error('当前账号没有本机作品访问权限，请重新登录或联系机构管理员。');
+  if(!activeAccount||!projectsRoot||!caps.every(cap=>signedIn(cap)))throw new Error('当前账号没有本机作品访问权限，请重新登录或联系机构管理员。');
+  projectPath(projectsRoot,{mustExist:true});
 }
 function ensureSameSession(epoch,...caps){
   if(epoch!==sessionEpoch)throw new Error('登录会话已变更，已停止操作。');
@@ -278,8 +304,13 @@ function changedSession(){return {ok:false,status:409,error:{message:'登录会�
 function aiDenied() { return {ok:false,code:'forbidden',error:'当前账号没有 AI 创作权限，或登录状态已失效。'}; }
 function applyVerifiedMe(me) {
   if (!identityValid(me?.user,me?.org||null)) return false;
-  const capabilities=capabilitiesFromMe(me);
-  session.user={...me.user,capabilities}; session.org=me.org||null; sessionVerified=true;
+  const capabilities=capabilitiesFromMe(me),nextUser={...me.user,capabilities},nextOrg=me.org||null;
+  let nextStorage=null;
+  try{nextStorage=accountStorage(userData,API_BASE,nextUser,nextOrg);}catch{return false;}
+  if(nextUser.role!=='platform_admin'&&!nextStorage)return false;
+  if(sessionVerified&&((activeAccount?.root||null)!==(nextStorage?.root||null)))return false;
+  activeAccount=sessionVerified&&activeAccount?.root===nextStorage?.root?activeAccount:nextStorage;projectsRoot=activeAccount?.projects||null;
+  session.user=nextUser;session.org=nextOrg;sessionVerified=true;
   if(!signedIn('work.manage'))stopProjectRunsForProject(null);
   return true;
 }
@@ -393,7 +424,7 @@ function normalizeCloudModelCatalog(raw, source = 'cloud') {
   };
 }
 
-function modelPreferenceFile() { return path.join(userData, 'model-preference.json'); }
+function modelPreferenceFile(){if(!activeAccount)throw new Error('无当前账号目录');return projectPath(path.join(activeAccount.root,'model-preference.json'));}
 function loadPreferredModel() {
   try {
     const obj = JSON.parse(fs.readFileSync(modelPreferenceFile(), 'utf8'));
@@ -418,7 +449,7 @@ function normalizeReasoningPreference(value) {
   return { thinking: obj.thinking !== false, effort: REASONING_EFFORTS.includes(effort) ? effort : DEFAULT_REASONING.effort };
 }
 
-function reasoningPreferenceFile() { return path.join(userData, 'reasoning-preference.json'); }
+function reasoningPreferenceFile(){if(!activeAccount)throw new Error('无当前账号目录');return projectPath(path.join(activeAccount.root,'reasoning-preference.json'));}
 function loadReasoningPreferences() {
   try {
     const obj = JSON.parse(fs.readFileSync(reasoningPreferenceFile(), 'utf8'));
@@ -595,12 +626,13 @@ function initRuntimePipeline() {
   pipelinePromise = (async () => {
     try {
       const devDirect = !app.isPackaged && process.env.KAKA_FORCE_BOOTSTRAP !== '1';
+      const runtimeHome=runtimeUserData();
       if (devDirect) {
         activeRuntimeEnv = null;
         const modelConfig = effectiveModelConfig();
         appliedModelSignature = runtimeSignature(modelConfig);
         hermesRuntime = new HermesRuntime({
-          app, engineRoot: DEV_ENGINE_ROOT, overlayDir: path.join(DEV_ENGINE_ROOT, 'kaka'), userData,
+          app, engineRoot: DEV_ENGINE_ROOT, overlayDir: path.join(DEV_ENGINE_ROOT, 'kaka'), userData:runtimeHome,
           modelConfig,
           onEvent: emitCurrent, log: (line) => { if (runtimeVerbose()) console.log(`[kaka-engine] ${line}`); },
         });
@@ -617,7 +649,7 @@ function initRuntimePipeline() {
       hermesRuntime = new HermesRuntime({
         app, engineRoot: result.env.engineRoot, overlayDir: path.join(result.env.engineRoot, 'kaka'),
         pythonPath: result.env.python, sitePackages: result.env.sitePackages, runtimeRoot: result.env.root,
-        userData, modelConfig, onEvent: emitCurrent, log: (line) => { if (runtimeVerbose()) console.log(`[kaka-engine] ${line}`); },
+        userData:runtimeHome, modelConfig, onEvent: emitCurrent, log: (line) => { if (runtimeVerbose()) console.log(`[kaka-engine] ${line}`); },
       });
       await hermesRuntime.start();
     } catch (e) {
@@ -672,18 +704,17 @@ function registerIpc() {
       engineVersion: `Hermes ${engine.version}`, mode: engine.mode, engineModeLabel: engine.modeLabel,
       engineCommit: brandMeta.fork_commit_full || brandMeta.fork_commit || '73ebbb3',
       apiBase: API_BASE, isPackaged: app.isPackaged, platform: process.platform,
-      paths: { projects: projectsRoot, engine: activeRuntimeEnv?.root || engineRootDir() }, shareSite: false,
+      paths: { projects: storageSummary().projects, engine: activeRuntimeEnv?.root || engineRootDir() }, legacy_projects_pending:storageSummary().legacy_projects_pending, shareSite: false,
       engineOnline: engine.state === 'ready' && engine.ready, engine,
     };
   });
   ipcMain.handle('app:update-info', () => readUpdateInfo());
-  ipcMain.handle('app:open-projects-dir', async () => { try { requireProject('work.manage'); await shell.openPath(projectsRoot); return { ok: true }; } catch (e) { return { ok: false, error: e.message }; } });
+  ipcMain.handle('app:open-projects-dir', async () => { try { requireProject('work.manage'); await shell.openPath(projectPath(projectsRoot,{mustExist:true})); return { ok: true }; } catch (e) { return { ok: false, error: e.message }; } });
   ipcMain.handle('app:show-item', (_e, rel) => {
     try { requireProject('work.manage');
       const r = safeRel(rel);
-      const abs = path.resolve(projectsRoot, '..');
-      if (r !== 'projects') return { ok: false };
-      shell.openPath(abs);
+      if(r!=='projects')return {ok:false};
+      shell.openPath(projectPath(projectsRoot,{mustExist:true}));
       return { ok: true };
     } catch { return { ok: false }; }
   });
@@ -716,7 +747,7 @@ function registerIpc() {
     try{await applyModelRouting({forceRestart:true});}catch{/* 模型服务异常不阻止其他功能 */}
     if(!current()||session.token!==token||!sessionVerified)return changedSession();
     const selected=effectiveModelConfig();
-    return {ok:true,user:session.user,org:session.org,capabilities:session.user.capabilities,session_epoch:epoch,mode:selected.mode,model:selected.id,modelLabel:realModelLabel(selected)};
+    return {ok:true,user:session.user,org:session.org,capabilities:session.user.capabilities,session_epoch:epoch,storage:storageSummary(),mode:selected.mode,model:selected.id,modelLabel:realModelLabel(selected)};
   });
   ipcMain.handle('auth:me', async () => {
     const token=session.token,epoch=sessionEpoch,operation=authOperation;
@@ -736,7 +767,7 @@ function registerIpc() {
       try{await applyModelRouting({forceRestart:true});}catch{/* 模型服务异常不阻止其他功能 */}
     }
     if(!current()||!sessionVerified)return changedSession();
-    return {ok:true,user:session.user,org:session.org,capabilities:session.user.capabilities,session_epoch:epoch};
+    return {ok:true,user:session.user,org:session.org,capabilities:session.user.capabilities,session_epoch:epoch,storage:storageSummary()};
   });
   ipcMain.handle('auth:logout', async () => {
     const oldToken=session.token;
@@ -759,11 +790,9 @@ function registerIpc() {
     requireProject('work.read');
     const list = [];
     try {
-      for (const entry of fs.readdirSync(projectsRoot, { withFileTypes: true })) {
+      for (const entry of fs.readdirSync(projectPath(projectsRoot,{mustExist:true}), { withFileTypes: true })) {
         if (!entry.isDirectory() || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(entry.name)) continue;
-        const meta = readMeta(entry.name);
-        if (!meta) continue;
-        list.push({ ...meta, files: listProjectFiles(entry.name).map(f => f.path) });
+        try{const meta=readMeta(entry.name);if(meta)list.push({...meta,files:listProjectFiles(entry.name).map(f=>f.path)});}catch{/* 跳过不安全的项目路径 */}
       }
     } catch { /* empty */ }
     return list.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
@@ -776,7 +805,7 @@ function registerIpc() {
     const meta = { id, title: clean, createdAt: ts, updatedAt: ts, cloudWorkId: null, cloudRevision: 0, cloudStatus: 'local' };
     const dir = projectDir(id); fs.mkdirSync(dir, { recursive: true });
     writeMeta(id, meta);
-    fs.writeFileSync(path.join(dir, 'chats.json'), '[]');
+    atomicWrite(projectPath(path.join(dir,'chats.json')),'[]');
     return { meta, messages: [], files: [] };
   });
   ipcMain.handle('projects:get', (_e, { id } = {}) => {
@@ -795,17 +824,19 @@ function registerIpc() {
   ipcMain.handle('projects:delete', async (_e, { id } = {}) => {
     requireProject('work.manage');
     const epoch=sessionEpoch;
-    safeProjectId(id);
+    safeProjectId(id);requireExistingProject(id);
     stopProjectRunsForProject(id);
-    if (hermesRuntime) {
-      if (hermesRuntime.active && hermesRuntime.active.projectId === id) await hermesRuntime.interrupt();
-      hermesRuntime.forgetProject(id);
+    const runtime=hermesRuntime;
+    if (runtime) {
+      if (runtime.active && runtime.active.projectId === id) await runtime.interrupt();
+      ensureSameSession(epoch,'work.manage');
+      if(hermesRuntime===runtime)runtime.forgetProject(id);
     }
     ensureSameSession(epoch,'work.manage');
     moveProjectToTrash(id);
     return { ok: true };
   });
-  ipcMain.handle('projects:files', (_e, { id } = {}) => {requireProject('work.read');return listProjectFiles(safeProjectId(id));});
+  ipcMain.handle('projects:files', (_e, { id } = {}) => {requireProject('work.read');requireExistingProject(id);return listProjectFiles(safeProjectId(id));});
   ipcMain.handle('projects:delete-file', (_e, { id, path: rel } = {}) => {
     requireProject('work.manage');
     const rid = safeProjectId(id); const meta = readMeta(rid); if (!meta) throw new Error('项目不存在或已被删除');
@@ -818,7 +849,7 @@ function registerIpc() {
   });
   ipcMain.handle('projects:run-file', (_e, { id, path: rel, runId } = {}) => {
     requireProject('work.manage');
-    const rid = safeProjectId(id); const r = safeRel(rel);
+    const rid = safeProjectId(id);requireExistingProject(rid);const r=safeRel(rel);
     if (!/\.py$/i.test(r)) throw new Error('目前支持在内置终端直接运行 Python（.py）文件');
     if (!/^[A-Za-z0-9_-]{12,100}$/.test(String(runId || ''))) throw new Error('非法的运行任务标识');
     if (projectRuns.has(runId)) throw new Error('这个运行任务已经存在');
@@ -827,10 +858,11 @@ function registerIpc() {
     if (!fs.existsSync(abs)) throw new Error('文件不存在，可能已经从工作区删除');
     const realRoot = fs.realpathSync(root); const realAbs = fs.realpathSync(abs);
     if (!realAbs.startsWith(realRoot + path.sep) || !fs.statSync(realAbs).isFile()) throw new Error('只能运行当前工作区内的 Python 文件');
+    const home=runtimeUserData();
     const py = pythonForProjectRun();
     const env = {
       PATH: process.env.PATH || '/usr/bin:/bin:/usr/sbin:/sbin',
-      HOME: process.env.HOME || app.getPath('home'), TMPDIR: process.env.TMPDIR || '/tmp',
+      HOME: home, TMPDIR: process.env.TMPDIR || '/tmp',
       LANG: process.env.LANG || 'zh_CN.UTF-8', LC_ALL: process.env.LC_ALL || process.env.LANG || 'zh_CN.UTF-8',
       PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1', PYTHONUNBUFFERED: '1', PYTHONDONTWRITEBYTECODE: '1',
       PYTHONNOUSERSITE: '1', TERM: 'dumb', NO_COLOR: '1',
@@ -891,7 +923,7 @@ function registerIpc() {
   });
   ipcMain.handle('projects:read', (_e, { id, path: rel } = {}) => {
     requireProject('work.read');
-    const rid = safeProjectId(id); const r = safeRel(rel); const abs = resolveIn(projectDir(rid), r);
+    const rid=safeProjectId(id);requireExistingProject(rid);const r=safeRel(rel);const abs=resolveIn(projectDir(rid),r);
     const stat = fs.statSync(abs);
     if (stat.size > 2 * 1024 * 1024) throw new Error('文件超过 2MB，编辑器暂不支持打开这么大的文件');
     return { path: r, content: fs.readFileSync(abs, 'utf8'), size: stat.size };
@@ -914,9 +946,11 @@ function registerIpc() {
     const epoch=sessionEpoch;
     const asset = url.startsWith('data:') ? decodeMediaDataUrl(kind, url) : await downloadMediaUrl(kind, url);
     ensureSameSession(epoch,'work.manage','ai.use');
-    const saved = saveMediaAsset(projectDir(rid), kind, asset);
-    meta.updatedAt = nowIso(); writeMeta(rid, meta);
-    return { ok: true, ...saved, updatedAt: meta.updatedAt };
+    const currentMeta=requireExistingProject(rid);
+    const root=projectDir(rid);projectPath(path.join(root,'assets'));
+    const saved=saveMediaAsset(root,kind,asset);
+    currentMeta.updatedAt=nowIso();writeMeta(rid,currentMeta);
+    return {ok:true,...saved,updatedAt:currentMeta.updatedAt};
   });
   ipcMain.handle('projects:mkdir', (_e, { id, path: rel } = {}) => {
     requireProject('work.manage');
@@ -932,7 +966,7 @@ function registerIpc() {
     const clean = (Array.isArray(messages) ? messages : []).slice(-200).map((m) => ({
       role: m.role === 'user' ? 'user' : 'assistant', content: String(m.content || '').slice(0, 20000), at: typeof m.at === 'string' ? m.at : nowIso(),
     }));
-    atomicWrite(path.join(projectDir(rid), 'chats.json'), JSON.stringify(clean, null, 2));
+    atomicWrite(projectPath(path.join(projectDir(rid),'chats.json')),JSON.stringify(clean,null,2));
     meta.updatedAt = nowIso(); writeMeta(rid, meta);
     return { ok: true, updatedAt: meta.updatedAt };
   });
@@ -949,7 +983,7 @@ function registerIpc() {
   ipcMain.handle('projects:read-snapshot', (_e, { id } = {}) => {
     requireProject('work.read','work.manage');
     // 读取一个项目里适合上传的文本文件（<=8MB/个，总计<=24MB）
-    const rid = safeProjectId(id); const root = projectDir(rid);
+    const rid=safeProjectId(id);requireExistingProject(rid);const root=projectDir(rid);
     const files = []; let total = 0;
     for (const f of listProjectFiles(rid)) {
       const abs = resolveIn(root, f.path); const stat = fs.statSync(abs);
@@ -974,7 +1008,8 @@ function registerIpc() {
         return { ok: false, code: 'runtime_not_ready', error: s.error || '本机 Hermes 运行环境还在准备中，请稍候再试。' };
       }
       const runtime=hermesRuntime,epoch=sessionEpoch;
-      const result=await runtime.submit({projectId:rid,projectPath:projectDir(rid),title:meta.title,text:instruction});
+      const workdir=assertCleanTree(activeAccount,projectDir(rid));
+      const result=await runtime.submit({projectId:rid,projectPath:workdir,title:meta.title,text:instruction});
       if(epoch!==sessionEpoch||runtime!==hermesRuntime||!signedIn('ai.use')||!signedIn('work.manage')){
         if(result?.taskId)runtime.interrupt(result.taskId).catch(()=>{});
         return {ok:false,code:'session_changed',error:'会话已变更，旧创作任务已停止。'};
@@ -1074,20 +1109,21 @@ function registerProjectProtocol() {
   protocol.handle('kaka', async (request) => {
     const epoch=sessionEpoch;
     const denied=()=>new Response('当前账号无权访问本机作品',{status:403,headers:{'Cache-Control':'no-store','Content-Type':'text/plain; charset=utf-8'}});
-    if(!signedIn('work.read'))return denied();
+    if(!signedIn('work.read')||!['GET','HEAD'].includes(request.method))return denied();
     try {
       const u = new URL(request.url);
-      const id = safeProjectId(u.hostname);
+      const id=safeProjectId(u.hostname);requireExistingProject(id);
       let rel; try { rel = decodeURIComponent(u.pathname || '/index.html'); } catch { rel = '/index.html'; }
       rel = rel.replace(/^\/+/, '') || 'index.html';
       const norm = path.posix.normalize(rel);
       if (norm === '..' || norm.startsWith('../') || norm.startsWith('/') || ['meta.json', 'chats.json'].includes(norm)) throw new Error('denied');
-      const abs = resolveIn(projectDir(id), norm);
+      const storage=activeAccount,root=projectDir(id),abs=resolveIn(root,norm);
       if (!fs.existsSync(abs)) return new Response('还没有这个文件，先和阿飞一起做一个吧。', { status: 404, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
-      const realRoot=await fsp.realpath(projectDir(id));const realAbs=await fsp.realpath(abs);
+      const realRoot=await fsp.realpath(root);const realAbs=await fsp.realpath(abs);
       if(!realAbs.startsWith(realRoot+path.sep))return denied();
       const stat = await fsp.stat(realAbs);
-      if(epoch!==sessionEpoch||!signedIn('work.read'))return denied();
+      if(epoch!==sessionEpoch||storage!==activeAccount||!signedIn('work.read'))return denied();
+      safeAccountPath(storage,realAbs,{mustExist:true});
       if (!stat.isFile()) return new Response('文件不存在', { status: 404, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
       const headers = { 'Content-Type': mimeOf(abs), 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
       const range = request.headers.get('range') || '';
@@ -1103,13 +1139,14 @@ function registerProjectProtocol() {
           start = Number(match[1]); end = match[2] ? Math.min(stat.size - 1, Number(match[2])) : stat.size - 1;
         }
         if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || start >= stat.size || end < start) return new Response(null, { status: 416, headers: { ...headers, 'Content-Range': `bytes */${stat.size}` } });
-        const length = end - start + 1; const chunk = Buffer.alloc(length); const handle = await fsp.open(realAbs, 'r');
+        const length = end - start + 1; const chunk = Buffer.alloc(length); const handle=await fsp.open(realAbs,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW);
         try { await handle.read(chunk, 0, length, start); } finally { await handle.close(); }
         if(epoch!==sessionEpoch||!signedIn('work.read'))return denied();
         return new Response(chunk, { status: 206, headers: { ...headers, 'Content-Range': `bytes ${start}-${end}/${stat.size}`, 'Content-Length': String(length) } });
       }
       if (request.method === 'HEAD') return new Response(null, { status: 200, headers: { ...headers, 'Content-Length': String(stat.size) } });
-      const data = await fsp.readFile(realAbs);
+      const handle=await fsp.open(realAbs,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW);
+      let data;try{data=await handle.readFile();}finally{await handle.close();}
       if(epoch!==sessionEpoch||!signedIn('work.read'))return denied();
       return new Response(data, { status: 200, headers: { ...headers, 'Content-Length': String(data.length) } });
     } catch {
@@ -1152,8 +1189,7 @@ app.whenReady().then(async () => {
   try { app.setAboutPanelOptions({ applicationName: BRAND.name, applicationVersion: app.getVersion(), copyright: 'KAKA MAKER · 本机创意工作台' }); } catch { /* ignore */ }
   userData = app.getPath('userData');
   fs.mkdirSync(userData, { recursive: true });
-  projectsRoot = path.join(userData, 'projects');
-  fs.mkdirSync(projectsRoot, { recursive: true });
+  projectsRoot=null;activeAccount=null; // 旧共同目录只保留，直至经授权另行迁移。
   restoreSession();
   preferredModelId = loadPreferredModel();
   reasoningPreferences = loadReasoningPreferences();

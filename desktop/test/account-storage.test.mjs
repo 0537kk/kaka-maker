@@ -1,0 +1,47 @@
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {createRequire} from 'node:module';
+const require=createRequire(import.meta.url);
+const {accountStorage,serverIdentity,safeAccountPath,assertCleanTree,legacyProjectsPresent}=require('../electron/account-storage.cjs');
+const org={id:10,status:'active'};
+const user=(id,org_id=10)=>({id,org_id,role:'student',status:'active',capabilities:['work.read','work.manage','ai.use']});
+test('稳定账号路径按服务器/机构/用户隔离，旧目录从不认领迁移',t=>{
+ const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'kaka-account-storage-'));t.after(()=>fs.rmSync(tmp,{recursive:true,force:true}));
+ fs.mkdirSync(path.join(tmp,'projects'));fs.writeFileSync(path.join(tmp,'projects','legacy.txt'),'legacy');
+ const a=accountStorage(tmp,'https://SERVER.example:443/',user(1),org);
+ const again=accountStorage(tmp,'https://server.example',user(1),org);
+ const b=accountStorage(tmp,'https://server.example',user(2),org);
+ const tenant=accountStorage(tmp,'https://server.example',user(1,11),{id:11,status:'active'});
+ const server=accountStorage(tmp,'https://server2.example',user(1),org);
+ assert.equal(a.projects,again.projects);assert.notEqual(a.projects,b.projects);assert.notEqual(a.projects,tenant.projects);assert.notEqual(a.projects,server.projects);
+ assert.notEqual(a.runtime,b.runtime);assert.notEqual(a.trash,b.trash);
+ assert.match(a.projects,/accounts\/[0-9a-f]{64}\/org-10\/user-1\/projects$/);
+ assert.deepEqual(fs.readdirSync(a.projects),[]);
+ assert.equal(legacyProjectsPresent(tmp),true);assert.equal(fs.readFileSync(path.join(tmp,'projects','legacy.txt'),'utf8'),'legacy');
+ assert.equal(accountStorage(tmp,'https://server.example',{id:1,org_id:null,role:'platform_admin',status:'active',capabilities:['work.read']},null),null);
+ assert.equal(accountStorage(tmp,'https://server.example',user(1),{...org,status:'suspended'}),null);
+ assert.notEqual(serverIdentity('http://server.example'),serverIdentity('https://server.example'));
+ assert.throws(()=>serverIdentity('https://user:pass@server.example'),/服务地址/);
+});
+test('账号根、项目、文件与中间路径软链接/硬链接均不越界',t=>{
+ const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'kaka-account-links-'));t.after(()=>fs.rmSync(tmp,{recursive:true,force:true}));
+ const a=accountStorage(tmp,'https://server.example',user(1),org);
+ const b=accountStorage(tmp,'https://server.example',user(2),org);
+ const project=path.join(a.projects,'p-test');fs.mkdirSync(project);
+ const outside=path.join(b.projects,'private.txt');fs.writeFileSync(outside,'private');
+ fs.symlinkSync(b.projects,path.join(a.projects,'link-project'));
+ fs.symlinkSync(b.projects,path.join(project,'link-dir'));
+ fs.symlinkSync(outside,path.join(project,'link-file'));
+ fs.linkSync(outside,path.join(project,'hard-file'));
+ assert.throws(()=>safeAccountPath(a,b.projects),/越出/);
+ for(const dest of ['link-dir/private.txt','link-file','hard-file'])assert.throws(()=>safeAccountPath(a,path.join(project,dest)),/链接/);
+ assert.throws(()=>safeAccountPath(a,path.join(a.projects,'link-project','private.txt')),/链接/);
+ assert.throws(()=>assertCleanTree(a,project),/链接/);
+ assert.equal(safeAccountPath(a,path.join(project,'new','file.txt')),path.join(project,'new','file.txt'));
+ fs.renameSync(a.projects,path.join(a.root,'old-projects'));fs.symlinkSync(b.projects,a.projects);
+ assert.throws(()=>safeAccountPath(a,path.join(a.projects,'private.txt')),/链接/);
+});

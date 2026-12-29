@@ -1,0 +1,180 @@
+#!/usr/bin/env node
+// Real current-source Electron IPC isolation check. Does not require an installed Hermes
+// runtime or generate media. Build renderer first, then:
+// node desktop/scripts/e2e-account-isolation.mjs
+// Uses only an isolated SQLite API on an ephemeral loopback port and temporary userData/HOME.
+// The synthetic API removes ai.use so model services cannot be contacted by this test.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import http from 'node:http';
+import crypto from 'node:crypto';
+import {createRequire} from 'node:module';
+import {fileURLToPath} from 'node:url';
+
+const desktop=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
+const require=createRequire(import.meta.url);
+const {_electron:electron}=require('../../admin-web/node_modules/playwright-core');
+const exe=path.join(desktop,'node_modules','electron','dist','Electron.app','Contents','MacOS','Electron');
+assert.ok(fs.existsSync(exe),'Current-source Electron executable is unavailable');
+assert.ok(fs.existsSync(path.join(desktop,'dist','index.html')),'Build desktop renderer first');
+const temp=fs.mkdtempSync('/tmp/kaka-account-isolation-');
+const userData=path.join(temp,'userdata'), cloudData=path.join(temp,'cloud'), home=path.join(temp,'home'), tmp=path.join(temp,'tmp');
+for(const dir of [userData,cloudData,home,tmp])fs.mkdirSync(dir,{recursive:true});
+process.env.NODE_ENV='test';
+process.env.KAKA_DATA_DIR=cloudData;
+process.env.KAKA_DB=path.join(cloudData,'rbac.sqlite');
+process.env.KAKA_JWT_SECRET=crypto.randomBytes(32).toString('hex');
+process.env.KAKA_TOKEN_TTL='3600';
+const {openDb,insertRow,row}=await import('../../cloud-api/src/db.js');
+const {hashPassword}=await import('../../cloud-api/src/auth.js');
+const {buildApp}=await import('../../cloud-api/src/app.js');
+let db,app,server,client;
+const passed=[];
+function pass(name) {passed.push(name);console.log('PASS '+name);}
+const password=crypto.randomBytes(18).toString('base64url');
+const sentinel='SYNTHETIC ACCOUNT A PRIVATE CONTENT';
+const legacyMarker='LEGACY ORIGINAL MUST REMAIN';
+const legacyId='p-legacy-unowned';
+const legacyRoot=path.join(userData,'projects',legacyId);
+fs.mkdirSync(legacyRoot,{recursive:true});
+fs.writeFileSync(path.join(legacyRoot,'meta.json'),JSON.stringify({id:legacyId,title:'Unassigned legacy fixture'}));
+fs.writeFileSync(path.join(legacyRoot,'index.html'),legacyMarker);
+const scopeFor=(info,account)=>{
+  const p=info?.paths?.projects;
+  assert.ok(p&&path.isAbsolute(p),'Authenticated account must have a project scope');
+  const root=fs.realpathSync(p),base=fs.realpathSync(userData);
+  assert.ok(root.startsWith(base+path.sep),'Scope escaped temporary userdata');
+  assert.ok(root.endsWith(path.join('org-'+account.org,'user-'+account.id,'projects')),'Scope does not encode verified account identity');
+  assert.ok(!root.startsWith(path.join(base,'projects')+path.sep),'Legacy root exposed');
+  return root;
+};
+try {
+  db=openDb(process.env.KAKA_DB);
+  const orgA=insertRow(db,'orgs',{name:'Electron isolation test A',code:'ELECTRON-A'});
+  const orgB=insertRow(db,'orgs',{name:'Electron isolation test B',code:'ELECTRON-B'});
+  let i=0;
+  const add=(org,role='student')=>{
+    const account='1399988'+String(++i).padStart(4,'0');
+    const id=insertRow(db,'users',{phone:account,name:'Synthetic '+role+' '+i,role,org_id:org,status:'active',password_hash:hashPassword(password)});
+    return {account,id,org,role};
+  };
+  const a=add(orgA),b=add(orgA),c=add(orgB),platform=add(null,'platform_admin');
+  app=await buildApp({db,cloudDir:path.join(cloudData,'files')});
+  let blockedAiCalls=0;
+  // Deliberately expose a restricted test capability subset, while all auth, data and
+  // authorization requests still execute the production Fastify handlers over test SQLite.
+  server=http.createServer(async(req,res)=>{
+    try {
+      if(req.url.startsWith('/api/org/ai/')) {blockedAiCalls++;res.writeHead(403,{'content-type':'application/json'});res.end(JSON.stringify({error:{code:'forbidden',message:'AI disabled in isolation fixture'}}));return;}
+      const chunks=[];for await(const chunk of req)chunks.push(chunk);
+      const headers={...req.headers};delete headers.connection;delete headers['content-length'];delete headers['transfer-encoding'];
+      const payload=chunks.length?Buffer.concat(chunks):undefined;
+      const answer=await app.inject({method:req.method,url:req.url,headers,payload});
+      let data=answer.body;
+      if(answer.statusCode===200 && ['/api/auth/login','/api/auth/me'].includes(req.url)) {
+        const fixture=JSON.parse(data);
+        const filter=x=>x!=='ai.use';
+        fixture.capabilities=(fixture.capabilities||[]).filter(filter);
+        fixture.user.capabilities=(fixture.user.capabilities||[]).filter(filter);
+        data=JSON.stringify(fixture);
+      }
+      const out={...answer.headers};delete out['content-length'];delete out.connection;delete out['transfer-encoding'];
+      res.writeHead(answer.statusCode,out);res.end(data);
+    } catch(e) {res.writeHead(500,{'content-type':'application/json'});res.end(JSON.stringify({error:{code:'test_fixture_failure',message:'Fixture failed'}}));}
+  });
+  await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
+  const api='http://127.0.0.1:'+server.address().port;
+  const isolatedEnv={
+    PATH:process.env.PATH||'/usr/bin:/bin:/usr/sbin:/sbin',
+    HOME:home,TMPDIR:tmp,LANG:'en_US.UTF-8',NODE_ENV:'test',
+    KAKA_USER_DATA:userData,KAKA_NO_KEYCHAIN:'1',KAKA_CLOUD_API:api,KAKA_DEVTOOLS:'',
+    KAKA_RUNTIME_DIR:path.join(temp,'runtime'),KAKA_RUNTIME_MIRROR:api+'/runtime',
+    // Fail closed if old startup code attempts to launch Hermes: never fall back to a
+    // user's existing engine installation or download a runtime.
+    KAKA_PYTHON:path.join(temp,'disabled-python-for-isolation-test'),
+  };
+  client=await electron.launch({executablePath:exe,args:[desktop],cwd:desktop,env:isolatedEnv,timeout:30000});
+  const page=await client.firstWindow({timeout:30000});
+  await page.waitForFunction(()=>!!window.kaka?.projects,null,{timeout:15000});
+  const native=await client.evaluate(({app})=>({userData:app.getPath('userData'),packaged:app.isPackaged}));
+  assert.equal(native.packaged,false,'Never test an old packaged binary here');
+  assert.equal(fs.realpathSync(native.userData),fs.realpathSync(userData),'Electron is not using isolated userdata');
+  const info=()=>page.evaluate(()=>window.kaka.app.info());
+  const login=async(user)=>{
+    const result=await page.evaluate(({account,password})=>window.kaka.auth.login({account,password}),{account:user.account,password});
+    assert.ok(result.ok,'Fixture account login failed: '+String(result.error?.code||result.error?.message||'unknown'));
+    assert.equal(result.user.id,user.id);
+    assert.ok(!result.capabilities.includes('ai.use'),'Model permission must remain disabled in this test');
+    const me=await page.evaluate(()=>window.kaka.auth.me());assert.equal(me.user.id,user.id);
+  };
+  const logout=()=>page.evaluate(()=>window.kaka.auth.logout());
+  const list=()=>page.evaluate(()=>window.kaka.projects.list());
+  const preview=(id,file='index.html')=>client.evaluate(async({net},{id,file})=>{const res=await net.fetch('kaka://'+id+'/'+file);return {status:res.status,text:await res.text()};},{id,file});
+  const call=(operation,arg)=>page.evaluate(async({operation,arg})=>{try{return {ok:true,value:await window.kaka.projects[operation](arg)};}catch(e){return {ok:false,message:e.message};}},{operation,arg});
+  assert.equal((await info()).paths.projects,null);
+  assert.equal((await call('list')).ok,false);
+  pass('未验证身份没有工作区路径且IPC拒绝');
+  await login(a);
+  const aRoot=scopeFor(await info(),a);
+  assert.ok(!(await list()).some(x=>x.id===legacyId));
+  const created=await call('create',{title:'Account A project'});assert.ok(created.ok,created.message);
+  const id=created.value.meta.id;
+  assert.ok((await call('write',{id,path:'index.html',content:sentinel})).ok);
+  assert.equal((await call('read',{id,path:'index.html'})).value.content,sentinel);
+  const fileA=path.join(aRoot,id,'index.html');assert.equal(fs.readFileSync(fileA,'utf8'),sentinel);
+  const ownPreview=await preview(id);assert.equal(ownPreview.status,200);assert.equal(ownPreview.text,sentinel);
+  const linked=path.join(aRoot,id,'unsafe-link.html');fs.symlinkSync(path.join(legacyRoot,'index.html'),linked);
+  try{assert.equal((await call('read',{id,path:'unsafe-link.html'})).ok,false);const result=await preview(id,'unsafe-link.html');assert.ok([403,404].includes(result.status));assert.notEqual(result.text,legacyMarker);}finally{fs.unlinkSync(linked);}
+  pass('账号A写入并原生预览自己的工作区；拒绝链接越界，不读取旧无归属数据');
+  assert.ok((await logout()).ok);
+  assert.equal((await info()).paths.projects,null);
+  assert.equal((await call('read',{id,path:'index.html'})).ok,false);
+  const signedOutPreview=await preview(id);assert.ok([403,404].includes(signedOutPreview.status));assert.notEqual(signedOutPreview.text,sentinel);
+  pass('退出后立即移除项目入口与原生预览');
+  for(const account of [b,c]) {
+    await login(account);
+    const accountRoot=scopeFor(await info(),account);
+    assert.notEqual(accountRoot,aRoot);
+    assert.ok(!(await list()).some(x=>x.id===id));
+    assert.equal((await call('get',{id})).ok,false);
+    assert.equal((await call('read',{id,path:'index.html'})).ok,false);
+    assert.equal((await call('delete',{id})).ok,false);
+    const deniedPreview=await preview(id);assert.ok([403,404].includes(deniedPreview.status));assert.notEqual(deniedPreview.text,sentinel);
+    assert.equal((await call('write',{id,path:'index.html',content:'overwrite attempt'})).ok,false);
+    assert.equal((await call('rename',{id,title:'overwrite attempt'})).ok,false);
+    const other=await call('create',{title:'Independent account project'});
+    assert.ok(other.ok);assert.notEqual(other.value.meta.id,id);
+    assert.equal(fs.readFileSync(fileA,'utf8'),sentinel);
+    pass((account.org===a.org?'同机构其他账号':'跨机构账号')+'无法枚举、读取或删除A作品');
+    await logout();
+  }
+  await login(platform);
+  assert.equal((await info()).paths.projects,null);
+  assert.equal((await call('list')).ok,false);
+  await logout();
+  pass('总管理员不获得机构创作目录');
+  await login(a);
+  assert.equal(scopeFor(await info(),a),aRoot);
+  assert.ok((await list()).some(x=>x.id===id));
+  assert.equal((await call('read',{id,path:'index.html'})).value.content,sentinel);
+  // Existing unowned legacy content is preserved bit-for-bit; no migration guesses.
+  assert.equal(fs.readFileSync(path.join(legacyRoot,'index.html'),'utf8'),legacyMarker);
+  assert.ok(!(await list()).some(x=>x.id===legacyId));
+  pass('重新登录A恢复自己的作品且原旧目录保持原样');
+  // Token revocation must also detach scope once the app verifies the identity.
+  db.prepare('UPDATE users SET token_version=token_version+1 WHERE id=?').run(a.id);
+  const revoked=await page.evaluate(()=>window.kaka.auth.me());
+  assert.equal(revoked.ok,false);
+  assert.equal((await info()).paths.projects,null);
+  assert.equal((await call('list')).ok,false);
+  assert.equal(fs.readFileSync(fileA,'utf8'),sentinel);
+  pass('服务端撤销会话后工作区断开、数据保留');
+  console.log(JSON.stringify({passed:passed.length,blockedAiCalls,verification:'current-source Electron IPC, no Hermes generation'},null,2));
+} finally {
+  try{await client?.close();}finally{
+    try {if(server)await new Promise(resolve=>server.close(resolve));}finally{
+      try{await app?.close();}finally{try{db?.close();}finally{fs.rmSync(temp,{recursive:true,force:true});}}
+    }
+  }
+}
