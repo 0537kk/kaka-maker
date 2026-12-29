@@ -11,7 +11,7 @@ import { buildApp } from '../src/app.js';
 import { seedDatabase } from '../src/seed.js';
 import {
   encryptSecret, decryptSecret, publicProviderConfig, saveProviderConfig,
-  runtimeConfigForClient, getActiveRuntime, ensureProvider,
+  runtimeConfigForClient, getActiveRuntime, ensureProvider, normalizeThinkingOptions,
 } from '../src/ai-provider.js';
 
 const SECRET = 'sk-test-only-NEVER-A-REAL-KEY-8f3a2c1d';
@@ -33,11 +33,11 @@ async function startMockUpstream() {
     if (req.method !== 'POST' || req.url !== '/chat/completions') return send(404, { error: { message: 'not found' } });
     if (state.mode === 'error401' || !authOk) return send(401, { error: { message: `Authentication Fails, Your api key: ${SECRET} is invalid` } });
     if (state.mode === 'error429') return send(429, { error: { message: `rate limit ${SECRET}` } });
-    if (body?.model !== 'deepseek-chat') return send(400, { error: { message: 'unexpected upstream model' } });
+    if (!['deepseek-chat', 'deepseek-flash'].includes(body?.model)) return send(400, { error: { message: 'unexpected upstream model' } });
     if (body?.stream === true) {
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
       const emit = (obj) => res.write(`data: ${JSON.stringify(obj)}\n\n`);
-      const base = { id: 'chatcmpl-mock-stream', object: 'chat.completion.chunk', created: 1767000000, model: 'deepseek-chat' };
+      const base = { id: 'chatcmpl-mock-stream', object: 'chat.completion.chunk', created: 1767000000, model: body.model };
       emit({ ...base, choices: [{ index: 0, delta: { role: 'assistant', content: '你好，' }, finish_reason: null }] });
       emit({ ...base, choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: 'call_mock_1', type: 'function', function: { name: 'write_file', arguments: '{"path":"index.html",' } }] }, finish_reason: null }] });
       await new Promise(r => setTimeout(r, 12));
@@ -48,7 +48,7 @@ async function startMockUpstream() {
       return;
     }
     return send(200, {
-      id: 'chatcmpl-mock-real', object: 'chat.completion', created: 1767000000, model: 'deepseek-chat',
+      id: 'chatcmpl-mock-real', object: 'chat.completion', created: 1767000000, model: body.model,
       choices: [{ index: 0, message: { role: 'assistant', content: '来自模拟 DeepSeek 的真实协议响应' }, finish_reason: 'stop' }],
       usage: { prompt_tokens: 1000, completion_tokens: 500, total_tokens: 1500 },
     });
@@ -172,7 +172,46 @@ test('DeepSeek 配置、密钥保护、真实协议代理与计费', async (t) =
     assert.deepEqual(r.json.data.models.map(m => m.id), ['kaka-chat', 'kaka-local']);
     assert.equal(r.text.includes(SECRET), false); assert.equal(r.text.includes(upstream.baseUrl), false);
     const rt = getActiveRuntime(db); assert.equal(rt.baseUrl, upstream.baseUrl); assert.equal(rt.apiKey, SECRET);
-    const direct = runtimeConfigForClient(db); assert.equal(direct.models.find(m => m.id === 'kaka-chat').upstream_model, 'deepseek-chat');
+    const direct = runtimeConfigForClient(db);
+    const chatInfo = direct.models.find(m => m.id === 'kaka-chat');
+    assert.equal(chatInfo.upstream_model, 'deepseek-chat'); assert.equal(chatInfo.supports_thinking, false); assert.deepEqual(chatInfo.reasoning_efforts, []);
+    assert.equal(direct.models.find(m => m.id === 'kaka-local').supports_thinking, false);
+  });
+
+  await t.test('思考协议：DeepSeek Flash 下发开关与映射后的推理强度，Chat 不透传思考字段', async () => {
+    const base = { model: 'kaka-chat', messages: [{ role: 'user', content: '思考协议' }], stream: false };
+    assert.deepEqual(normalizeThinkingOptions(base, 'deepseek-chat'), { ...base, model: 'deepseek-chat' });
+    const flashBase = 'deepseek-flash';
+    assert.deepEqual(normalizeThinkingOptions({ ...base, thinking: { type: 'enabled' }, reasoning_effort: 'minimal' }, flashBase), { ...base, model: flashBase, thinking: { type: 'enabled' }, reasoning_effort: 'low' });
+    assert.equal(normalizeThinkingOptions({ ...base, thinking: { type: 'enabled' }, reasoning_effort: 'medium' }, flashBase).reasoning_effort, 'high');
+    assert.equal(normalizeThinkingOptions({ ...base, thinking: { type: 'enabled' }, reasoning_effort: 'xhigh' }, flashBase).reasoning_effort, 'max');
+    assert.deepEqual(normalizeThinkingOptions({ ...base, thinking: { type: 'disabled' }, reasoning_effort: 'high' }, flashBase), { ...base, model: flashBase, thinking: { type: 'disabled' } });
+    assert.deepEqual(normalizeThinkingOptions({ ...base, thinking: { type: 'enabled' }, reasoning_effort: 'bogus' }, flashBase), { ...base, model: flashBase, thinking: { type: 'enabled' } });
+    assert.equal(normalizeThinkingOptions({ ...base, reasoning_effort: 'max' }, flashBase).reasoning_effort, 'max');
+    const switched = await call('/api/admin/ai-provider', { method: 'PUT', token: admin.token, body: { upstream_model: 'deepseek-flash' } });
+    assert.equal(switched.status, 200, switched.text);
+    try {
+      const cfg = await call('/api/org/ai/runtime-config', { token: student.token });
+      const info = cfg.json.data.models.find(m => m.id === 'kaka-chat');
+      assert.equal(info.upstream_model, 'deepseek-flash'); assert.equal(info.supports_thinking, true); assert.deepEqual(info.reasoning_efforts, ['minimal', 'low', 'medium', 'high', 'xhigh']);
+      assert.equal(cfg.text.includes(SECRET), false);
+      const b0 = await balance(orgId); const n0 = await usageCount();
+      // Hermes 的配置模型为实际上游名 deepseek-flash，网关必须映射回计费别名 kaka-chat。
+      const reply = await call('/api/org/ai/hermes/v1/chat/completions', { method: 'POST', token: student.token, body: { ...base, model: 'deepseek-flash', thinking: { type: 'enabled' }, reasoning_effort: 'medium' } });
+      assert.equal(reply.status, 200, reply.text);
+      assert.equal(reply.json.model, 'deepseek-flash');
+      const sent = upstream.state.requests.filter(x => x.path === '/chat/completions').at(-1);
+      assert.equal(sent.body.model, 'deepseek-flash'); assert.deepEqual(sent.body.thinking, { type: 'enabled' }); assert.equal(sent.body.reasoning_effort, 'high');
+      assert.equal(await balance(orgId), b0 - 2); assert.equal(await usageCount(), n0 + 1);
+      assert.equal(JSON.parse(row(db, 'SELECT detail FROM usage_records ORDER BY id DESC LIMIT 1').detail).upstream_model, 'deepseek-flash');
+      const off = await call('/api/org/ai/hermes/v1/chat/completions', { method: 'POST', token: student.token, body: { ...base, model: 'kaka-chat', thinking: { type: 'disabled' }, reasoning_effort: 'high' } });
+      assert.equal(off.status, 200, off.text);
+      const sentOff = upstream.state.requests.filter(x => x.path === '/chat/completions').at(-1);
+      assert.deepEqual(sentOff.body.thinking, { type: 'disabled' }); assert.equal('reasoning_effort' in sentOff.body, false);
+    } finally {
+      const restored = await call('/api/admin/ai-provider', { method: 'PUT', token: admin.token, body: { upstream_model: 'deepseek-chat' } });
+      assert.equal(restored.status, 200, restored.text);
+    }
   });
 
   await t.test('真实非流式 /org/ai/chat：返回真实协议内容、按 usage 扣积分并记账', async () => {
@@ -254,12 +293,12 @@ test('DeepSeek 配置、密钥保护、真实协议代理与计费', async (t) =
     assert.equal(sent.body.stream, true); assert.equal(sent.body.stream_options.include_usage, true);
   });
 
-  await t.test('代理校验鉴权/模型：匿名 401、上游真实名不可直接调用、未启用模型 Model Not Found', async () => {
+  await t.test('代理校验鉴权/模型：匿名 401、仅接受已启用别名或已配置上游名、未启用模型 Model Not Found', async () => {
     const body = { model: 'kaka-chat', messages: [{ role: 'user', content: 'hi' }], stream: true };
     const anon = await call('/api/org/ai/hermes/v1/chat/completions', { method: 'POST', body });
     assert.equal(anon.status, 401);
-    const directUpstreamName = await call('/api/org/ai/hermes/v1/chat/completions', { method: 'POST', token: student.token, body: { ...body, model: 'deepseek-chat' } });
-    assert.equal(directUpstreamName.status, 400); assert.equal(directUpstreamName.json.error.code, 'model_not_found');
+    const unknownModel = await call('/api/org/ai/hermes/v1/chat/completions', { method: 'POST', token: student.token, body: { ...body, model: 'deepseek-unconfigured' } });
+    assert.equal(unknownModel.status, 400); assert.equal(unknownModel.json.error.code, 'model_not_found');
     const res = await call('/api/admin/ai-models/1', { method: 'PUT', token: admin.token, body: { enabled: 0 } });
     assert.equal(res.status, 200);
     const disabled = await call('/api/admin/ai-provider', { token: admin.token });

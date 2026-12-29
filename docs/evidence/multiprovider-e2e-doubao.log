@@ -1,0 +1,35 @@
+
+> kaka-maker-replica@1.0.0 e2e:doubao
+> node desktop/scripts/e2e-doubao.mjs
+
+(node:34195) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+[doubao-e2e] api=http://127.0.0.1:8806 upstream=http://127.0.0.1:8816 shots=/tmp/kaka-e2e-doubao
+PASS  原 DeepSeek 配置可切换为豆包，官方 Base URL 自动带出 — https://ark.cn-beijing.volces.com/api/v3
+PASS  填写 Key 后自动访问豆包兼容的 /v3/models 并识别模型 — 已识别 8 个模型，自动填入 4 个可用槽位（doubao-pro-32k-250115、doubao-seedream-4-0-250828、doubao-seedance-1-0-pro-250528、doubao-embedding-large 等）。保存前可自行调整。
+PASS  自动把对话、生图、视频、语音分别匹配到真实候选模型，忽略向量模型与跨供应商模型 — {"kaka-chat":"doubao-seed-1-6-250615","kaka-image":"doubao-seedream-4-0-250828","kaka-video":"doubao-seedance-1-0-pro-250528","kaka-voice":"doubao-tts-2-0"}
+PASS  切换供应商后沿用原 kaka-chat 的启用状态，仍可开启真实调用
+PASS  控制台保存豆包配置成功并成为当前活动供应商 — active=true provider=doubao
+PASS  模型列表回显豆包与实际配置的对话模型，不再标成 DeepSeek — kaka-chat 默认 豆包 · http://127.0.0.1:8816/api/v3 · 实际调用 doubao-seed-1-6-250615 	对话	 输入 1 / 千 tokens 输出 2 / 千 tokens 	CNY	已启用	 编辑 删除
+PASS  已保存的豆包 Key 可复用测试连接，经 /v3/models 实际返回 8 个候选 — models=8 key_source=doubao
+PASS  后台回显只含末四位，不显示完整豆包 Key
+PASS  管理列表清楚区分真实对话与仅保存的生成槽映射，不把生图/视频/语音标成已启用 — 仅映射标记=3 映射管理说明=3
+PASS  管理 API 不泄露 Key、密文或另一供应商密钥状态
+PASS  Key 以 AES-GCM 密文入库，豆包配置不会覆盖 DeepSeek 的独立配置
+PASS  保存后四个控制台槽位的映射与真实模型标识一并入库，kaka-chat 为豆包对话且保持启用
+PASS  识别结果保留供应商返回的模型目录及能力分类，不写入虚构模型 — chat:doubao-pro-32k-250115 · image:doubao-seedream-4-0-250828 · video:doubao-seedance-1-0-pro-250528 · other:doubao-embedding-large · chat:doubao-seed-1-6-flash-250615 · audio:doubao-tts-2-0 · chat:doubao-seed-1-6-250615 · chat:deepseek-chat
+PASS  管理后台自动识别、保存与测试过程无页面错误
+PASS  打包桌面端自动选用豆包与已映射的真实模型，不继承 DeepSeek 思考设置 — mode=doubao upstream=doubao-seed-1-6-250615 reasoning=null
+PASS  客户端模型按钮只显示实际模型名，Footer 标明豆包云端代理与按用量计费 — doubao-seed-1-6-250615 · 由 Hermes Agent 驱动 · doubao-seed-1-6-250615 · 经咔咔云端网关调用，按用量结算机构积分
+PASS  Hermes 配置实际绑定配置的豆包模型，无思考字段、无 DeepSeek 高预算、无明文 Key
+PASS  豆包模型菜单只有真实候选；思考开关关闭且禁用，不展示无效的强度档位 — doubao-seed-1-6-250615 · 选项 思考 推理强度 当前模型不提供思考设置
+PASS  云端网关收到真实豆包流式响应后，Hermes 实际调用 write_file 写出作品文件 — p-my8bijp1-aa428d/index.html · 572 bytes
+PASS  最终助手回复来自豆包上游并标明实际模型，而非本地演示假回复 — 阿飞 Hermes Agent · 豆包 · doubao-seed-1-6-250615
+PASS  豆包兼容上游实际收到已映射模型名的流式真实协议请求，供应商 Key 仅由云端网关携带 — requests=2 models=doubao-seed-1-6-250615 stream=true/true
+PASS  豆包请求不携带 DeepSeek thinking / reasoning_effort，续轮回传不混入 reasoning_content
+PASS  Hermes 向豆包携带工具 schema，工具结果回来后发送第二次请求并得到最终回复 — system/user || system/user/assistant/tool
+PASS  每次真实豆包模型调用写入豆包用量台账并按 kaka-chat 积分价扣减机构积分 — calls=2 records=2 points=4 balance 4000→3996
+PASS  豆包 Key 不下发桌面，配置、日志、页面均不泄露 — scanned=4
+PASS  真实豆包链路全程无渲染进程错误
+
+=== 豆包（火山方舟）自动接入与真实模型链路：26/26 通过 ===

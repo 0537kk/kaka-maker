@@ -132,6 +132,8 @@ class TestDeepSeekModelGating:
             "deepseek-v4-pro",
             "deepseek-v4-flash",
             "deepseek-v4-future-variant",
+            "deepseek-flash",
+            "DeepSeek-Flash",
             "deepseek-reasoner",
             "DEEPSEEK-V4-PRO",  # case-insensitive
         ],
@@ -158,6 +160,35 @@ class TestDeepSeekModelGating:
             reasoning_config={"enabled": True, "effort": "high"}, model=model
         )
         assert extra_body == {}
+        assert top_level == {}
+
+    @pytest.mark.parametrize(
+        ("effort", "wire_effort"),
+        [
+            ("minimal", "low"),
+            ("low", "low"),
+            ("medium", "high"),
+            ("high", "high"),
+            ("xhigh", "max"),
+        ],
+    )
+    def test_deepseek_flash_desktop_levels_map_to_wire_effort(
+        self, deepseek_profile, effort, wire_effort
+    ):
+        """咔咔桌面端五档思考强度经 DeepSeek Flash 映射为官方 low/high/max。"""
+        extra_body, top_level = deepseek_profile.build_api_kwargs_extras(
+            reasoning_config={"enabled": True, "effort": effort},
+            model="deepseek-flash",
+        )
+        assert extra_body == {"thinking": {"type": "enabled"}}
+        assert top_level == {"reasoning_effort": wire_effort}
+
+    def test_deepseek_flash_thinking_disabled_omits_effort(self, deepseek_profile):
+        extra_body, top_level = deepseek_profile.build_api_kwargs_extras(
+            reasoning_config={"enabled": False, "effort": "xhigh"},
+            model="deepseek-flash",
+        )
+        assert extra_body == {"thinking": {"type": "disabled"}}
         assert top_level == {}
 
 

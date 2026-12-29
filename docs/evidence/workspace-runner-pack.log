@@ -1,0 +1,26 @@
+
+> kaka-maker-desktop@1.0.0 pack
+> npm run build:renderer && node scripts/pack.mjs
+
+
+> kaka-maker-desktop@1.0.0 build:renderer
+> vite build
+
+vite v5.4.21 building for production...
+transforming...
+✓ 40 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                   0.84 kB │ gzip:  0.68 kB
+dist/assets/index-D9Ld47iQ.css  109.77 kB │ gzip: 23.04 kB
+dist/assets/index-C9HT-JMH.js   236.95 kB │ gzip: 77.27 kB
+✓ built in 363ms
+[pack] 使用本地 Electron zip：/Users/xiaoxiaoazhe/Library/Caches/electron/503bc5800d2c74b70eecdd0422ba25b13b1670c4c9b7ef85a9a997f7c9c28c4a
+[pack] 引擎运行时：Hermes source + overlay + site-packages + CPython 3.12.13
+[pack] Electron 33.4.11 · 咔咔创客 1.0.0 · darwin/arm64
+/Users/xiaoxiaoazhe/Documents/cc/ai魔法学院/replica/releases/mac-arm64/咔咔创客.app: replacing existing signature
+[pack] OK → /Users/xiaoxiaoazhe/Documents/cc/ai魔法学院/replica/releases/mac-arm64/咔咔创客.app
+[pack] zip: KakaMaker-1.0.0-mac-arm64.zip · 93.3 MB
+[pack] sha512(base64): TUe7S15i7wJnEx03mn1J9KFsw04j…
+[pack] runtime: runtime-mirror/kaka-hermes-runtime-0.18.21-kaka.2.tar.gz · 72.6 MB · a90e1448cdd7eb20…
+[pack] app 只带 bootstrap + runtime-manifest；运行环境由自营镜像自动下载补全（http://127.0.0.1:8787/runtime）

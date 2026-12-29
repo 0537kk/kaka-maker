@@ -1,0 +1,245 @@
+
+> kaka-maker-replica@1.0.0 test:cloud
+> npm --prefix cloud-api test
+
+
+> kaka-cloud@1.0.0 test
+> node --test test/*.test.js
+
+TAP version 13
+# (node:40029) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: DeepSeek 配置、密钥保护、真实协议代理与计费
+    # Subtest: 默认未配置：仍是本地/演示模式，敏感接口要求平台管理员
+    ok 1 - 默认未配置：仍是本地/演示模式，敏感接口要求平台管理员
+      ---
+      duration_ms: 9.1615
+      type: 'test'
+      ...
+    # Subtest: AES-256-GCM 每次随机 IV，篡改密文无法解密
+    ok 2 - AES-256-GCM 每次随机 IV，篡改密文无法解密
+      ---
+      duration_ms: 0.940583
+      type: 'test'
+      ...
+    # Subtest: 管理员保存 Key：服务端加密、只回掩码、kaka-chat 迁到 DeepSeek
+    ok 3 - 管理员保存 Key：服务端加密、只回掩码、kaka-chat 迁到 DeepSeek
+      ---
+      duration_ms: 15.3665
+      type: 'test'
+      ...
+    # Subtest: 再次保存不填 Key 不覆盖；通用 settings 不能改写 ai.mode 或存明文密钥
+    ok 4 - 再次保存不填 Key 不覆盖；通用 settings 不能改写 ai.mode 或存明文密钥
+      ---
+      duration_ms: 4.637042
+      type: 'test'
+      ...
+    # Subtest: 连通性测试打到 {base_url}/models 并记录结果，不暴露 Key
+    ok 5 - 连通性测试打到 {base_url}/models 并记录结果，不暴露 Key
+      ---
+      duration_ms: 5.61025
+      type: 'test'
+      ...
+    # Subtest: 运行时目录只下发代理路径/模型名，不下发 Key 或供应商 Base URL
+    ok 6 - 运行时目录只下发代理路径/模型名，不下发 Key 或供应商 Base URL
+      ---
+      duration_ms: 2.148458
+      type: 'test'
+      ...
+    # Subtest: 思考协议：DeepSeek Flash 下发开关与映射后的推理强度，Chat 不透传思考字段
+    ok 7 - 思考协议：DeepSeek Flash 下发开关与映射后的推理强度，Chat 不透传思考字段
+      ---
+      duration_ms: 11.750083
+      type: 'test'
+      ...
+    # Subtest: 真实非流式 /org/ai/chat：返回真实协议内容、按 usage 扣积分并记账
+    ok 8 - 真实非流式 /org/ai/chat：返回真实协议内容、按 usage 扣积分并记账
+      ---
+      duration_ms: 5.395042
+      type: 'test'
+      ...
+    # Subtest: 真实模式默认不开放离线演示；管理员允许后可明确选择 kaka-local 且不联网
+    ok 9 - 真实模式默认不开放离线演示；管理员允许后可明确选择 kaka-local 且不联网
+      ---
+      duration_ms: 7.052583
+      type: 'test'
+      ...
+    # Subtest: 上游错误安全处理：文案脱敏、失败不扣积分、不写用量
+    ok 10 - 上游错误安全处理：文案脱敏、失败不扣积分、不写用量
+      ---
+      duration_ms: 2.699458
+      type: 'test'
+      ...
+    # Subtest: OpenAI 兼容代理：非流式 / 工具调用透传 / usage 扣费
+    ok 11 - OpenAI 兼容代理：非流式 / 工具调用透传 / usage 扣费
+      ---
+      duration_ms: 2.355375
+      type: 'test'
+      ...
+    # Subtest: OpenAI 兼容代理：流式 SSE（含 tool_calls 增量）完整转发且只记一次账
+    ok 12 - OpenAI 兼容代理：流式 SSE（含 tool_calls 增量）完整转发且只记一次账
+      ---
+      duration_ms: 15.528541
+      type: 'test'
+      ...
+    # Subtest: 代理校验鉴权/模型：匿名 401、仅接受已启用别名或已配置上游名、未启用模型 Model Not Found
+    ok 13 - 代理校验鉴权/模型：匿名 401、仅接受已启用别名或已配置上游名、未启用模型 Model Not Found
+      ---
+      duration_ms: 5.967459
+      type: 'test'
+      ...
+    # Subtest: 余额不足预检：402、不请求上游、不扣余额不写台账
+    ok 14 - 余额不足预检：402、不请求上游、不扣余额不写台账
+      ---
+      duration_ms: 3.160209
+      type: 'test'
+      ...
+    # Subtest: 代理上游错误同样脱敏且不记账
+    ok 15 - 代理上游错误同样脱敏且不记账
+      ---
+      duration_ms: 2.144125
+      type: 'test'
+      ...
+    # Subtest: 清除 Key：真实模式立即停用，保留配置但不保留密钥
+    ok 16 - 清除 Key：真实模式立即停用，保留配置但不保留密钥
+      ---
+      duration_ms: 10.606209
+      type: 'test'
+      ...
+    1..16
+ok 1 - DeepSeek 配置、密钥保护、真实协议代理与计费
+  ---
+  duration_ms: 547.646583
+  type: 'test'
+  ...
+# (node:40030) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: kaka 四个模型行分别绑定真实供应商；图片、视频、音频调用、计费与失败退款（模拟上游）
+    # Subtest: kaka-chat/image/video/voice 行有独立 integration 配置；豆包一次识别后补全尚未映射的同行，不碰 DeepSeek Chat
+    ok 1 - kaka-chat/image/video/voice 行有独立 integration 配置；豆包一次识别后补全尚未映射的同行，不碰 DeepSeek Chat
+      ---
+      duration_ms: 22.694875
+      type: 'test'
+      ...
+    # Subtest: kaka-image 真正 POST /images/generations，成功按次 8 分，返回的 PNG 数据与账本一致
+    ok 2 - kaka-image 真正 POST /images/generations，成功按次 8 分，返回的 PNG 数据与账本一致
+      ---
+      duration_ms: 5.2715
+      type: 'test'
+      ...
+    # Subtest: 图片上游失败不扣积分且错误不回显 Key；不存在的占位/错误能力被拒绝
+    ok 3 - 图片上游失败不扣积分且错误不回显 Key；不存在的占位/错误能力被拒绝
+      ---
+      duration_ms: 4.017875
+      type: 'test'
+      ...
+    # Subtest: Seedream 返回 JPEG 的 b64_json 时按真实魔数标记 image/jpeg，不误标成 PNG
+    ok 4 - Seedream 返回 JPEG 的 b64_json 时按真实魔数标记 image/jpeg，不误标成 PNG
+      ---
+      duration_ms: 2.729167
+      type: 'test'
+      ...
+    # Subtest: kaka-video POST 创建异步任务并预扣 50，轮询只查不重复扣，成功后返回成片 URL
+    ok 5 - kaka-video POST 创建异步任务并预扣 50，轮询只查不重复扣，成功后返回成片 URL
+      ---
+      duration_ms: 8.792833
+      type: 'test'
+      ...
+    # Subtest: 异步视频 failed：仅退一次 50 分，usage 标记 points=0/refunded，重复查询不重复退款
+    ok 6 - 异步视频 failed：仅退一次 50 分，usage 标记 points=0/refunded，重复查询不重复退款
+      ---
+      duration_ms: 8.075959
+      type: 'test'
+      ...
+    # Subtest: kaka-voice POST /contents/generations 真实文生音频，按次 4 分，返回可保存音频 URL
+    ok 7 - kaka-voice POST /contents/generations 真实文生音频，按次 4 分，返回可保存音频 URL
+      ---
+      duration_ms: 3.2135
+      type: 'test'
+      ...
+    1..7
+ok 2 - kaka 四个模型行分别绑定真实供应商；图片、视频、音频调用、计费与失败退款（模拟上游）
+  ---
+  duration_ms: 464.506417
+  type: 'test'
+  ...
+# (node:40031) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: 供应商模型发现、豆包接入与安全切换（纯 mock 上游）
+    # Subtest: 默认 DeepSeek 选中，同时存在独立未配置的豆包；未知供应商与非法映射拒绝
+    ok 1 - 默认 DeepSeek 选中，同时存在独立未配置的豆包；未知供应商与非法映射拒绝
+      ---
+      duration_ms: 7.413208
+      type: 'test'
+      ...
+    # Subtest: 输入 Key 自动发现豆包模型、按元数据分类并建议四类映射；不落库不记录 Key
+    ok 2 - 输入 Key 自动发现豆包模型、按元数据分类并建议四类映射；不落库不记录 Key
+      ---
+      duration_ms: 4.762541
+      type: 'test'
+      ...
+    # Subtest: 错误 Key 只返回脱敏失败，不落库；空 Key 仅复用同地址已存 Key
+    ok 3 - 错误 Key 只返回脱敏失败，不落库；空 Key 仅复用同地址已存 Key
+      ---
+      duration_ms: 5.562625
+      type: 'test'
+      ...
+    # Subtest: DeepSeek 独立保存 Key、发现目录、启用真实模式，原字段兼容
+    ok 4 - DeepSeek 独立保存 Key、发现目录、启用真实模式，原字段兼容
+      ---
+      duration_ms: 9.410375
+      type: 'test'
+      ...
+    # Subtest: 保存豆包为当前供应商：Key 独立加密、四槽模型同步、仅对话模型进入运行时
+    ok 5 - 保存豆包为当前供应商：Key 独立加密、四槽模型同步、仅对话模型进入运行时
+      ---
+      duration_ms: 6.440667
+      type: 'test'
+      ...
+    # Subtest: Hermes 用豆包实际模型名走方舟代理：剥离 DeepSeek 思考字段、按豆包 source 记 2 积分
+    ok 6 - Hermes 用豆包实际模型名走方舟代理：剥离 DeepSeek 思考字段、按豆包 source 记 2 积分
+      ---
+      duration_ms: 11.521166
+      type: 'test'
+      ...
+    # Subtest: 切回 DeepSeek 恢复原 Key、地址与模型映射；豆包配置保留但不再生效
+    ok 7 - 切回 DeepSeek 恢复原 Key、地址与模型映射；豆包配置保留但不再生效
+      ---
+      duration_ms: 11.105291
+      type: 'test'
+      ...
+    1..7
+ok 3 - 供应商模型发现、豆包接入与安全切换（纯 mock 上游）
+  ---
+  duration_ms: 463.415875
+  type: 'test'
+  ...
+# (node:40032) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: scrypt 密码哈希：带盐、可验证、拒绝错误密码
+ok 4 - scrypt 密码哈希：带盐、可验证、拒绝错误密码
+  ---
+  duration_ms: 169.419
+  type: 'test'
+  ...
+# Subtest: HMAC 会话令牌可签发/校验并携带角色、机构与版本号
+ok 5 - HMAC 会话令牌可签发/校验并携带角色、机构与版本号
+  ---
+  duration_ms: 0.524208
+  type: 'test'
+  ...
+# Subtest: 积分台账：充值、扣减、余额与流水一致
+ok 6 - 积分台账：充值、扣减、余额与流水一致
+  ---
+  duration_ms: 44.107459
+  type: 'test'
+  ...
+1..6
+# tests 36
+# suites 0
+# pass 36
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 668.8315

@@ -1,0 +1,34 @@
+
+> kaka-maker-replica@1.0.0 test:desktop
+> node desktop/scripts/e2e-hermes.mjs
+
+[e2e] target=packaged · api=http://127.0.0.1:8802 · shots=/tmp/kaka-e2e-hermes
+PASS  首次启动显示自动补全进度并真正下载安装运行时 — source=download runtimeSource=download root=/tmp/kaka-e2e-user-VjxYVi/runtime-env
+PASS  运行环境安装到本机应用数据目录且不再内嵌于 .app — root=/tmp/kaka-e2e-user-VjxYVi/runtime-env
+PASS  Electron 启动并显示登录页 — version=1.0.0 packaged=true
+PASS  运行目标与预期一致
+PASS  演示账号一键填充
+PASS  自动补全后 Hermes 网关就绪 — engine=hermes-agent version=0.18.21 model=kaka-local tools=read_file,write_file,patch,search_files
+PASS  应用信息标明 Hermes 与完整 fork commit — engineCommit=73ebbb3ff1c1ec22ca1d8951a09d2d93c092b541 engineVersion=Hermes 0.18.21
+PASS  Hermes 写入作品并按「」自动命名 — 贪吃蛇大冒险
+PASS  kaka:// 预览真实运行 canvas — kaka://p-my88iw5n-2c68c8/index.html?v=4
+PASS  磁盘 index.html 由 Hermes 工具写入 — bytes=9689
+PASS  上游 Hermes 返回阿飞助手回复 — replyChars=105
+PASS  继续对话后真实工具修改磁盘 CSS 变量 — --bg: #0f2350;
+PASS  改色后预览仍能运行 canvas
+PASS  手工编辑源码并保存写入磁盘
+PASS  同步到云端生成修订 r1（未发布） — 已同步云端 · r1（未发布）
+PASS  同步后出现「发布到社区」按钮
+PASS  发布到机构作品社区 r1 — 已发布到社区 · r1
+PASS  社区卡片出现已发布作品 — cards=3
+PASS  社区详情弹层 iframe(srcDoc sandbox) 可试玩 canvas
+PASS  页面无分享按钮/外链（仅站内社区） — shareControls=0 externalLinks=0
+PASS  撤回发布回到未发布状态 — 已同步云端 · r1（未发布）
+PASS  再次发布成功 — 已发布到社区 · r1
+PASS  课程中心从云端加载课程 — courses=4
+PASS  课程详情展示课时与课堂素材 — lessons=2
+PASS  黑客松页面展示赛季/提交（真实接口） — chars=275
+PASS  全程渲染进程无 console/page/CSP 错误
+RESULT ALL PASS · data=/tmp/kaka-e2e-user-VjxYVi
+
+=== 26/26 通过 (packaged) ===

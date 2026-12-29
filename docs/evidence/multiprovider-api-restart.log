@@ -1,0 +1,18 @@
+
+> kaka-maker-replica@1.0.0 stop
+> node scripts/stop.mjs
+
+已发送停止信号：pid=28648
+
+> kaka-maker-replica@1.0.0 start
+> node scripts/start.mjs
+
+咔咔创客云端已启动：pid=33914 · http://127.0.0.1:8787
+管理后台（平台端）：http://127.0.0.1:8787/admin（未登录会跳到 http://127.0.0.1:8787/login）
+管理后台（机构端）：http://127.0.0.1:8787/login  →  登录机构管理员后进入 /org
+复刻要求指定账号：平台超级管理员 13287210621 / ke123456（本地自建账号）
+演示账号：平台管理员 13800000000 / kaka123456
+          机构管理员 13800000001 / org123456（咔咔创客演示机构）
+          机构管理员 13800000010 / org123456（滨江少年创客中心）
+          老师 13800000002 / teacher123 · 学员 13800000003、13800000004 / student123
+桌面端：cd desktop && npm start（开发）或打开 releases/mac-arm64/咔咔创客.app

@@ -1,0 +1,37 @@
+
+> kaka-maker-replica@1.0.0 e2e:deepseek
+> node desktop/scripts/e2e-deepseek.mjs
+
+(node:20613) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+[deepseek-e2e] api=http://127.0.0.1:8805 upstream=http://127.0.0.1:8815 shots=/tmp/kaka-e2e-deepseek
+PASS  DeepSeek 并入原 kaka-chat 模型配置，顶部无独立接入卡片 — kaka-chat 默认 deepseek · https://api.deepseek.com · 实际调用 deepseek-chat 	对话	 输入 1 / 千 tokens 输出 2 / 千 tokens 	CNY	待填写 API Key	 编辑 删除
+PASS  原 kaka-chat 编辑弹窗显示固定标识、供应商 deepseek 与真实模型字段 — kaka-chat → deepseek
+PASS  填写 Key 后可沿用原 kaka-chat 的启用状态开启 DeepSeek
+PASS  控制台保存 DeepSeek 配置并启用成功 — active=true key_hint=••••••••2c1d
+PASS  管理后台测试连接经真实 HTTPS 客户端访问供应商 /models 并显示成功提示 — ok=true models=deepseek-chat,deepseek-reasoner toast=连接成功，发现 2 个可用模型
+PASS  管理后台回显只含末四位掩码，不含完整 Key
+PASS  管理 API 响应不泄露 Key 或密文
+PASS  Key 以 AES-GCM 密文入库且 kaka-chat 已改为 deepseek
+PASS  管理后台配置过程无页面错误
+PASS  打包桌面端自动选用 kaka-chat → DeepSeek 路由并启动 Hermes — model=kaka-chat mode=deepseek label=DeepSeek · deepseek-chat
+PASS  客户端模型按钮只显示模型名 deepseek-chat，Footer 仍明确标注云端计费 — deepseek-chat
+PASS  默认不开放本地演示候选，模型菜单仅有真实 kaka-chat — DeepSeek · deepseek-chat DeepSeek 真实模型（deepseek-chat）· 云端代理转发
+PASS  Hermes 配置指向云端代理且 Key 不下发、不落盘 — config.yaml 使用环境变量占位
+PASS  DeepSeek 协议工具调用经 Hermes 真实写入磁盘 — title=贪吃蛇大冒险 bytes=1175
+PASS  工具写入的作品在 kaka:// 预览中真实运行 canvas — kaka://p-my88i4hx-48505e/index.html?v=4
+PASS  最终助手回复来自上游响应并标注 DeepSeek — bubbles=1
+PASS  DeepSeek 工具调用写出真实 Python 文件并出现在右侧工作区 — 快速排序/快速排序.py · 800 bytes
+PASS  点击右侧生成文件即可在原软件打开代码，并出现可用的「运行」按钮 — 快速排序/快速排序.py 保存代码
+PASS  软件内直接运行生成的 .py，支持键盘输入并显示真实退出状态 — ▶ Python · 快速排序/快速排序.py 5, 3, 8, 1, 9, 2, 3, 7 排序前: [5, 3, 8, 1, 9, 2, 3, 7] 排序后: [1, 2, 3, 3, 5, 7, 8, 9] 运行结束 · 退出码 0 · 耗时 0.04 s 
+PASS  右侧生成文件有独立的删除按钮，运行结束后可点击 — delete buttons=2
+PASS  右侧删除只删除所选文件：Python 已移走，index.html 完整保留并可继续预览 — remaining=index.html backup=1
+PASS  删除后界面自动切回仍保留的网页预览，文件列表仅剩原文件 — index.html 预览
+PASS  上游收到真实 DeepSeek 模型请求且经过云端网关隐藏密钥 — requests=4 models=deepseek-chat stream=true/true/true/true
+PASS  Hermes 请求携带工具 schema，第二轮携带 tool 结果 — tools=true roles=system/user || tools=true roles=system/user/assistant/tool || tools=true roles=system/user/assistant/tool/assistant/user || tools=true roles=system/user/assistant/tool/assistant/user/assistant/tool
+PASS  网页与 Python 都是同一条 DeepSeek + Hermes 工具链生成 — html → html → python → python
+PASS  每轮真实调用写入 deepseek 用量台账并扣减机构积分 — calls=4 records=4 points=8 balance 4000→3992
+PASS  桌面配置、日志、偏好与页面均不泄露供应商 API Key — scanned=4
+PASS  真实 DeepSeek 链路全程无渲染进程错误
+
+=== DeepSeek 打包链路与工作区运行：28/28 通过 ===

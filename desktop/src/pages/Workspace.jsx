@@ -18,6 +18,19 @@ const QUICK = [
 ];
 const DEFAULT_TITLES = ['我的第一个创意作品', '我的新创意', '新会话', '未命名作品'];
 const STATUS_META = { local: 'local', synced: 'synced', published: 'published', taken_down: 'taken', unknown_error: 'taken' };
+const REASONING_EFFORTS = [
+  { id: 'minimal', label: '最小' },
+  { id: 'low', label: '低' },
+  { id: 'medium', label: '中' },
+  { id: 'high', label: '高' },
+  { id: 'xhigh', label: '最高' },
+];
+const REASONING_LABEL = Object.fromEntries(REASONING_EFFORTS.map((e) => [e.id, e.label]));
+const PROVIDER_LABELS = { deepseek: 'DeepSeek', doubao: '豆包' };
+const BINARY_FILE_RE = /\.(?:png|jpe?g|gif|webp|bmp|ico|tiff?|heic|avif|mp3|wav|ogg|m4a|aac|flac|mp4|m4v|mov|avi|webm|mkv|woff2?|ttf|otf|eot|zip|rar|7z|gz|tgz|bz2|xz|pdf|exe|dll|dylib|so|bin|class|jar|pyc|pyo|wasm|o|a)$/i;
+const isTextFilePath = (filePath = '') => Boolean(filePath) && !BINARY_FILE_RE.test(String(filePath));
+const isPythonPath = (filePath = '') => /\.py$/i.test(String(filePath));
+const isRunBusy = (run) => Boolean(run && ['starting', 'running', 'stopping'].includes(run.status));
 
 export default function Workspace({ user, notify, engine, onModelChange, onOpenCommunity, onProjectsChange, newSessionNonce = 0, openRequest = null }) {
   const [projects, setProjects] = useState([]);
@@ -43,8 +56,22 @@ export default function Workspace({ user, notify, engine, onModelChange, onOpenC
   const [selectedFile, setSelectedFile] = useState(null);
   const [plusOpen, setPlusOpen] = useState(false);
   const [modelOpen, setModelOpen] = useState(false);
+  const [modelQuery, setModelQuery] = useState('');
   const [switchingModel, setSwitchingModel] = useState(false);
+  const [reasoningSaving, setReasoningSaving] = useState(false);
+  const [refreshingModels, setRefreshingModels] = useState(false);
   const [materialsOpen, setMaterialsOpen] = useState(false);
+  const [mediaTool, setMediaTool] = useState(null);
+  const [mediaPrompt, setMediaPrompt] = useState('');
+  const [mediaModel, setMediaModel] = useState(null);
+  const [mediaModelsLoading, setMediaModelsLoading] = useState(false);
+  const [mediaBusy, setMediaBusy] = useState(false);
+  const [mediaStatus, setMediaStatus] = useState('');
+  const [mediaError, setMediaError] = useState('');
+  const [mediaResult, setMediaResult] = useState(null);
+  const [deletingFile, setDeletingFile] = useState(null);
+  const [runState, setRunState] = useState(null);
+  const [runInput, setRunInput] = useState('');
 
   const projectRef = useRef(null);
   const currentIdRef = useRef(null);
@@ -59,19 +86,48 @@ export default function Workspace({ user, notify, engine, onModelChange, onOpenC
   const prevNewNonce = useRef(newSessionNonce);
   const prevOpenNonce = useRef(0);
   const mountedRef = useRef(true);
+  const handleRunEventRef = useRef(null);
+  const runRef = useRef(null);
+  const selectedFileRef = useRef(null);
+  const editorPathRef = useRef(null);
+  const runOutputRef = useRef(null);
+  const mediaSeqRef = useRef(0);
+  const projectFiles = project?.files || [];
   const modelOptions = Array.isArray(engine?.models) && engine.models.length ? engine.models : [{ id: 'kaka-local', label: 'kaka-local · 本地离线演示', provider: 'local', demo: true, description: '本地离线规则演示模型：不联网、不调用 DeepSeek、不消耗外部 API' }];
   const activeModelId = engine?.model || 'kaka-local';
   const activeModel = modelOptions.find((m) => m.id === activeModelId) || modelOptions[0];
   const activeIsDemo = activeModel.demo || activeModel.provider === 'local';
   const modelShort = activeIsDemo ? 'kaka-local' : (activeModel.upstream_model || activeModelId);
-  const modelFooter = activeIsDemo ? 'kaka-local 本地演示模型 · 不联网，不调用外部 API' : `${modelShort} · 经咔咔云端网关调用，按 token 结算机构积分`;
+  const activeProviderLabel = activeIsDemo ? '本地演示' : (PROVIDER_LABELS[activeModel.provider || engine?.provider] || '云端');
+  const modelFooter = activeIsDemo ? 'kaka-local 本地演示模型 · 不联网，不调用外部 API' : `${modelShort} · 经咔咔云端网关调用，按${activeModel.provider === 'doubao' ? '用量' : 'token'}结算机构积分`;
+  const mediaReady = Boolean(mediaModel && mediaModel.provider === 'doubao' && mediaModel.upstream_model);
+  // 只有 DeepSeek 的思考控制会下发到模型；豆包等其他供应商固定关闭思考选项。
+  const activeSupportsReasoning = !activeIsDemo && activeModel.provider === 'deepseek' && activeModel.supportsReasoning === true;
+  const offeredEfforts = activeSupportsReasoning
+    ? REASONING_EFFORTS.filter((e) => (activeModel.reasoningEfforts || []).includes(e.id))
+    : [];
+  const currentEffort = offeredEfforts.some((e) => e.id === engine?.reasoning?.effort)
+    ? engine.reasoning.effort
+    : (offeredEfforts.find((e) => e.id === 'low')?.id || offeredEfforts[0]?.id || 'low');
+  const thinkingEnabled = activeSupportsReasoning && engine?.reasoning?.thinking !== false;
+  const modelBusy = switchingModel || reasoningSaving || refreshingModels;
+  const catalogQuery = modelQuery.trim().toLowerCase();
+  const matchedModels = modelOptions.filter((m) => !catalogQuery || [m.id, m.label, m.upstream_model, m.description].some((v) => String(v || '').toLowerCase().includes(catalogQuery)));
+  const deepSeekModels = matchedModels.filter((m) => !(m.demo || m.provider === 'local'));
+  const localModels = matchedModels.filter((m) => m.demo || m.provider === 'local');
+  const activeEditorPath = selectedFile && isTextFilePath(selectedFile) && projectFiles.some((f) => f.path === selectedFile)
+    ? selectedFile
+    : (projectFiles.some((f) => f.path === 'index.html') ? 'index.html' : (projectFiles.find((f) => isTextFilePath(f.path))?.path || null));
+  selectedFileRef.current = selectedFile;
+  editorPathRef.current = activeEditorPath;
 
   function setCurrentProject(next) { projectRef.current = next; setProject(next); }
   function setLiveAssistantText(text) { liveRef.current = text; setLiveText(text); }
 
   useEffect(() => {
     const off = k.engine.onEvent((evt) => { if (handleEventRef.current) handleEventRef.current(evt); });
-    return off;
+    const offRun = k.projects.onRunEvent((evt) => { if (handleRunEventRef.current) handleRunEventRef.current(evt); });
+    return () => { off(); offRun(); };
   }, []);
 
   useEffect(() => {
@@ -81,8 +137,15 @@ export default function Workspace({ user, notify, engine, onModelChange, onOpenC
       const run = runningRef.current;
       runningRef.current = null;
       k.engine.cancel({ taskId: run?.taskId }).catch(() => {});
+      const scriptRun = runRef.current;
+      if (isRunBusy(scriptRun)) k.projects.stopRun({ runId: scriptRun.runId }).catch(() => {});
     };
   }, []);
+
+  useEffect(() => {
+    const node = runOutputRef.current;
+    if (node) node.scrollTop = node.scrollHeight;
+  }, [runState?.output?.length]);
 
   useEffect(() => {
     let alive = true;
@@ -112,12 +175,18 @@ export default function Workspace({ user, notify, engine, onModelChange, onOpenC
     if (codeDirty) return undefined;
     let alive = true;
     const pid = project.meta.id;
-    k.projects.read({ id: pid, path: 'index.html' })
-      .then((r) => { if (alive && projectRef.current?.meta.id === pid) { setCode(r.content || ''); codeDirtyRef.current = false; setCodeDirty(false); setCodeStale(false); setCodeError(''); } })
-      .catch(() => { if (alive) { setCode(''); setCodeError('还没有 index.html，先告诉阿飞你想做什么吧。'); } });
+    if (!activeEditorPath) { setCode(''); setCodeError('工作区里还没有可以打开的文件，先告诉阿飞你想做什么吧。'); return () => { alive = false; }; }
+    const filePath = activeEditorPath;
+    k.projects.read({ id: pid, path: filePath })
+      .then((r) => {
+        if (alive && projectRef.current?.meta.id === pid && editorPathRef.current === filePath) {
+          setCode(r.content || ''); codeDirtyRef.current = false; setCodeDirty(false); setCodeStale(false); setCodeError('');
+        }
+      })
+      .catch((e) => { if (alive && editorPathRef.current === filePath) { setCode(''); setCodeError(`无法打开 ${filePath}：${e.message || '读取失败'}`); } });
     return () => { alive = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [stage, project?.meta.id, previewVersion]);
+  }, [stage, project?.meta.id, activeEditorPath, previewVersion]);
 
   // 左侧“新建会话（⌘N）”
   useEffect(() => {
@@ -183,6 +252,154 @@ export default function Workspace({ user, notify, engine, onModelChange, onOpenC
     if (!silent) notify('已让阿飞停下来啦，想继续时再告诉我就好', 'info');
   }
 
+  function replaceRunState(next) {
+    runRef.current = next;
+    if (mountedRef.current) setRunState(next);
+  }
+
+  function resetRunState() {
+    runRef.current = null;
+    if (mountedRef.current) { setRunState(null); setRunInput(''); }
+  }
+
+  function updateRun(runId, patch) {
+    const cur = runRef.current;
+    if (!cur || cur.runId !== runId) return;
+    const next = typeof patch === 'function' ? patch(cur) : { ...cur, ...patch };
+    replaceRunState(next);
+  }
+
+  function appendRunChunk(runId, stream, text) {
+    const cur = runRef.current;
+    if (!cur || cur.runId !== runId || !text) return;
+    const output = [...(cur.output || []), { stream, text: String(text) }];
+    let total = output.reduce((n, part) => n + part.text.length, 0);
+    while (total > 160000 && output.length > 1) total -= output.shift().text.length;
+    replaceRunState({ ...cur, output });
+  }
+
+  function appendRunNotice(runId, text, stream = 'system') {
+    const cur = runRef.current;
+    if (!cur || cur.runId !== runId) return;
+    const last = cur.output?.[cur.output.length - 1]?.text || '';
+    const prefix = last && !last.endsWith('\n') ? '\n' : '';
+    appendRunChunk(runId, stream, `${prefix}${text}${String(text).endsWith('\n') ? '' : '\n'}`);
+  }
+
+  handleRunEventRef.current = (evt) => {
+    const cur = runRef.current;
+    if (!evt || !cur || evt.runId !== cur.runId) return;
+    if (evt.type === 'started') { updateRun(cur.runId, { status: 'running', startedAt: evt.startedAt || cur.startedAt }); return; }
+    if (evt.type === 'output') { appendRunChunk(cur.runId, evt.stream === 'stderr' ? 'stderr' : 'stdout', evt.text); return; }
+    if (evt.type === 'input') { appendRunChunk(cur.runId, 'input', evt.text); return; }
+    if (evt.type === 'error') {
+      appendRunNotice(cur.runId, `启动失败：${evt.message || '未知错误'}`, 'stderr');
+      updateRun(cur.runId, { status: 'error', error: evt.message || '启动失败' });
+      return;
+    }
+    if (evt.type === 'exit') {
+      const seconds = `${((evt.durationMs || 0) / 1000).toFixed(2)} s`;
+      let notice;
+      if (evt.limitExceeded) notice = '程序输出超过 1 MB，已自动停止。';
+      else if (evt.stopped) notice = `程序已停止 · 运行 ${seconds}`;
+      else if (evt.code === 0) notice = `运行结束 · 退出码 0 · 耗时 ${seconds}`;
+      else notice = `运行结束 · 退出码 ${evt.code ?? '无'}${evt.signal ? ` · 信号 ${evt.signal}` : ''} · 耗时 ${seconds}`;
+      const stream = evt.stopped || evt.code === 0 ? 'system' : 'stderr';
+      appendRunNotice(cur.runId, notice, stream);
+      updateRun(cur.runId, { status: evt.stopped ? 'stopped' : evt.code === 0 ? 'exited' : 'failed', exitCode: evt.code, signal: evt.signal || null, durationMs: evt.durationMs || 0, stopping: false });
+      refreshFiles(cur.projectId).catch(() => {});
+    }
+  };
+
+  async function stopPythonRun(silent = false) {
+    const cur = runRef.current;
+    if (!cur || !isRunBusy(cur) || cur.stopping) return;
+    updateRun(cur.runId, { stopping: true, status: cur.status === 'starting' ? 'stopping' : cur.status });
+    try { await k.projects.stopRun({ runId: cur.runId }); } catch { /* exit event reconciles state */ }
+    if (!silent) notify('正在停止运行…', 'info');
+  }
+
+  async function runPython() {
+    const curProject = projectRef.current;
+    const filePath = activeEditorPath;
+    if (!curProject || !filePath || !isPythonPath(filePath) || isRunBusy(runRef.current)) return;
+    if (runningRef.current) { notify('阿飞正在创作，请等它完成再运行代码。', 'info'); return; }
+    if (codeDirtyRef.current) {
+      const saved = await saveCode(true);
+      if (!saved) return;
+    }
+    const runId = `run_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    const initial = {
+      runId, projectId: curProject.meta.id, path: filePath, status: 'starting', startedAt: Date.now(),
+      output: [{ stream: 'system', text: `▶ Python · ${filePath}\n` }], exitCode: null, signal: null, stopping: false,
+    };
+    replaceRunState(initial);
+    setRunInput('');
+    try {
+      const res = await k.projects.runFile({ id: curProject.meta.id, path: filePath, runId });
+      if (!res?.ok) throw new Error(res?.error || '启动失败');
+    } catch (e) {
+      const msg = e?.message || '无法启动 Python';
+      if (runRef.current?.runId === runId && runRef.current.status === 'starting') {
+        appendRunNotice(runId, `启动失败：${msg}`, 'stderr');
+        updateRun(runId, { status: 'error', error: msg });
+      }
+    }
+  }
+
+  async function sendRunInput(event) {
+    event?.preventDefault?.();
+    const cur = runRef.current;
+    if (!cur || !['starting', 'running'].includes(cur.status)) return;
+    const text = runInput;
+    setRunInput('');
+    try {
+      const res = await k.projects.writeRun({ runId: cur.runId, text });
+      if (!res?.ok) { setRunInput(text); notify(res?.error || '程序没有接收输入', 'info'); }
+    } catch (e) { setRunInput(text); notify('发送输入失败：' + (e.message || '未知错误'), 'error'); }
+  }
+
+  function openWorkspaceFile(file) {
+    if (!file) return;
+    if (!isTextFilePath(file.path)) { notify('这是二进制素材，暂时不能在内置编辑器中打开。', 'info'); return; }
+    if (codeDirtyRef.current && editorPathRef.current && editorPathRef.current !== file.path) {
+      if (!window.confirm(`当前文件有未保存的修改，打开「${file.path}」会丢失这些修改。继续吗？`)) return;
+      codeDirtyRef.current = false; setCodeDirty(false); setCodeStale(false);
+    }
+    setSelectedFile(file.path);
+    if (file.path === 'index.html') { setStage('preview'); return; }
+    setCodeError('');
+    setStage('code');
+  }
+
+  async function deleteWorkspaceFile(file) {
+    const cur = projectRef.current;
+    if (!cur || deletingFile) return;
+    if (runningRef.current) { notify('阿飞正在创作，请等它完成再删除文件。', 'info'); return; }
+    if (isRunBusy(runRef.current)) { notify('请先停止正在运行的程序，再删除工作区里的文件。', 'info'); return; }
+    if (!window.confirm(`从工作区删除「${file.path}」吗？\n只会删除这一个文件，本机回收目录仍保留副本。`)) return;
+    setDeletingFile(file.path);
+    try {
+      const res = await k.projects.deleteFile({ id: cur.meta.id, path: file.path });
+      if (!res?.ok) throw new Error(res?.error || '删除失败');
+      const remaining = await refreshFiles(cur.meta.id);
+      const wasActive = selectedFileRef.current === file.path || editorPathRef.current === file.path;
+      if (runRef.current?.path === file.path && !isRunBusy(runRef.current)) resetRunState();
+      if (wasActive) {
+        codeDirtyRef.current = false; setCodeDirty(false); setCodeStale(false); setCodeError(''); setCode('');
+        const next = remaining.find((f) => f.path === 'index.html') || remaining.find((f) => isTextFilePath(f.path)) || remaining[0] || null;
+        setSelectedFile(next?.path || null);
+        if (stage === 'preview' || stage === 'code') {
+          if (next?.path === 'index.html') setStage('preview');
+          else if (next && isTextFilePath(next.path)) setStage('code');
+          else setStage('chat');
+        }
+      }
+      notify(`已删除文件 ${file.path}`, 'success');
+    } catch (e) { notify('删除失败：' + (e.message || '未知错误'), 'error'); }
+    finally { if (mountedRef.current) setDeletingFile(null); }
+  }
+
   async function switchModel(modelId) {
     if (modelId === activeModelId || switchingModel) { setModelOpen(false); return; }
     if (runningRef.current) { notify('阿飞正在创作作品，请等它完成或先停止，再切换模型。', 'info'); return; }
@@ -197,6 +414,132 @@ export default function Workspace({ user, notify, engine, onModelChange, onOpenC
     finally { setSwitchingModel(false); }
   }
 
+  async function saveReasoning(patch) {
+    if (!activeSupportsReasoning || modelBusy || runningRef.current) return;
+    const next = { thinking: typeof patch.thinking === 'boolean' ? patch.thinking : thinkingEnabled, effort: patch.effort || currentEffort };
+    if (next.thinking === thinkingEnabled && next.effort === currentEffort) return;
+    setReasoningSaving(true);
+    try {
+      const res = await k.engine.setReasoning(next);
+      if (!res?.ok) { notify(res?.error || '思考设置保存失败，请稍后重试。', 'error'); return; }
+      onModelChange?.((prev) => ({ ...(prev || {}), supportsReasoning: true, reasoning: res.reasoning || next }));
+      try { const s = await k.engine.status(); if (s) onModelChange?.(s); } catch { /* 状态轮询会继续更新 */ }
+      notify(next.thinking ? `思考已开启 · 推理强度：${REASONING_LABEL[next.effort]}` : '思考已关闭，模型将直接回答', 'success');
+    } catch (e) { notify('思考设置保存失败：' + (e.message || '本机引擎没有响应'), 'error'); }
+    finally { setReasoningSaving(false); }
+  }
+
+  async function refreshModels() {
+    if (modelBusy || runningRef.current) return;
+    setRefreshingModels(true);
+    try {
+      const res = await k.engine.refreshModels();
+      if (!res?.ok) { notify(res?.error || '刷新模型失败，请稍后重试。', 'error'); return; }
+      if (res.status) onModelChange?.(res.status);
+      notify(`已刷新模型列表，共 ${res.status?.models?.length || 0} 个可用模型`, 'success');
+    } catch (e) { notify('刷新模型失败：' + (e.message || '本机引擎没有响应'), 'error'); }
+    finally { setRefreshingModels(false); }
+  }
+
+  async function openMediaTool(kind, label, noun) {
+    const seq = ++mediaSeqRef.current;
+    const slot = kind === 'audio' ? 'kaka-voice' : `kaka-${kind}`;
+    const placeholder = kind === 'image' ? '描述你想画的画面，例如：一只戴着宇航头盔的橘猫，柔和晨光，插画风' : kind === 'video' ? '描述你想要的镜头，例如：海边的灯塔，海浪轻拍礁石，镜头缓慢推近' : noun === '播客' ? '输入本期播客的主题或文稿，例如：用三分钟讲讲为什么星星会眨眼' : '输入要配音的文字，并描述声音风格，例如：用温柔清晰的语气说“欢迎来到我的创作空间”';
+    setMediaTool({ kind, slot, label, noun, placeholder });
+    setMediaPrompt(''); setMediaModel(null); setMediaResult(null); setMediaError(''); setMediaStatus(''); setMediaBusy(false);
+    setMediaModelsLoading(true);
+    setPlusOpen(false); setModelOpen(false); setMaterialsOpen(false);
+    try {
+      const res = await cloudRequest('/api/org/ai/models');
+      if (seq !== mediaSeqRef.current) return;
+      setMediaModel((Array.isArray(res?.data) ? res.data : []).find((m) => m.name === slot) || null);
+    } catch (e) {
+      if (seq === mediaSeqRef.current) setMediaError('读取媒体模型配置失败：' + (e.message || '云端暂时没有响应'));
+    } finally {
+      if (seq === mediaSeqRef.current) setMediaModelsLoading(false);
+    }
+  }
+
+  function closeMediaTool() {
+    if (mediaBusy) return;
+    mediaSeqRef.current += 1;
+    setMediaTool(null); setMediaError(''); setMediaStatus('');
+  }
+
+  async function generateMedia() {
+    if (!mediaTool || mediaBusy) return;
+    const seq = mediaSeqRef.current;
+    const prompt = mediaPrompt.trim();
+    const pid = currentIdRef.current;
+    if (!mediaReady) { setMediaError(`管理员尚未给 ${mediaTool.slot} 绑定豆包真实模型，请先在模型配置中启用`); return; }
+    if (!prompt) { setMediaError('请先填写生成内容'); return; }
+    if (!pid) { setMediaError('请先打开一个作品'); return; }
+    setMediaBusy(true); setMediaError(''); setMediaResult(null); setMediaStatus(mediaTool.kind === 'video' ? '正在提交视频生成任务…' : '正在请求豆包真实模型…');
+    try {
+      let info;
+      if (mediaTool.kind === 'video') {
+        const res = await cloudRequest('/api/org/ai/video-generate', { method: 'POST', body: { prompt, model: mediaTool.slot } });
+        const task = res?.data || {};
+        info = task;
+        if (task.status === 'succeeded' && task.url) {
+          // 兼容快速完成或测试桩直接返回成片的响应。
+        } else {
+          if (!task.task_id) throw new Error('视频任务已提交但没有返回任务编号，请到机构积分明细核对');
+          let lastError = '';
+          let finalTask = null;
+          for (let i = 0; i < 360; i += 1) {
+            await new Promise((resolve) => setTimeout(resolve, 3000));
+            if (seq !== mediaSeqRef.current) return;
+            try {
+              const polled = await cloudRequest(`/api/org/ai/video-generate/${encodeURIComponent(task.task_id)}`);
+              finalTask = polled?.data || {};
+              lastError = '';
+            } catch (e) {
+              lastError = e.message || '查询任务失败';
+              if (e.status === 401 || e.status === 403 || e.status === 404) throw e;
+              if (i === 359) throw new Error(lastError);
+              setMediaStatus(`暂时无法查询视频进度，正在重试（${i + 1}/360）…`);
+              continue;
+            }
+            if (seq !== mediaSeqRef.current) return;
+            if (finalTask.status === 'succeeded') {
+              if (!finalTask.url) throw new Error('视频任务显示成功但没有返回成片地址，请稍后重新生成');
+              info = finalTask;
+              break;
+            }
+            if (['failed', 'expired', 'cancelled', 'canceled'].includes(finalTask.status)) {
+              throw new Error(finalTask.message || '视频生成未成功，积分已按任务状态处理');
+            }
+            setMediaStatus(finalTask.status === 'queued' ? '视频任务已排队，正在等待豆包生成…' : '豆包正在生成视频，完成后会自动保存到当前作品…');
+            if (i === 359) throw new Error(lastError || '等待视频生成超时。任务可能仍在处理中，请稍后查看积分明细');
+          }
+        }
+        setMediaStatus('视频已生成，正在保存到作品素材…');
+      } else {
+        const endpoint = mediaTool.kind === 'image' ? '/api/org/ai/image-generate' : '/api/org/ai/audio-generate';
+        const res = await cloudRequest(endpoint, { method: 'POST', body: { prompt, model: mediaTool.slot } });
+        info = res?.data || {};
+        if (!info.url) throw new Error('上游没有返回可保存的媒体数据，请查看积分明细是否已退回');
+        setMediaStatus('内容已生成，正在保存到作品素材…');
+      }
+      if (seq !== mediaSeqRef.current) return;
+      const saved = await k.projects.saveMedia({ id: pid, kind: mediaTool.kind, url: info.url });
+      if (seq !== mediaSeqRef.current) return;
+      await refreshFiles(pid);
+      if (seq !== mediaSeqRef.current) return;
+      setMediaResult({ kind: mediaTool.kind, url: `kaka://${pid}/${saved.path}?v=${Date.now()}`, path: saved.path, size: saved.size, model: info.model || mediaTool.slot, upstreamModel: info.upstream_model || mediaModel?.upstream_model || '', providerLabel: info.provider_label || PROVIDER_LABELS[info.provider] || '豆包', points: info.points, balancePoints: info.balance_points });
+      setMediaStatus('已保存到当前作品的素材目录');
+      notify(`${mediaTool.label}已生成并保存到作品素材`, 'success');
+    } catch (e) {
+      if (seq === mediaSeqRef.current) {
+        setMediaError(e.message || `${mediaTool.label}失败，请稍后重试`);
+        setMediaStatus('');
+      }
+    } finally {
+      if (seq === mediaSeqRef.current) setMediaBusy(false);
+    }
+  }
+
   async function refreshFiles(pid) {
     const files = await k.projects.files({ id: pid });
     const cur = projectRef.current;
@@ -206,10 +549,11 @@ export default function Workspace({ user, notify, engine, onModelChange, onOpenC
 
   async function refreshAfterEngineFile(pid, path, showToast = false) {
     try {
-      await refreshFiles(pid);
+      const latestFiles = await refreshFiles(pid);
       if (pid === currentIdRef.current) {
         setPreviewVersion((v) => v + 1);
-        if (path === 'index.html') { setSelectedFile('index.html'); if (codeDirtyRef.current) setCodeStale(true); }
+        if (path === editorPathRef.current && codeDirtyRef.current) setCodeStale(true);
+        if (path === 'index.html' && latestFiles.some((f) => f.path === 'index.html') && !codeDirtyRef.current) setSelectedFile('index.html');
       }
       if (showToast) notify(`阿飞刚刚写入了 ${path}`, 'success');
     } catch { /* ignore */ }
@@ -217,6 +561,11 @@ export default function Workspace({ user, notify, engine, onModelChange, onOpenC
 
   async function openProject(id, initial = false) {
     if (runningRef.current) await stopActive(true);
+    if (isRunBusy(runRef.current)) {
+      const oldRun = runRef.current;
+      updateRun(oldRun.runId, { status: 'stopping', stopping: true });
+      try { await k.projects.stopRun({ runId: oldRun.runId }); } catch { /* ignore */ }
+    }
     const seq = ++openSeqRef.current;
     currentIdRef.current = id;
     setCurrentId(id); setOpening(true); setLoadError('');
@@ -227,7 +576,9 @@ export default function Workspace({ user, notify, engine, onModelChange, onOpenC
       data.messages = Array.isArray(data.messages) ? data.messages : [];
       data.files = Array.isArray(data.files) ? data.files : [];
       setCurrentProject(data);
-      setStage('chat'); setDraft(''); setSelectedFile(data.files.some((f) => f.path === 'index.html') ? 'index.html' : (data.files[0]?.path || null));
+      const preferredFile = data.files.some((f) => f.path === 'index.html') ? 'index.html' : (data.files.find((f) => isTextFilePath(f.path))?.path || data.files[0]?.path || null);
+      resetRunState();
+      setStage('chat'); setDraft(''); setSelectedFile(preferredFile);
       setCode(''); setCodeDirty(false); codeDirtyRef.current = false; setCodeStale(false); setCodeError(''); setPreviewVersion((v) => v + 1);
       setPlusOpen(false); setModelOpen(false);
       if (data.meta.cloudWorkId) reconcileCloud(data.meta, id);
@@ -245,7 +596,12 @@ export default function Workspace({ user, notify, engine, onModelChange, onOpenC
     if (evt.type === 'status') { setStatusText(evt.text || ''); return; }
     if (evt.type === 'tool') { setToolInfo({ phase: evt.phase || '', name: evt.name || 'tool', path: evt.path || null, context: evt.context || '' }); return; }
     if (evt.type === 'chunk') { setLiveAssistantText(liveRef.current + (evt.text || '')); return; }
-    if (evt.type === 'file') { setSelectedFile(evt.path || 'index.html'); refreshAfterEngineFile(run.projectId, evt.path || 'index.html').catch(() => {}); return; }
+    if (evt.type === 'file') {
+      const writtenPath = evt.path || 'index.html';
+      if (!codeDirtyRef.current) setSelectedFile(writtenPath);
+      refreshAfterEngineFile(run.projectId, writtenPath).catch(() => {});
+      return;
+    }
     if (evt.type === 'done') {
       const pid = run.projectId;
       const finalText = String(evt.reply || liveRef.current || '').trim() || '做好啦，去右边看看效果吧！';
@@ -271,7 +627,7 @@ export default function Workspace({ user, notify, engine, onModelChange, onOpenC
           }
           if (pid === currentIdRef.current) {
             const hasHtml = (projectRef.current?.files || []).some((f) => f.path === 'index.html');
-            if (hasHtml) { setPreviewVersion((v) => v + 1); if (stage !== 'code') setStage('preview'); }
+            if (hasHtml && !codeDirtyRef.current) { setSelectedFile('index.html'); setPreviewVersion((v) => v + 1); if (stage !== 'code') setStage('preview'); }
           }
         }
       })();
@@ -316,7 +672,7 @@ export default function Workspace({ user, notify, engine, onModelChange, onOpenC
       notify('Hermes 引擎没有成功响应', 'error'); return;
     }
     run.taskId = res.taskId; run.sessionId = res.sessionId || null;
-    run.modelLabel = res.mode === 'deepseek' ? `DeepSeek · ${res.upstreamModel || 'deepseek-chat'}` : 'kaka-local';
+    run.modelLabel = res.modelLabel || modelShort;
     setRunning({ projectId: pid, taskId: res.taskId, sessionId: run.sessionId });
   }
 
@@ -397,16 +753,20 @@ export default function Workspace({ user, notify, engine, onModelChange, onOpenC
     finally { setPublishing(false); }
   }
 
-  async function saveCode() {
-    const cur = projectRef.current; if (!cur || savingCode) return;
+  async function saveCode(silent = false) {
+    const cur = projectRef.current; const filePath = activeEditorPath;
+    if (!cur || savingCode || !filePath) return false;
     setSavingCode(true);
     try {
-      await k.projects.write({ id: cur.meta.id, path: 'index.html', content: code });
-      codeDirtyRef.current = false; setCodeDirty(false); setCodeStale(false); setCodeError('');
-      setPreviewVersion((v) => v + 1); await refreshAfterEngineFile(cur.meta.id, 'index.html');
-      notify('代码已保存，右边预览已刷新 ✨', 'success');
-    } catch (e) { setCodeError(e.message || '保存失败'); notify('保存失败：' + (e.message || '未知错误'), 'error'); }
-    finally { setSavingCode(false); }
+      await k.projects.write({ id: cur.meta.id, path: filePath, content: code });
+      if (editorPathRef.current === filePath) {
+        codeDirtyRef.current = false; setCodeDirty(false); setCodeStale(false); setCodeError('');
+      }
+      setPreviewVersion((v) => v + 1); await refreshAfterEngineFile(cur.meta.id, filePath);
+      if (!silent) notify(filePath === 'index.html' ? '代码已保存，右边预览已刷新 ✨' : `${filePath} 已保存`, 'success');
+      return true;
+    } catch (e) { setCodeError(e.message || '保存失败'); if (!silent) notify('保存失败：' + (e.message || '未知错误'), 'error'); return false; }
+    finally { if (mountedRef.current) setSavingCode(false); }
   }
 
   async function newTextFile() {
@@ -415,7 +775,7 @@ export default function Workspace({ user, notify, engine, onModelChange, onOpenC
       let name = `随手记-${(cur.files || []).length + 1}.txt`; let i = 1;
       while ((cur.files || []).some((f) => f.path === name)) { i += 1; name = `随手记-${(cur.files || []).length + i}.txt`; }
       await k.projects.write({ id: cur.meta.id, path: name, content: '我的新想法：\n' });
-      await refreshFiles(cur.meta.id); setSelectedFile(name); notify(`已创建 ${name}`, 'success');
+      await refreshFiles(cur.meta.id); setSelectedFile(name); setStage('code'); notify(`已创建 ${name}`, 'success');
     } catch (e) { notify('新建文件失败：' + e.message, 'error'); }
   }
   async function newFolder() {
@@ -437,7 +797,17 @@ export default function Workspace({ user, notify, engine, onModelChange, onOpenC
   const messages = project?.messages || [];
   const files = project?.files || [];
   const hasIndex = files.some((f) => f.path === 'index.html');
+  const hasTextFile = files.some((f) => isTextFilePath(f.path));
   const runningHere = Boolean(running && running.projectId === currentIdRef.current);
+  const activeRun = runState && runState.projectId === meta.id ? runState : null;
+  const runBusy = isRunBusy(activeRun);
+  let runStatusText = '就绪';
+  let runStatusTone = 'ready';
+  if (activeRun) {
+    const map = { starting: ['正在启动…', 'busy'], running: ['运行中', 'busy'], stopping: ['正在停止…', 'busy'], exited: ['已完成', 'ok'], failed: ['运行出错', 'bad'], error: ['启动失败', 'bad'], stopped: ['已停止', 'idle'] };
+    runStatusText = map[activeRun.status]?.[0] || '就绪';
+    runStatusTone = map[activeRun.status]?.[1] || 'ready';
+  }
   const cloudStatus = meta.cloudStatus || 'local';
   const curRev = Number(meta.cloudRevision || 0);
   const pubRev = meta.cloudPublishedRevision ?? null;
@@ -472,8 +842,8 @@ export default function Workspace({ user, notify, engine, onModelChange, onOpenC
           </div>
           <div className="km-stage-tabs" role="tablist" aria-label="工作区视图">
             <button type="button" role="tab" aria-selected={stage === 'chat'} className={stage === 'chat' ? 'active' : ''} onClick={() => setStage('chat')}><Icon name="message" size={14} />对话</button>
-            <button type="button" role="tab" aria-selected={stage === 'preview'} className={stage === 'preview' ? 'active' : ''} disabled={!hasIndex} onClick={() => setStage('preview')}><Icon name="play" size={13} />预览</button>
-            <button type="button" role="tab" aria-selected={stage === 'code'} className={stage === 'code' ? 'active' : ''} disabled={!hasIndex} onClick={() => setStage('code')}><Icon name="code" size={14} />代码</button>
+            <button type="button" role="tab" aria-selected={stage === 'preview'} className={stage === 'preview' ? 'active' : ''} disabled={!hasIndex} onClick={() => { setSelectedFile('index.html'); setStage('preview'); }}><Icon name="play" size={13} />预览</button>
+            <button type="button" role="tab" aria-selected={stage === 'code'} className={stage === 'code' ? 'active' : ''} disabled={!hasTextFile} onClick={() => setStage('code')}><Icon name="code" size={14} />代码</button>
           </div>
         </div>
 
@@ -524,8 +894,8 @@ export default function Workspace({ user, notify, engine, onModelChange, onOpenC
 
               <div className="km-composer-wrap">
                 <div className="km-quick-row" aria-label="创作工具">
-                  {[['image', '生成图片', '图片'], ['video', '生成视频', '视频'], ['mic', '生成播客', '播客'], ['audio', '生成配音', '配音']].map(([icon, label, kind]) => (
-                    <button type="button" key={label} className="km-tool-btn" onClick={() => notify(`当前还没有接入${kind}生成工具；试试让阿飞做网页小作品吧。`, 'info')}><Icon name={icon} size={15} />{label}</button>
+                  {[['image', '生成图片', '图片', 'image'], ['video', '生成视频', '视频', 'video'], ['mic', '生成播客', '播客', 'audio'], ['audio', '生成配音', '配音', 'audio']].map(([icon, label, noun, kind]) => (
+                    <button type="button" key={label} className="km-tool-btn" onClick={() => openMediaTool(kind, label, noun)}><Icon name={icon} size={15} />{label}</button>
                   ))}
                 </div>
                 <div className={`km-composer ${runningHere ? 'is-running' : ''}`}>
@@ -536,16 +906,64 @@ export default function Workspace({ user, notify, engine, onModelChange, onOpenC
                     </div>
                   )}
                   {modelOpen && (
-                    <div className="km-pop km-model-pop" role="menu" aria-label="模型">
-                      <div className="km-pop-title">Hermes Agent 模型路由</div>
-                      {modelOptions.map((m) => {
-                        const selected = m.id === activeModelId;
-                        return <button type="button" key={m.id} className={selected ? 'active' : ''} disabled={runningHere || switchingModel} onClick={() => switchModel(m.id)}>
-                          <span className="km-model-check">{selected && <Icon name="check" size={13} />}</span>
-                          <div><b>{m.label || m.id}</b><small>{m.description || (m.demo ? '本地离线演示模型' : 'DeepSeek 真实模型 · 云端代理转发')}</small></div>
-                        </button>;
-                      })}
-                      <div className="km-pop-note">{activeIsDemo ? '当前是离线演示：模型由 kaka-local 提供，Agent 循环、工具执行与会话上下文由真实 Hermes Agent 驱动，不联网。' : '当前由 Hermes Agent 经咔咔云端网关调用 DeepSeek；API Key 保存在云端，不会下发到本机。切换模型会重启本地网关。'}{engine?.modelCatalogError ? ` ${engine.modelCatalogError}` : ''}</div>
+                    <div className="km-pop km-model-pop" role="dialog" aria-label="模型与思考设置">
+                      <div className="km-model-columns">
+                        <div className="km-model-list-col">
+                          <div className="km-model-search">
+                            <input type="search" value={modelQuery} onChange={(e) => setModelQuery(e.target.value)} placeholder="搜索模型" aria-label="搜索模型" autoFocus />
+                          </div>
+                          <div className="km-model-list" role="listbox" aria-label="可用模型">
+                            {deepSeekModels.length > 0 && <div className="km-model-provider">{PROVIDER_LABELS[deepSeekModels[0]?.provider] || '云端'}</div>}
+                            {deepSeekModels.map((m) => {
+                              const selected = m.id === activeModelId;
+                              const rowName = m.upstream_model || m.id;
+                              return <button type="button" key={m.id} role="option" aria-selected={selected} title={m.description || m.label}
+                                className={`km-model-option ${selected ? 'active' : ''}`} disabled={runningHere || modelBusy} onClick={() => switchModel(m.id)}>
+                                <b>{rowName}</b>
+                                {selected && thinkingEnabled && <span className="km-model-effort">· {REASONING_LABEL[currentEffort]}</span>}
+                              </button>;
+                            })}
+                            {localModels.length > 0 && <div className="km-model-provider">LOCAL</div>}
+                            {localModels.map((m) => {
+                              const selected = m.id === activeModelId;
+                              return <button type="button" key={m.id} role="option" aria-selected={selected} title={m.description || m.label}
+                                className={`km-model-option ${selected ? 'active' : ''}`} disabled={runningHere || modelBusy} onClick={() => switchModel(m.id)}>
+                                <b>kaka-local</b>
+                              </button>;
+                            })}
+                            {matchedModels.length === 0 && <div className="km-model-empty">没有匹配的模型</div>}
+                          </div>
+                          <div className="km-model-list-foot">
+                            <button type="button" className="km-model-refresh" disabled={runningHere || modelBusy} onClick={refreshModels}>
+                              <Icon name="refresh" size={14} /><span>{refreshingModels ? '正在刷新…' : '刷新模型'}</span>
+                            </button>
+                          </div>
+                        </div>
+                        <div className="km-reasoning-col">
+                          <div className="km-reasoning-heading"><span>选项</span>{reasoningSaving && <small>正在应用…</small>}</div>
+                          <div className="km-reasoning-row">
+                            <span>思考</span>
+                            <button type="button" role="switch" aria-label="思考" aria-checked={thinkingEnabled} className="km-reasoning-switch"
+                              disabled={!activeSupportsReasoning || runningHere || modelBusy} onClick={() => saveReasoning({ thinking: !thinkingEnabled })}><i /></button>
+                          </div>
+                          <div className="km-reasoning-divider" />
+                          <div className="km-reasoning-title">推理强度</div>
+                          <div className="km-reasoning-levels" role="radiogroup" aria-label="推理强度">
+                            {offeredEfforts.map((e) => {
+                              const selected = thinkingEnabled && currentEffort === e.id;
+                              return <button type="button" key={e.id} role="radio" aria-checked={selected} className={selected ? 'active' : ''}
+                                disabled={!activeSupportsReasoning || !thinkingEnabled || runningHere || modelBusy} onClick={() => saveReasoning({ effort: e.id })}>
+                                <span>{e.label}</span>{selected && <Icon name="check" size={17} />}
+                              </button>;
+                            })}
+                          </div>
+                          {!activeSupportsReasoning && <div className="km-reasoning-unavailable">{activeIsDemo ? '本地演示模型不提供思考设置' : '当前模型不提供思考设置'}</div>}
+                          {activeSupportsReasoning && !thinkingEnabled && <div className="km-reasoning-unavailable">开启思考后，可选择推理强度</div>}
+                        </div>
+                      </div>
+                      <div className="km-model-source">
+                        {activeIsDemo ? '本地离线演示：kaka-local 不联网、不调用外部 API。' : `由咔咔云端网关调用 ${activeProviderLabel}；API Key 仅保存在云端。${activeSupportsReasoning ? '修改模型或思考设置会重启本地网关。' : '切换模型会重启本地网关，当前模型不提供思考设置。'}`}{engine?.modelCatalogError ? ` ${engine.modelCatalogError}` : ''}
+                      </div>
                     </div>
                   )}
                   <textarea ref={textareaRef} id="km-prompt" aria-label="跟阿飞说说你想做什么" rows={1} value={draft} placeholder="跟阿飞说说你想做什么" disabled={runningHere}
@@ -556,7 +974,7 @@ export default function Workspace({ user, notify, engine, onModelChange, onOpenC
                     <button type="button" className="km-plus-btn" title="灵感模板" aria-label="灵感模板" onClick={() => { setPlusOpen((v) => !v); setModelOpen(false); }}><Icon name="plus" size={17} /></button>
                     <span className="km-input-hint">{runningHere ? '阿飞正在用 Hermes 处理…' : 'Enter 发送 · Shift + Enter 换行'}</span>
                     <div className="km-composer-right">
-                      <button type="button" className="km-model-btn" aria-label="选择模型" disabled={runningHere || switchingModel} title={runningHere ? '创作进行中，暂时不能切换模型' : '选择 Hermes 使用的模型'} onClick={() => { setModelOpen((v) => !v); setPlusOpen(false); }}><span className={`km-model-dot ${activeIsDemo ? '' : 'is-real'}`} />{switchingModel ? '正在切换…' : modelShort}<Icon name="chevronDown" size={13} /></button>
+                      <button type="button" className="km-model-btn" aria-label="选择模型" aria-haspopup="dialog" aria-expanded={modelOpen} disabled={runningHere || modelBusy} title={runningHere ? '创作进行中，暂时不能切换模型' : '选择模型与思考设置'} onClick={() => { setModelOpen((v) => !v); setModelQuery(''); setPlusOpen(false); }}><span className={`km-model-dot ${activeIsDemo ? '' : 'is-real'}`} />{switchingModel ? '正在切换…' : modelShort}<Icon name="chevronDown" size={13} /></button>
                       <button type="button" className="km-tool-icon" title="语音输入（演示环境未接入）" aria-label="语音输入" onClick={() => notify('本地演示环境还没有接入语音识别，先用文字告诉我吧。', 'info')}><Icon name="mic" size={16} /></button>
                       {runningHere ? (
                         <button type="button" className="km-send-btn stop" title="停止生成" aria-label="停止生成" onClick={() => stopActive(false)}><Icon name="stop" size={12} fill="currentColor" /></button>
@@ -575,7 +993,7 @@ export default function Workspace({ user, notify, engine, onModelChange, onOpenC
                 <div className="km-traffic"><i /><i /><i /></div>
                 <button type="button" className="km-icon-btn" title="刷新预览" aria-label="刷新预览" onClick={() => setPreviewVersion((v) => v + 1)}><Icon name="refresh" size={14} /></button>
                 <div className="km-url"><Icon name="lock" size={11} /><span>kaka://{meta.id || 'workspace'}/index.html</span><span className="km-url-ver">?v={previewVersion}</span></div>
-                <button type="button" className="km-code-hint" onClick={() => setStage('code')}><Icon name="code" size={13} />编辑代码</button>
+                <button type="button" className="km-code-hint" onClick={() => { setSelectedFile('index.html'); setStage('code'); }}><Icon name="code" size={13} />编辑代码</button>
               </div>
               {hasIndex ? (
                 <iframe key={`${meta.id}-${previewVersion}`} className="km-preview-frame" title="作品实时预览" src={`kaka://${meta.id}/index.html?v=${previewVersion}`} sandbox="allow-scripts allow-same-origin allow-modals allow-forms allow-popups" />
@@ -587,17 +1005,34 @@ export default function Workspace({ user, notify, engine, onModelChange, onOpenC
           ) : (
             <div className="km-code-stage">
               <div className="km-code-head">
-                <div><Icon name="fileCode" size={15} /><b>index.html</b>{codeDirty && <span className="km-dirty">● 未保存</span>}{codeStale && <span className="km-stale">阿飞刚更新了磁盘文件，保存会覆盖它</span>}</div>
-                <div><button type="button" className="km-ghost-btn" onClick={() => { codeDirtyRef.current = false; setCodeDirty(false); setPreviewVersion((v) => v + 1); setStage('preview'); }}>预览</button><button type="button" className="km-btn" disabled={savingCode || !codeDirty} onClick={saveCode}>{savingCode ? '保存中…' : '保存代码'}</button></div>
+                <div><Icon name={isPythonPath(activeEditorPath) ? 'terminal' : 'fileCode'} size={15} /><b>{activeEditorPath || '未选择文件'}</b>{codeDirty && <span className="km-dirty">● 未保存</span>}{codeStale && <span className="km-stale">阿飞刚更新了磁盘文件，保存会覆盖它</span>}</div>
+                <div>{activeEditorPath === 'index.html' && <button type="button" className="km-ghost-btn" onClick={() => { codeDirtyRef.current = false; setCodeDirty(false); setPreviewVersion((v) => v + 1); setStage('preview'); }}>预览</button>}<button type="button" className="km-btn" disabled={savingCode || !codeDirty || !activeEditorPath} onClick={() => saveCode(false)}>{savingCode ? '保存中…' : '保存代码'}</button></div>
               </div>
               {codeError && <div className="km-code-error"><Icon name="alert" size={14} />{codeError}</div>}
               <div className="km-code-editor">
                 <div className="km-line-numbers" aria-hidden="true">{Array.from({ length: Math.max(codeLines, 1) }).map((_, i) => <span key={i}>{i + 1}</span>)}</div>
-                <textarea aria-label="index.html 源码编辑器" spellCheck={false} value={code} onChange={(e) => { setCode(e.target.value); codeDirtyRef.current = true; setCodeDirty(true); }}
+                <textarea aria-label={`${activeEditorPath || '文件'} 源码编辑器`} spellCheck={false} value={code} disabled={!activeEditorPath} onChange={(e) => { setCode(e.target.value); codeDirtyRef.current = true; setCodeDirty(true); }}
                   onKeyDown={(e) => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') { e.preventDefault(); if (codeDirtyRef.current) saveCode(); } else if (e.key === 'Tab') { e.preventDefault(); const el = e.target; const s = el.selectionStart, t = el.selectionEnd; const next = code.slice(0, s) + '  ' + code.slice(t); setCode(next); codeDirtyRef.current = true; setCodeDirty(true); setTimeout(() => { el.selectionStart = el.selectionEnd = s + 2; }, 0); } }}
                 />
               </div>
-              <div className="km-code-foot"><span>HTML · 保存后先刷新预览；同步到云端时需要再次点「同步新版本」</span><span><kbd>⌘</kbd> / <kbd>Ctrl</kbd> + <kbd>S</kbd> 保存</span></div>
+              {(isPythonPath(activeEditorPath) || activeRun) && (
+                <div className={`km-runner ${runBusy ? 'is-running' : ''}`} aria-label="内置运行终端">
+                  <div className="km-runner-head">
+                    <div className="km-runner-title"><Icon name="terminal" size={15} /><b>运行终端</b><span className={`km-runner-state ${runStatusTone}`}><i />{runStatusText}</span>{activeRun?.path && activeRun.path !== activeEditorPath && <span className="km-runner-file" title={activeRun.path}>{activeRun.path}</span>}</div>
+                    <div className="km-runner-actions">
+                      {isPythonPath(activeEditorPath) && <button type="button" className="km-run-btn" disabled={runBusy || savingCode || runningHere} title={runningHere ? '阿飞正在创作，完成后即可运行' : codeDirty ? '会自动保存当前修改后运行' : '在软件内运行这个 Python 文件'} onClick={runPython}><Icon name="play" size={13} />{runBusy ? '运行中…' : '运行'}</button>}
+                      {runBusy && <button type="button" className="km-run-stop-btn" disabled={activeRun?.stopping} onClick={() => stopPythonRun(false)}><span className="km-stop-glyph" />{activeRun?.stopping ? '停止中…' : '停止'}</button>}
+                    </div>
+                  </div>
+                  <div className="km-runner-output" ref={runOutputRef} role="log" aria-label="Python 运行输出" tabIndex={0}>
+                    {activeRun ? <pre>{activeRun.output.map((part, i) => <span key={i} className={`km-run-${part.stream}`}>{part.text}</span>)}</pre> : (
+                      <div className="km-runner-empty"><span className="km-runner-prompt">›_</span><div><b>在软件里直接运行 Python</b><p>点击「运行」即可看到真实输出；支持 input() 交互输入。程序的工作目录是当前作品文件夹。</p></div></div>
+                    )}
+                  </div>
+                  {activeRun && <form className="km-runner-input" onSubmit={sendRunInput}><span>›</span><input aria-label="向运行中的程序发送输入" value={runInput} onChange={(e) => setRunInput(e.target.value)} disabled={!['starting', 'running'].includes(activeRun.status) || activeRun.stopping} placeholder={['starting', 'running'].includes(activeRun.status) ? '输入一行内容，回车发送给程序…' : '程序已结束'} autoComplete="off" spellCheck={false} /><button type="submit" disabled={!['starting', 'running'].includes(activeRun.status) || activeRun.stopping || !runInput.length}>发送</button></form>}
+                </div>
+              )}
+              <div className="km-code-foot"><span>{isPythonPath(activeEditorPath) ? 'Python · 点击「运行」直接执行；编辑后再次运行会自动保存' : activeEditorPath === 'index.html' ? 'HTML · 保存后先刷新预览；同步到云端时需要再次点「同步新版本」' : `${activeEditorPath?.split('.').pop()?.toUpperCase() || '文本'} · 修改保存在本机工作区，不影响云端版本直到重新同步`}</span><span><kbd>⌘</kbd> / <kbd>Ctrl</kbd> + <kbd>S</kbd> 保存</span></div>
             </div>
           )}
         </div>
@@ -626,12 +1061,15 @@ export default function Workspace({ user, notify, engine, onModelChange, onOpenC
             <>
               <div className="km-file-tree">
                 <div className="km-tree-root"><Icon name="chevronDown" size={12} /><Icon name="folder" size={13} />{meta.title || '我的作品'}<span>{files.length} 个文件</span></div>
-                {files.map((f) => { const isHtml = /\.(html?|css|js|json|md|txt)$/i.test(f.path); return (
-                  <button type="button" key={f.path} className={`km-file-row ${selectedFile === f.path ? 'active' : ''}`} title={f.path} onClick={() => { setSelectedFile(f.path); if (f.path === 'index.html') setStage('preview'); else notify('这个文件已保存在工作区；当前演示编辑器聚焦 index.html。', 'info'); }}>
-                    <span className="km-file-icon"><Icon name={isHtml ? 'fileCode' : 'file'} size={15} /></span>
-                    <span className="km-file-name">{f.path}</span>
-                    {f.path === 'index.html' && <span className="km-file-badge">预览</span>}
-                  </button>
+                {files.map((f) => { const isPython = isPythonPath(f.path); const isText = isTextFilePath(f.path); const deleteBlocked = Boolean(deletingFile) || runningHere || runBusy || savingCode; return (
+                  <div className={`km-file-item ${selectedFile === f.path ? 'active' : ''}`} key={f.path}>
+                    <button type="button" className={`km-file-row ${selectedFile === f.path ? 'active' : ''}`} title={f.path} onClick={() => openWorkspaceFile(f)}>
+                      <span className="km-file-icon"><Icon name={isPython ? 'terminal' : isText ? 'fileCode' : 'file'} size={15} /></span>
+                      <span className="km-file-name">{f.path}</span>
+                      {f.path === 'index.html' ? <span className="km-file-badge">预览</span> : isPython && <span className="km-file-badge run">可运行</span>}
+                    </button>
+                    <button type="button" className="km-file-delete" aria-label={`删除文件 ${f.path}`} title={deleteBlocked ? (runBusy ? '程序运行中，请先停止' : runningHere ? '阿飞正在创作，请稍候' : '正在处理文件…') : `删除文件 ${f.path}`} disabled={deleteBlocked} onClick={() => deleteWorkspaceFile(f)}><Icon name="trash" size={13} /></button>
+                  </div>
                 ); })}
               </div>
               <div className="km-new-row"><button type="button" className="km-mini-btn" onClick={newTextFile}><Icon name="filePlus" size={13} />新建文件</button><button type="button" className="km-mini-btn" onClick={newFolder}><Icon name="folderPlus" size={13} />新建文件夹</button></div>
@@ -658,6 +1096,48 @@ export default function Workspace({ user, notify, engine, onModelChange, onOpenC
           <button type="button" onClick={openMaterials}><Icon name="layers" size={15} />素材中心</button>
         </div>
       </aside>
+
+      {mediaTool && (
+        <div className="km-modal-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) closeMediaTool(); }}>
+          <div className="km-media-modal" role="dialog" aria-modal="true" aria-label={`${mediaTool.label} · 真实模型`}>
+            <div className="km-modal-head">
+              <div><span className="km-modal-ico"><Icon name={mediaTool.kind === 'image' ? 'image' : mediaTool.kind === 'video' ? 'video' : mediaTool.kind === 'audio' && mediaTool.noun === '播客' ? 'mic' : 'audio'} size={18} /></span><div><h3>{mediaTool.label}</h3><p>由豆包真实模型生成，成品保存到当前作品</p></div></div>
+              <button type="button" className="km-icon-btn" aria-label="关闭媒体生成" onClick={closeMediaTool} disabled={mediaBusy}><span style={{ fontSize: 20 }}>×</span></button>
+            </div>
+            <div className="km-media-model-line">
+              <span className="km-media-slot">{mediaTool.slot}</span>
+              {mediaModelsLoading ? <span>正在读取模型配置…</span> : mediaReady ? <span><b>豆包</b> · 实际模型 {mediaModel.upstream_model}</span> : <span>尚未接入真实模型</span>}
+            </div>
+            {!mediaModelsLoading && !mediaReady && (
+              <div className="km-media-notice" role="alert">
+                {mediaModel
+                  ? (mediaModel.provider === 'deepseek' ? 'DeepSeek 不提供这种媒体生成能力；' : `${mediaModel.provider === 'kaka' ? '本地演示' : mediaModel.provider} 渠道当前未绑定可用的真实媒体模型；`) : `模型 ${mediaTool.slot} 当前未启用；`}
+                请机构管理员在控制台的「模型与计费」中编辑 {mediaTool.slot} 本身，选择豆包并保存真实模型。这里不会生成演示占位文件，也不会扣积分。
+              </div>
+            )}
+            <label className="km-media-label" htmlFor="km-media-prompt">{mediaTool.noun === '图片' || mediaTool.noun === '视频' ? '画面描述' : mediaTool.noun === '播客' ? '播客主题或文稿' : '配音内容'}</label>
+            <textarea id="km-media-prompt" className="km-media-prompt" aria-label={`${mediaTool.label}提示词`} value={mediaPrompt} onChange={(e) => setMediaPrompt(e.target.value)} placeholder={mediaTool.placeholder} maxLength={2000} rows={4} disabled={mediaBusy} />
+            <div className="km-media-limit">{mediaPrompt.length} / 2000 · 提交后会按模型计费规则扣除机构积分</div>
+            {mediaError && <div className="km-media-notice is-error" role="alert"><Icon name="alert" size={14} />{mediaError}</div>}
+            {mediaStatus && <div className="km-media-status" role="status"><span className={mediaBusy ? 'km-spin' : ''} />{mediaStatus}</div>}
+            {mediaResult && (
+              <div className="km-media-result" role="group" aria-label={`${mediaTool.label}结果`}>
+                {mediaResult.kind === 'image' && <img className="km-media-image" src={mediaResult.url} alt={`由豆包生成的图片，保存在 ${mediaResult.path}`} />}
+                {mediaResult.kind === 'audio' && <audio className="km-media-audio" controls preload="metadata" src={mediaResult.url}>当前系统无法播放此音频，文件已保存。</audio>}
+                {mediaResult.kind === 'video' && <video className="km-media-video" controls preload="metadata" playsInline src={mediaResult.url}>当前系统无法播放此视频，文件已保存。</video>}
+                <div className="km-media-result-meta"><b>{mediaResult.providerLabel} · {mediaResult.upstreamModel || mediaResult.model}</b><span>已保存：{mediaResult.path}</span>{Number.isFinite(Number(mediaResult.points)) && <span>本次 {mediaResult.points} 积分{Number.isFinite(Number(mediaResult.balancePoints)) ? ` · 余额 ${mediaResult.balancePoints}` : ''}</span>}</div>
+              </div>
+            )}
+            <div className="km-media-actions">
+              <button type="button" className="km-ghost-btn" onClick={closeMediaTool} disabled={mediaBusy}>{mediaResult ? '完成' : '取消'}</button>
+              <button type="button" className="km-btn km-media-submit" onClick={generateMedia} disabled={mediaBusy || mediaModelsLoading || !mediaReady || !mediaPrompt.trim()}>
+                {mediaBusy ? (mediaTool.kind === 'video' ? '豆包生成中…' : '正在生成…') : `生成${mediaTool.noun}`}
+              </button>
+            </div>
+            <div className="km-media-footnote"><Icon name="info" size={13} />{mediaTool.slot} 必须由管理员独立绑定真实豆包模型并启用；生成失败不扣积分，异步视频任务中断或失败会自动退回预扣积分。</div>
+          </div>
+        </div>
+      )}
 
       {materialsOpen && (
         <div className="km-modal-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setMaterialsOpen(false); }}>

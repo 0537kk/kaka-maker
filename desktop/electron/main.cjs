@@ -8,6 +8,7 @@ const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
 const { HermesRuntime } = require('./hermes-runtime.cjs');
 const { RuntimeBootstrap } = require('./runtime-bootstrap.cjs');
+const { decodeMediaDataUrl, downloadMediaUrl, saveMediaAsset } = require('./media-assets.cjs');
 
 const APP_ROOT = path.join(__dirname, '..');
 const RENDERER_DIST = path.join(APP_ROOT, 'dist');
@@ -39,7 +40,9 @@ let pipelinePromise = null;
 let pipelineGeneration = 0;
 let cloudModelCatalog = { mode: 'demo', source: 'local', default_model: 'kaka-local', models: [], allow_demo_fallback: true, provider_configured: false, upstream_model: null, error: null };
 let preferredModelId = null;
+let reasoningPreferences = {};
 let appliedModelSignature = null;
+let refreshingModels = false;
 const engineDir = () => process.env.KAKA_ENGINE_DIR || (app.isPackaged ? path.join(activeRuntimeEnv?.engineRoot || path.join(userData || '', 'runtime-env', 'engine'), 'kaka') : path.join(DEV_ENGINE_ROOT, 'kaka'));
 const engineRootDir = () => process.env.KAKA_ENGINE_ROOT || (app.isPackaged ? (activeRuntimeEnv?.engineRoot || path.join(userData || '', 'runtime-env', 'engine')) : DEV_ENGINE_ROOT);
 
@@ -49,6 +52,7 @@ let projectsRoot = '';
 let session = { token: null, user: null, org: null };
 let hermesRuntime = null;
 let shuttingDown = false;
+const projectRuns = new Map();
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'kaka', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
@@ -90,7 +94,8 @@ function mimeOf(file) {
     '.html': 'text/html; charset=utf-8', '.htm': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8',
     '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.json': 'application/json; charset=utf-8',
     '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp',
-    '.ico': 'image/x-icon', '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.woff2': 'font/woff2', '.txt': 'text/plain; charset=utf-8',
+    '.ico': 'image/x-icon', '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.m4a': 'audio/mp4', '.aac': 'audio/aac', '.flac': 'audio/flac',
+    '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime', '.woff2': 'font/woff2', '.txt': 'text/plain; charset=utf-8',
     '.md': 'text/markdown; charset=utf-8',
   })[ext] || 'application/octet-stream';
 }
@@ -129,6 +134,66 @@ function listProjectFiles(id) {
   };
   walk(base);
   return out.sort((a, b) => (a.path === 'index.html' ? -1 : b.path === 'index.html' ? 1 : a.path.localeCompare(b.path)));
+}
+
+function emitProjectRun(evt) {
+  try { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('project-run:event', evt); } catch { /* window may be gone */ }
+}
+
+function pythonForProjectRun() {
+  if (process.env.KAKA_PYTHON) {
+    return { cmd: process.env.KAKA_PYTHON, env: {} };
+  }
+  if (hermesRuntime) {
+    try { return hermesRuntime.pythonCommand(); } catch { /* pipeline may be restarting; try verified runtime below */ }
+  }
+  if (activeRuntimeEnv?.python && fs.existsSync(activeRuntimeEnv.python)) {
+    const site = activeRuntimeEnv.sitePackages || path.join(activeRuntimeEnv.engineRoot || '', '.venv', 'lib', 'python3.12', 'site-packages');
+    const paths = [site, activeRuntimeEnv.engineRoot].filter(Boolean);
+    return { cmd: activeRuntimeEnv.python, env: { ...(paths.length ? { PYTHONPATH: paths.join(path.delimiter) } : {}), PYTHONNOUSERSITE: '1', PYTHONUTF8: '1' } };
+  }
+  const devPython = process.env.KAKA_PYTHON || path.join(DEV_ENGINE_ROOT, '.venv', 'bin', 'python');
+  if (!app.isPackaged && fs.existsSync(devPython)) return { cmd: devPython, env: {} };
+  throw new Error('本机 Python 运行环境尚未准备好，请等待顶部环境进度完成后再运行。');
+}
+
+function finishProjectRun(rec, evt) {
+  if (!rec || rec.final) return;
+  rec.final = true;
+  projectRuns.delete(rec.runId);
+  emitProjectRun({ runId: rec.runId, projectId: rec.projectId, path: rec.path, ...evt });
+}
+
+function stopProjectRun(rec) {
+  if (!rec || rec.final || !rec.child) return;
+  rec.stopped = true;
+  try { rec.child.kill('SIGTERM'); } catch { /* already exited */ }
+  const timer = setTimeout(() => {
+    if (!rec.final) { try { rec.child.kill('SIGKILL'); } catch { /* already exited */ } }
+  }, 1500);
+  timer.unref?.();
+}
+
+function stopProjectRunsForProject(id = null) {
+  for (const rec of [...projectRuns.values()]) if (id === null || rec.projectId === id) stopProjectRun(rec);
+}
+
+function moveProjectFileToTrash(id, rel) {
+  const root = projectDir(id);
+  const abs = resolveIn(root, rel);
+  const lst = fs.lstatSync(abs);
+  if (!lst.isFile() || lst.isSymbolicLink()) throw new Error('只能删除工作区里的单个普通文件');
+  const trash = path.join(userData, '.trash', 'files');
+  fs.mkdirSync(trash, { recursive: true });
+  const dest = path.join(trash, `${id}-${Date.now()}-${path.basename(abs)}`);
+  try { fs.renameSync(abs, dest); }
+  catch { fs.copyFileSync(abs, dest); fs.unlinkSync(abs); }
+  let parent = path.dirname(abs);
+  while (parent !== root && parent.startsWith(root + path.sep)) {
+    try { if (fs.readdirSync(parent).length !== 0) break; fs.rmdirSync(parent); } catch { break; }
+    parent = path.dirname(parent);
+  }
+  return { ok: true, path: rel, trashed: true };
 }
 function readChats(id) {
   try {
@@ -176,6 +241,7 @@ function clearSession() {
   session = { token: null, user: null, org: null };
   cloudModelCatalog = localModelCatalog('signed-out');
   preferredModelId = null;
+  reasoningPreferences = {};
   try { fs.rmSync(sessionFile(), { force: true }); } catch { /* ignore */ }
 }
 
@@ -221,8 +287,14 @@ function runtimeVerbose() { return process.env.KAKA_HERMES_LOG === '1' || proces
 // 未登录、未配置、云端不可达或配置明确允许时，可明确回退到 kaka-local 本地演示。
 // ---------------------------------------------------------------------------
 const MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$/;
+const REASONING_EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh'];
+const DEFAULT_REASONING = Object.freeze({ thinking: true, effort: 'low' });
+const REAL_PROVIDER_LABELS = Object.freeze({ deepseek: 'DeepSeek', doubao: '豆包' });
+const isRealProviderMode = (mode) => typeof mode === 'string' && Object.prototype.hasOwnProperty.call(REAL_PROVIDER_LABELS, mode);
+const realModelLabel = (cfg) => isRealProviderMode(cfg?.mode) ? `${REAL_PROVIDER_LABELS[cfg.mode]} · ${cfg.upstreamModel || cfg.id}` : 'kaka-local 本地演示模型';
 const LOCAL_MODEL_OPTION = Object.freeze({
   id: 'kaka-local', label: 'kaka-local · 本地离线演示', provider: 'local', demo: true,
+  supportsReasoning: false, reasoningEfforts: [],
   description: '本地离线规则演示模型：不联网、不调用 DeepSeek、不消耗外部 API',
 });
 
@@ -240,18 +312,28 @@ function cleanModelText(value, fallback, max = 100) {
 }
 
 function normalizeCloudModelCatalog(raw, source = 'cloud') {
-  if (!raw || typeof raw !== 'object' || raw.mode !== 'deepseek') return localModelCatalog(source);
+  if (!raw || typeof raw !== 'object' || !isRealProviderMode(raw.mode)) return localModelCatalog(source);
+  const provider = raw.mode;
+  const providerLabel = REAL_PROVIDER_LABELS[provider];
   const rawModels = Array.isArray(raw.models) ? raw.models.slice(0, 16) : [];
   const real = [];
   for (const item of rawModels) {
-    if (!item || typeof item !== 'object' || item.demo === true || item.provider !== 'deepseek') continue;
+    if (!item || typeof item !== 'object' || item.demo === true || item.provider !== provider) continue;
     const id = String(item.id || '');
     if (!MODEL_ID_RE.test(id) || real.some(m => m.id === id)) continue;
-    const upstream = MODEL_ID_RE.test(String(item.upstream_model || raw.upstream_model || '')) ? String(item.upstream_model || raw.upstream_model) : 'deepseek-chat';
-    const label = cleanModelText(item.label, `DeepSeek · ${upstream}`, 70);
+    const candidateUpstream = String(item.upstream_model || raw.upstream_model || '').trim();
+    const upstream = MODEL_ID_RE.test(candidateUpstream) ? candidateUpstream : (provider === 'deepseek' ? 'deepseek-chat' : '');
+    if (!upstream) continue;
+    const label = cleanModelText(item.label, `${providerLabel} · ${upstream}`, 70);
+    const supportsReasoning = provider === 'deepseek' && item.supports_thinking === true;
+    const offeredEfforts = Array.isArray(item.reasoning_efforts)
+      ? item.reasoning_efforts.map(v => String(v).toLowerCase()).filter(v => REASONING_EFFORTS.includes(v)) : [];
+    const reasoningEfforts = supportsReasoning
+      ? (offeredEfforts.length ? [...new Set(offeredEfforts)] : [...REASONING_EFFORTS]) : [];
     real.push({
-      id, label, provider: 'deepseek', demo: false, upstream_model: upstream,
-      description: cleanModelText(item.description, `DeepSeek 真实模型（${upstream}）· 云端代理转发 · 按 token 结算机构积分`),
+      id, label, provider, demo: false, upstream_model: upstream,
+      supportsReasoning, reasoningEfforts,
+      description: cleanModelText(item.description, `${providerLabel} 真实模型（${upstream}）· 云端代理转发 · 按指令用量结算机构积分`),
     });
   }
   if (!real.length) return localModelCatalog(source);
@@ -261,8 +343,9 @@ function normalizeCloudModelCatalog(raw, source = 'cloud') {
   const defaultModel = real.some(m => m.id === requestedDefault) ? requestedDefault : real[0].id;
   const gatewayPath = typeof raw.gateway_path === 'string' && /^\/api\/[A-Za-z0-9_\-/]{1,120}$/.test(raw.gateway_path) && !raw.gateway_path.includes('..')
     ? raw.gateway_path : '/api/org/ai/hermes/v1';
+  const defaultUpstream = real.find(m => m.id === defaultModel)?.upstream_model;
   return {
-    mode: 'deepseek', source, default_model: defaultModel, upstream_model: real.find(m => m.id === defaultModel)?.upstream_model || 'deepseek-chat',
+    mode: provider, source, default_model: defaultModel, upstream_model: defaultUpstream,
     gateway_path: gatewayPath, allow_demo_fallback: allowDemo, provider_configured: true, models, error: null,
   };
 }
@@ -286,55 +369,105 @@ function savePreferredModel(id) {
   } catch { /* 偏好保存失败不影响当前选择 */ }
 }
 
+function normalizeReasoningPreference(value) {
+  const obj = value && typeof value === 'object' ? value : {};
+  const effort = String(obj.effort || '').trim().toLowerCase();
+  return { thinking: obj.thinking !== false, effort: REASONING_EFFORTS.includes(effort) ? effort : DEFAULT_REASONING.effort };
+}
+
+function reasoningPreferenceFile() { return path.join(userData, 'reasoning-preference.json'); }
+function loadReasoningPreferences() {
+  try {
+    const obj = JSON.parse(fs.readFileSync(reasoningPreferenceFile(), 'utf8'));
+    const raw = obj && obj.byUser && session.user ? obj.byUser[String(session.user.id)] : null;
+    const result = {};
+    if (raw && typeof raw === 'object') {
+      for (const [model, pref] of Object.entries(raw)) {
+        if (MODEL_ID_RE.test(model)) result[model] = normalizeReasoningPreference(pref);
+      }
+    }
+    return result;
+  } catch { return {}; }
+}
+function saveReasoningPreferences() {
+  if (!session.user) return;
+  try {
+    let obj = {};
+    try { obj = JSON.parse(fs.readFileSync(reasoningPreferenceFile(), 'utf8')) || {}; } catch { /* first write */ }
+    const byUser = obj.byUser && typeof obj.byUser === 'object' ? { ...obj.byUser } : {};
+    byUser[String(session.user.id)] = reasoningPreferences;
+    atomicWrite(reasoningPreferenceFile(), JSON.stringify({ byUser }, null, 2));
+  } catch { /* 偏好保存失败不影响当前选择 */ }
+}
+
+function activeReasoningPreference(upstreamModel) {
+  return normalizeReasoningPreference(reasoningPreferences[upstreamModel] || DEFAULT_REASONING);
+}
+
 function demoModelConfig() {
   return {
     mode: 'hermes-local-demo', provider: 'local', id: LOCAL_MODEL_OPTION.id, label: 'kaka-local 本地演示模型',
-    upstreamModel: null, gatewayBaseUrl: null, token: null,
+    upstreamModel: null, supportsReasoning: false, reasoning: null, gatewayBaseUrl: null, token: null,
   };
 }
 
 function effectiveModelConfig() {
-  if (cloudModelCatalog.mode !== 'deepseek' || !session.token) return demoModelConfig();
+  if (!isRealProviderMode(cloudModelCatalog.mode) || !session.token) return demoModelConfig();
   const wanted = preferredModelId || cloudModelCatalog.default_model;
   let opt = cloudModelCatalog.models.find(m => m.id === wanted);
   if (!opt || (opt.demo && !cloudModelCatalog.allow_demo_fallback)) opt = cloudModelCatalog.models.find(m => !m.demo) || cloudModelCatalog.models[0];
   if (!opt || opt.demo) return demoModelConfig();
+  const provider = cloudModelCatalog.mode;
+  const upstreamModel = opt.upstream_model || cloudModelCatalog.upstream_model;
+  if (!upstreamModel) return demoModelConfig();
+  const supportsReasoning = provider === 'deepseek' && opt.supportsReasoning === true;
   return {
-    mode: 'deepseek', provider: 'deepseek', id: opt.id, label: opt.label, upstreamModel: opt.upstream_model || cloudModelCatalog.upstream_model || 'deepseek-chat',
+    mode: provider, provider, id: opt.id, label: opt.label, upstreamModel,
+    supportsReasoning, reasoning: supportsReasoning ? activeReasoningPreference(upstreamModel) : null,
     gatewayBaseUrl: `${API_BASE}${cloudModelCatalog.gateway_path || '/api/org/ai/hermes/v1'}`, token: session.token,
   };
 }
 
 function modelDisplayMeta(cfg) {
-  if (cfg.mode === 'deepseek') {
+  if (isRealProviderMode(cfg.mode)) {
+    const supportsReasoning = cfg.mode === 'deepseek' && cfg.supportsReasoning === true;
+    const providerLabel = REAL_PROVIDER_LABELS[cfg.mode];
     return {
-      model: cfg.id, modelLabel: `DeepSeek · ${cfg.upstreamModel}`, upstreamModel: cfg.upstreamModel, mode: 'deepseek',
-      modeLabel: `Hermes Agent · DeepSeek ${cfg.upstreamModel}`, provider: 'deepseek', demo: false, routing: 'cloud-proxy',
+      model: cfg.id, modelLabel: `${providerLabel} · ${cfg.upstreamModel}`, upstreamModel: cfg.upstreamModel, mode: cfg.mode,
+      modeLabel: `Hermes Agent · ${providerLabel} ${cfg.upstreamModel}`, provider: cfg.mode, demo: false, routing: 'cloud-proxy',
+      supportsReasoning, reasoning: supportsReasoning ? normalizeReasoningPreference(cfg.reasoning) : null,
     };
   }
   return {
     model: 'kaka-local', modelLabel: 'kaka-local 本地演示模型', upstreamModel: null, mode: 'hermes-local-demo',
     modeLabel: 'Hermes Agent · kaka-local 本地演示模型', provider: 'local', demo: true, routing: 'local-builtin',
+    supportsReasoning: false, reasoning: null,
   };
 }
 
 function publicModelCatalog() {
   const c = cloudModelCatalog;
   return {
-    models: c.models.map(m => ({ id: m.id, label: m.label, provider: m.provider, demo: !!m.demo, upstream_model: m.upstream_model || null, description: m.description })),
+    models: c.models.map(m => ({
+      id: m.id, label: m.label, provider: m.provider, demo: !!m.demo, upstream_model: m.upstream_model || null,
+      supportsReasoning: m.supportsReasoning === true, reasoningEfforts: m.supportsReasoning ? [...(m.reasoningEfforts || [])] : [],
+      description: m.description,
+    })),
     modelCatalogMode: c.mode, modelCatalogSource: c.source, modelCatalogError: c.error || null,
-    allowDemoFallback: c.mode === 'deepseek' ? !!c.allow_demo_fallback : true,
+    allowDemoFallback: isRealProviderMode(c.mode) ? !!c.allow_demo_fallback : true,
     providerConfigured: !!c.provider_configured,
   };
 }
 
 function decorateEngineStatus(s) {
-  return { ...s, ...modelDisplayMeta(effectiveModelConfig()), ...publicModelCatalog() };
+  // s 是当前已绑定到运行时的模型；切换/思考偏好写入后、旧进程尚未停完时，
+  // 不能用新的偏好覆盖它，否则会短暂把旧配置误报为已就绪的新配置。
+  return { ...modelDisplayMeta(effectiveModelConfig()), ...s, ...publicModelCatalog() };
 }
 
 function runtimeSignature(cfg) {
   const tokenFingerprint = cfg.token ? crypto.createHash('sha256').update(String(cfg.token)).digest('hex').slice(0, 16) : null;
-  return JSON.stringify({ mode: cfg.mode, provider: cfg.provider, id: cfg.id, upstreamModel: cfg.upstreamModel, gatewayBaseUrl: cfg.gatewayBaseUrl, tokenFingerprint });
+  return JSON.stringify({ mode: cfg.mode, provider: cfg.provider, id: cfg.id, upstreamModel: cfg.upstreamModel, supportsReasoning: cfg.supportsReasoning === true, reasoning: cfg.reasoning || null, gatewayBaseUrl: cfg.gatewayBaseUrl, tokenFingerprint });
 }
 
 async function refreshCloudModelCatalog() {
@@ -520,16 +653,17 @@ function registerIpc() {
     if (me.ok) { session.user = me.data.user; session.org = me.data.org; }
     persistSession();
     preferredModelId = loadPreferredModel();
+    reasoningPreferences = loadReasoningPreferences();
     try { await applyModelRouting(); } catch { /* 模型路由失败不阻止登录，状态栏可重试 */ }
     const selected = effectiveModelConfig();
-    return { ok: true, user: session.user, org: session.org, mode: selected.mode, model: selected.id, modelLabel: selected.mode === 'deepseek' ? `DeepSeek · ${selected.upstreamModel}` : 'kaka-local 本地演示模型' };
+    return { ok: true, user: session.user, org: session.org, mode: selected.mode, model: selected.id, modelLabel: realModelLabel(selected) };
   });
   ipcMain.handle('auth:me', async () => {
     if (!session.token) return { ok: false, user: null };
     const me = await cloudFetch('GET', '/api/auth/me');
     if (!me.ok) { if (me.status === 401) clearSession(); return { ok: false, status: me.status, error: me.error }; }
     session.user = me.data.user; session.org = me.data.org; persistSession();
-    if (preferredModelId === null) preferredModelId = loadPreferredModel();
+    if (preferredModelId === null) { preferredModelId = loadPreferredModel(); reasoningPreferences = loadReasoningPreferences(); }
     try { await applyModelRouting(); } catch { /* 稍后由状态栏重试 */ }
     return { ok: true, user: session.user, org: session.org };
   });
@@ -583,6 +717,7 @@ function registerIpc() {
   });
   ipcMain.handle('projects:delete', async (_e, { id } = {}) => {
     safeProjectId(id);
+    stopProjectRunsForProject(id);
     if (hermesRuntime) {
       if (hermesRuntime.active && hermesRuntime.active.projectId === id) await hermesRuntime.interrupt();
       hermesRuntime.forgetProject(id);
@@ -591,6 +726,85 @@ function registerIpc() {
     return { ok: true };
   });
   ipcMain.handle('projects:files', (_e, { id } = {}) => listProjectFiles(safeProjectId(id)));
+  ipcMain.handle('projects:delete-file', (_e, { id, path: rel } = {}) => {
+    const rid = safeProjectId(id); const meta = readMeta(rid); if (!meta) throw new Error('项目不存在或已被删除');
+    const r = safeRel(rel);
+    if (!listProjectFiles(rid).some((f) => f.path === r)) throw new Error('工作区里没有这个文件，可能已经被删除');
+    if ([...projectRuns.values()].some((rec) => rec.projectId === rid)) throw new Error('当前有程序正在运行，请先停止再删除文件');
+    const result = moveProjectFileToTrash(rid, r);
+    meta.updatedAt = nowIso(); writeMeta(rid, meta);
+    return { ...result, updatedAt: meta.updatedAt };
+  });
+  ipcMain.handle('projects:run-file', (_e, { id, path: rel, runId } = {}) => {
+    const rid = safeProjectId(id); const r = safeRel(rel);
+    if (!/\.py$/i.test(r)) throw new Error('目前支持在内置终端直接运行 Python（.py）文件');
+    if (!/^[A-Za-z0-9_-]{12,100}$/.test(String(runId || ''))) throw new Error('非法的运行任务标识');
+    if (projectRuns.has(runId)) throw new Error('这个运行任务已经存在');
+    if ([...projectRuns.values()].some((rec) => rec.projectId === rid)) throw new Error('当前工作区已有程序在运行，请先停止再试');
+    const root = projectDir(rid); const abs = resolveIn(root, r);
+    if (!fs.existsSync(abs)) throw new Error('文件不存在，可能已经从工作区删除');
+    const realRoot = fs.realpathSync(root); const realAbs = fs.realpathSync(abs);
+    if (!realAbs.startsWith(realRoot + path.sep) || !fs.statSync(realAbs).isFile()) throw new Error('只能运行当前工作区内的 Python 文件');
+    const py = pythonForProjectRun();
+    const env = {
+      PATH: process.env.PATH || '/usr/bin:/bin:/usr/sbin:/sbin',
+      HOME: process.env.HOME || app.getPath('home'), TMPDIR: process.env.TMPDIR || '/tmp',
+      LANG: process.env.LANG || 'zh_CN.UTF-8', LC_ALL: process.env.LC_ALL || process.env.LANG || 'zh_CN.UTF-8',
+      PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1', PYTHONUNBUFFERED: '1', PYTHONDONTWRITEBYTECODE: '1',
+      PYTHONNOUSERSITE: '1', TERM: 'dumb', NO_COLOR: '1',
+      ...(py.env || {}),
+    };
+    const child = spawn(py.cmd, ['-u', realAbs], { cwd: realRoot, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+    const rec = {
+      runId, projectId: rid, path: r, child, startedAt: Date.now(), stopped: false, final: false,
+      limitExceeded: false, outputChars: 0,
+    };
+    projectRuns.set(runId, rec);
+    child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
+    const onOutput = (stream) => (chunk) => {
+      if (rec.final) return;
+      const text = String(chunk || '');
+      if (!text) return;
+      rec.outputChars += text.length;
+      if (rec.outputChars > 1024 * 1024) {
+        rec.limitExceeded = true; rec.stopped = true;
+        try { child.kill('SIGTERM'); } catch { /* ignore */ }
+      }
+      emitProjectRun({ type: 'output', runId, projectId: rid, path: r, stream, text });
+    };
+    child.stdout.on('data', onOutput('stdout'));
+    child.stderr.on('data', onOutput('stderr'));
+    child.stdin.on('error', () => { /* 程序可能不读 stdin 就退出，写端 EPIPE 不应让主进程报错 */ });
+    child.on('error', (err) => finishProjectRun(rec, { type: 'error', message: `无法启动 Python：${err.message}` }));
+    child.on('close', (code, signal) => finishProjectRun(rec, {
+      type: 'exit', code: typeof code === 'number' ? code : null, signal: signal || null,
+      stopped: rec.stopped, limitExceeded: rec.limitExceeded, durationMs: Date.now() - rec.startedAt,
+    }));
+    emitProjectRun({ type: 'started', runId, projectId: rid, path: r, startedAt: rec.startedAt });
+    return { ok: true, runId, projectId: rid, path: r };
+  });
+  ipcMain.handle('projects:run-input', (_e, { runId, text } = {}) => {
+    const rec = projectRuns.get(String(runId || ''));
+    if (!rec || rec.final) return { ok: false, error: '程序已经结束，不能再输入' };
+    const raw = String(text ?? '');
+    if (raw.length > 4096) return { ok: false, error: '一次输入最多 4096 个字符' };
+    const payload = raw.endsWith('\n') ? raw : `${raw}\n`;
+    return new Promise((resolve) => {
+      try {
+        rec.child.stdin.write(payload, 'utf8', (err) => {
+          if (err) { resolve({ ok: false, error: '程序没有接收输入，可能已经结束' }); return; }
+          emitProjectRun({ type: 'input', runId: rec.runId, projectId: rec.projectId, path: rec.path, text: payload });
+          resolve({ ok: true });
+        });
+      } catch (e) { resolve({ ok: false, error: String(e?.message || e) }); }
+    });
+  });
+  ipcMain.handle('projects:stop-run', (_e, { runId } = {}) => {
+    const rec = projectRuns.get(String(runId || ''));
+    if (!rec) return { ok: true, alreadyExited: true };
+    stopProjectRun(rec);
+    return { ok: true };
+  });
   ipcMain.handle('projects:read', (_e, { id, path: rel } = {}) => {
     const rid = safeProjectId(id); const r = safeRel(rel); const abs = resolveIn(projectDir(rid), r);
     const stat = fs.statSync(abs);
@@ -605,6 +819,15 @@ function registerIpc() {
     atomicWrite(abs, String(content ?? ''));
     meta.updatedAt = nowIso(); writeMeta(rid, meta);
     return { ok: true, path: r, savedAt: meta.updatedAt };
+  });
+  ipcMain.handle('projects:save-media', async (_e, { id, kind, url } = {}) => {
+    const rid = safeProjectId(id); const meta = readMeta(rid); if (!meta) throw new Error('项目不存在');
+    if (!['image', 'audio', 'video'].includes(kind)) throw new Error('不支持的媒体类型');
+    if (typeof url !== 'string' || url.length > 750 * 1024 * 1024) throw new Error('生成媒体数据过大，未保存');
+    const asset = url.startsWith('data:') ? decodeMediaDataUrl(kind, url) : await downloadMediaUrl(kind, url);
+    const saved = saveMediaAsset(projectDir(rid), kind, asset);
+    meta.updatedAt = nowIso(); writeMeta(rid, meta);
+    return { ok: true, ...saved, updatedAt: meta.updatedAt };
   });
   ipcMain.handle('projects:mkdir', (_e, { id, path: rel } = {}) => {
     const rid = safeProjectId(id); const meta = readMeta(rid); if (!meta) throw new Error('项目不存在');
@@ -669,15 +892,55 @@ function registerIpc() {
       await refreshCloudModelCatalog();
       const option = cloudModelCatalog.models.find(m => m.id === modelId);
       if (!option) return { ok: false, code: 'model_unavailable', error: '这个模型当前不可用，请刷新模型列表或检查管理后台配置。' };
-      if (option.demo && cloudModelCatalog.mode === 'deepseek' && !cloudModelCatalog.allow_demo_fallback) return { ok: false, code: 'demo_disabled', error: '平台管理员未开放离线演示模型，请选择 DeepSeek 模型。' };
+      if (option.demo && isRealProviderMode(cloudModelCatalog.mode) && !cloudModelCatalog.allow_demo_fallback) return { ok: false, code: 'demo_disabled', error: `平台管理员未开放离线演示模型，请选择 ${REAL_PROVIDER_LABELS[cloudModelCatalog.mode]} 模型。` };
       const previous = preferredModelId;
       preferredModelId = modelId;
       savePreferredModel(modelId);
       try { await applyModelRouting({ forceRestart: true }); }
       catch (e) { preferredModelId = previous; savePreferredModel(previous); return { ok: false, error: String(e?.message || e) }; }
       const cfg = effectiveModelConfig();
-      return { ok: true, model: cfg.id, mode: cfg.mode, modelLabel: cfg.mode === 'deepseek' ? `DeepSeek · ${cfg.upstreamModel}` : 'kaka-local 本地演示模型' };
+      return { ok: true, model: cfg.id, mode: cfg.mode, modelLabel: realModelLabel(cfg) };
     } catch (e) { return { ok: false, error: String(e?.message || e) }; }
+  });
+  ipcMain.handle('engine:set-reasoning', async (_e, { thinking, effort } = {}) => {
+    try {
+      if (typeof thinking !== 'boolean') return { ok: false, code: 'invalid_reasoning', error: '思考开关参数不正确。' };
+      const selectedEffort = typeof effort === 'string' ? effort.trim().toLowerCase() : '';
+      if (!REASONING_EFFORTS.includes(selectedEffort)) return { ok: false, code: 'invalid_reasoning', error: '推理强度不可用，请选择 最小、低、中、高 或 最高。' };
+      if (hermesRuntime?.active) return { ok: false, code: 'engine_busy', error: '阿飞正在创作作品，请等它完成或先停止，再修改思考设置。' };
+      await refreshCloudModelCatalog();
+      const current = effectiveModelConfig();
+      if (current.mode !== 'deepseek' || !current.supportsReasoning) return { ok: false, code: 'reasoning_unavailable', error: '当前模型不支持思考设置。' };
+      const upstream = current.upstreamModel;
+      const previousMap = reasoningPreferences;
+      const next = normalizeReasoningPreference({ thinking, effort: selectedEffort });
+      if (current.reasoning?.thinking === next.thinking && current.reasoning?.effort === next.effort) {
+        return { ok: true, reasoning: next, supportsReasoning: true, restarted: false };
+      }
+      reasoningPreferences = { ...reasoningPreferences, [upstream]: next };
+      saveReasoningPreferences();
+      try { await applyModelRouting({ forceRestart: true }); }
+      catch (e) {
+        reasoningPreferences = previousMap;
+        saveReasoningPreferences();
+        return { ok: false, error: String(e?.message || e) };
+      }
+      return { ok: true, reasoning: activeReasoningPreference(upstream), supportsReasoning: true, restarted: true };
+    } catch (e) { return { ok: false, error: String(e?.message || e) }; }
+  });
+  ipcMain.handle('engine:refresh-models', async () => {
+    try {
+      if (hermesRuntime?.active) return { ok: false, code: 'engine_busy', error: '阿飞正在创作作品，请等它完成或先停止，再刷新模型。' };
+      if (refreshingModels) return { ok: false, code: 'models_busy', error: '正在更新模型配置，请稍候。' };
+      refreshingModels = true;
+      await refreshCloudModelCatalog();
+      const beforeSig = appliedModelSignature;
+      const nextCfg = effectiveModelConfig();
+      const nextSig = runtimeSignature(nextCfg);
+      if (nextSig !== beforeSig) await restartRuntimePipeline();
+      return { ok: true, restarted: nextSig !== beforeSig, status: currentEngineStatus() };
+    } catch (e) { return { ok: false, error: String(e?.message || '刷新模型失败，请稍后重试。') }; }
+    finally { refreshingModels = false; }
   });
   ipcMain.handle('runtime:status', () => bootstrapRuntime ? bootstrapRuntime.status() : null);
 }
@@ -696,8 +959,29 @@ function registerProjectProtocol() {
       if (norm === '..' || norm.startsWith('../') || norm.startsWith('/') || ['meta.json', 'chats.json'].includes(norm)) throw new Error('denied');
       const abs = resolveIn(projectDir(id), norm);
       if (!fs.existsSync(abs)) return new Response('还没有这个文件，先和阿飞一起做一个吧。', { status: 404, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
+      const stat = await fsp.stat(abs);
+      if (!stat.isFile()) return new Response('文件不存在', { status: 404, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
+      const headers = { 'Content-Type': mimeOf(abs), 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
+      const range = request.headers.get('range') || '';
+      if (range) {
+        const match = /^bytes=(\d*)-(\d*)$/.exec(range.trim());
+        if (!match || (!match[1] && !match[2])) return new Response(null, { status: 416, headers: { ...headers, 'Content-Range': `bytes */${stat.size}` } });
+        let start; let end;
+        if (!match[1]) {
+          const suffix = Number(match[2]);
+          if (!Number.isSafeInteger(suffix) || suffix <= 0) return new Response(null, { status: 416, headers: { ...headers, 'Content-Range': `bytes */${stat.size}` } });
+          start = Math.max(0, stat.size - suffix); end = stat.size - 1;
+        } else {
+          start = Number(match[1]); end = match[2] ? Math.min(stat.size - 1, Number(match[2])) : stat.size - 1;
+        }
+        if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || start >= stat.size || end < start) return new Response(null, { status: 416, headers: { ...headers, 'Content-Range': `bytes */${stat.size}` } });
+        const length = end - start + 1; const chunk = Buffer.alloc(length); const handle = await fsp.open(abs, 'r');
+        try { await handle.read(chunk, 0, length, start); } finally { await handle.close(); }
+        return new Response(chunk, { status: 206, headers: { ...headers, 'Content-Range': `bytes ${start}-${end}/${stat.size}`, 'Content-Length': String(length) } });
+      }
+      if (request.method === 'HEAD') return new Response(null, { status: 200, headers: { ...headers, 'Content-Length': String(stat.size) } });
       const data = await fsp.readFile(abs);
-      return new Response(data, { status: 200, headers: { 'Content-Type': mimeOf(abs), 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' } });
+      return new Response(data, { status: 200, headers: { ...headers, 'Content-Length': String(data.length) } });
     } catch {
       return new Response('作品文件不可用', { status: 404, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
     }
@@ -742,6 +1026,7 @@ app.whenReady().then(async () => {
   fs.mkdirSync(projectsRoot, { recursive: true });
   restoreSession();
   preferredModelId = loadPreferredModel();
+  reasoningPreferences = loadReasoningPreferences();
   try { await refreshCloudModelCatalog(); } catch { cloudModelCatalog = localModelCatalog('fallback', '读取云端模型配置失败；本机已回退到 kaka-local 本地演示模型。'); }
   registerProjectProtocol();
   registerIpc();
@@ -762,6 +1047,7 @@ app.whenReady().then(async () => {
 app.on('before-quit', () => {
   shuttingDown = true;
   pipelineGeneration += 1;
+  stopProjectRunsForProject();
   try { bootstrapRuntime?.cancel(); } catch { /* ignore */ }
   try { hermesRuntime?.shutdown(); } catch { /* ignore */ }
 });

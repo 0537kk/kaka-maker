@@ -2,11 +2,12 @@
   "name": "咔咔创客",
   "version": "1.0.0",
   "channel": "stable",
-  "released_at": "2026-12-29T03:51:36.892Z",
+  "released_at": "2026-12-29T07:11:21.393Z",
   "notes": [
     "咔咔创客 1.0.0：本机真实 Hermes Agent（hermes-agent 0.18.21，fork commit 73ebbb3）+ 创意工坊 + 机构作品社区 + 课程中心。",
     "安装包不内置 Python / Hermes：每次启动自动检查本机运行环境，缺失或损坏时从咔咔自营运行时镜像下载、SHA-256 校验、原子补全；对话、工具调用、文件写入与流式事件均由上游 Hermes Agent 进程执行。",
-    "控制台原有 kaka-chat 模型可直接配置为 DeepSeek：API Key 由管理员在模型编辑弹窗填入并仅在云端 AES-256-GCM 加密保存；启用后 Hermes 经云端网关真实流式调用所配置的 DeepSeek 模型（含工具调用与积分结算），客户端模型按钮只显示模型名。",
+    "控制台原来的四个模型行 kaka-chat / kaka-image / kaka-video / kaka-voice 现在各自直接绑定真实模型：点击对应行的「编辑」，选择 DeepSeek 或豆包并填写 API Key，系统读取该供应商 /models，只按本行能力填入候选（对话 / 生图 / 视频 / 音频）；首次保存同厂媒体行会补全尚缺的同厂映射，不覆盖已选模型。每行分别启用、分别计费；供应商 Key 仅由云端 AES-256-GCM 加密保存，网关与桌面不落明文 Key。",
+    "kaka-chat 通过 Hermes 与云端网关真实流式调用（工具调用、积分结算，DeepSeek 保留思考与五档推理强度）；kaka-image 按行调用兼容的图片生成接口并生成图片；kaka-video 提交真实异步视频任务、自动查询终态并保存成片；kaka-voice 调用兼容的 Ark 同步文生音频接口并保存音频。作品媒体经桌面校验后落盘，图片、视频、音频可在结果卡片内预览。所填模型需对应供应商账号实际开通的能力，网关不内置供应商 Key。",
     "支持保存作品、代码编辑、云同步、发布/撤回发布、平台下架与恢复；不提供公开分享站或站外分享链接。",
     "未填 API Key、关闭真实模型或允许回退时使用 kaka-local 本地离线规则演示（不是真实大模型）；测试/种子不带真实 Key，源码与日志不泄露密钥；更新源仅做离线版本检查，不包含自动下载与安装。"
   ],
@@ -16,7 +17,7 @@
     "version": "0.18.21-kaka.2",
     "manifest": "runtime-manifest.json",
     "tarball": "runtime/kaka-hermes-runtime-0.18.21-kaka.2.tar.gz",
-    "sha256": "65c0eff8cd25897b151e0d34b7ee02eddb56707ddfa1a67ec2906664018e0a5a"
+    "sha256": "e03eebfe3bdc6e269e07bee4e4a53550d1a987838afc6cda18b26aca2598bf81"
   },
   "platform": "darwin-arm64"
 }

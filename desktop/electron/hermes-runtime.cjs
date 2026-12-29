@@ -16,6 +16,9 @@ const { spawn } = require('node:child_process');
 const WebSocket = require('ws');
 
 const MODEL_ID = 'kaka-local';
+const REASONING_EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh'];
+const DEFAULT_REASONING = Object.freeze({ thinking: true, effort: 'low' });
+const REAL_PROVIDER_LABELS = Object.freeze({ deepseek: 'DeepSeek', doubao: '豆包' });
 const nowIso = () => new Date().toISOString();
 
 function freePort() {
@@ -97,22 +100,69 @@ class HermesRuntime {
     const gateway = typeof c.gatewayBaseUrl === 'string' ? c.gatewayBaseUrl.replace(/\/+$/, '') : '';
     let gatewayOk = false;
     try { const u = new URL(gateway); gatewayOk = ['http:', 'https:'].includes(u.protocol); } catch { /* 非 URL 配置拒绝启用 */ }
-    if (c.mode === 'deepseek' && c.provider === 'deepseek' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$/.test(id) && gatewayOk && typeof c.token === 'string' && c.token.length > 20) {
+    const provider = typeof c.provider === 'string' && Object.prototype.hasOwnProperty.call(REAL_PROVIDER_LABELS, c.provider) ? c.provider : null;
+    const upstreamModel = typeof c.upstreamModel === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$/.test(c.upstreamModel) ? c.upstreamModel : null;
+    if (provider && c.mode === provider && upstreamModel && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$/.test(id) && gatewayOk && typeof c.token === 'string' && c.token.length > 20) {
+      // 目前只有 DeepSeek 提供思考档位；即使旧配置误标，豆包也不得向引擎下发思考参数。
+      const supportsReasoning = provider === 'deepseek' && c.supportsReasoning === true;
+      const wanted = c.reasoning && typeof c.reasoning === 'object' ? c.reasoning : {};
+      const wantedEffort = String(wanted.effort || '').trim().toLowerCase();
+      const reasoning = supportsReasoning
+        ? { thinking: wanted.thinking !== false, effort: REASONING_EFFORTS.includes(wantedEffort) ? wantedEffort : DEFAULT_REASONING.effort }
+        : null;
+      const providerLabel = REAL_PROVIDER_LABELS[provider];
       return {
-        model: id, modelLabel: `DeepSeek · ${c.upstreamModel || id}`, upstreamModel: c.upstreamModel || null,
-        mode: 'deepseek', modeLabel: `Hermes Agent · ${c.label || `DeepSeek ${c.upstreamModel || id}`}`, provider: 'deepseek', demo: false,
-        gatewayBaseUrl: gateway, token: c.token,
+        model: id, modelLabel: `${providerLabel} · ${upstreamModel || id}`, upstreamModel,
+        mode: provider, modeLabel: `Hermes Agent · ${c.label || `${providerLabel} ${upstreamModel || id}`}`, provider, demo: false,
+        supportsReasoning, reasoning, gatewayBaseUrl: gateway, token: c.token,
       };
     }
     return {
       model: MODEL_ID, modelLabel: 'kaka-local 本地演示模型', upstreamModel: null, mode: 'hermes-local-demo',
-      modeLabel: 'Hermes Agent · kaka-local 本地演示模型', provider: 'local', demo: true, gatewayBaseUrl: null, token: null,
+      modeLabel: 'Hermes Agent · kaka-local 本地演示模型', provider: 'local', demo: true,
+      supportsReasoning: false, reasoning: null, gatewayBaseUrl: null, token: null,
     };
   }
 
   _modelMeta() {
-    const { model, modelLabel, upstreamModel, mode, modeLabel, provider, demo } = this._modelProfile();
-    return { model, modelLabel, upstreamModel, mode, modeLabel, provider, demo };
+    const { model, modelLabel, upstreamModel, mode, modeLabel, provider, demo, supportsReasoning, reasoning } = this._modelProfile();
+    return { model, modelLabel, upstreamModel, mode, modeLabel, provider, demo, supportsReasoning, reasoning: reasoning ? { ...reasoning } : null };
+  }
+
+  // 仅由进程内的已验证模型配置生成，不接收渲染层传入的 YAML。
+  _renderConfig(model) {
+    const modelYaml = model.demo ? [
+      `  default: "${MODEL_ID}"`,
+      '  provider: "custom"',
+      `  base_url: "http://127.0.0.1:${this.modelPort}/v1"`,
+      '  api_key: "kaka-local-key"',
+    ] : [
+      `  default: "${model.upstreamModel || model.model}"`,
+      '  provider: "custom"',
+      `  base_url: "${model.gatewayBaseUrl}"`,
+      // 只写变量引用：真实值仅存在 Hermes 进程环境中，config.yaml 不落明文令牌。
+      '  api_key: "${KAKA_GATEWAY_TOKEN}"',
+    ];
+    const reasoningYaml = model.supportsReasoning ? [
+      'agent:',
+      `  reasoning_effort: "${model.reasoning.thinking ? model.reasoning.effort : 'none'}"`,
+    ] : [];
+    return [
+      'model:',
+      ...modelYaml,
+      '  context_length: 131072',
+      // 思考过程与工具参数共享输出预算；Flash 开启思考时需要留足空间，避免工具调用被截断。
+      `  max_tokens: ${model.supportsReasoning ? 8192 : 2048}`,
+      ...reasoningYaml,
+      'terminal:',
+      '  backend: local',
+      'memory:',
+      '  memory_enabled: false',
+      '  user_profile_enabled: false',
+      'display:',
+      '  personality: kawaii',
+      '',
+    ].join('\n');
   }
 
   status() {
@@ -139,6 +189,11 @@ class HermesRuntime {
     const venvPython = path.join(this.engineRoot, '.venv', 'bin', 'python');
     if (fs.existsSync(venvPython)) return { cmd: venvPython, env: {}, bundled: false };
     throw new Error(`没有找到 Hermes 的 Python 运行环境（${venvPython}）。`);
+  }
+
+  // 供工作区内置终端复用同一份已校验的 Python；不启动 Hermes，也不接触模型凭证。
+  pythonCommand() {
+    return this._python();
   }
 
   async start() {
@@ -168,33 +223,7 @@ class HermesRuntime {
       this.token = crypto.randomBytes(24).toString('hex');
 
       fs.mkdirSync(this.hermesHome, { recursive: true });
-      const modelYaml = model.demo ? [
-        `  default: "${MODEL_ID}"`,
-        '  provider: "custom"',
-        `  base_url: "http://127.0.0.1:${this.modelPort}/v1"`,
-        '  api_key: "kaka-local-key"',
-      ] : [
-        `  default: "${model.model}"`,
-        '  provider: "custom"',
-        `  base_url: "${model.gatewayBaseUrl}"`,
-        // 只写变量引用：真实值仅存在 Hermes 进程环境中，config.yaml 不落明文令牌。
-        '  api_key: "${KAKA_GATEWAY_TOKEN}"',
-      ];
-      const cfg = [
-        'model:',
-        ...modelYaml,
-        '  context_length: 131072',
-        '  max_tokens: 2048',
-        'terminal:',
-        '  backend: local',
-        'memory:',
-        '  memory_enabled: false',
-        '  user_profile_enabled: false',
-        'display:',
-        '  personality: kawaii',
-        '',
-      ].join('\n');
-      fs.writeFileSync(path.join(this.hermesHome, 'config.yaml'), cfg);
+      fs.writeFileSync(path.join(this.hermesHome, 'config.yaml'), this._renderConfig(model));
       const soul = path.join(this.overlayDir, 'home', 'SOUL.md');
       if (fs.existsSync(soul)) fs.copyFileSync(soul, path.join(this.hermesHome, 'SOUL.md'));
 
@@ -216,9 +245,9 @@ class HermesRuntime {
         if (this.stopping) return this.status();
       } else {
         this.modelProcess = null;
-        this.stage = `连接云端 DeepSeek 网关（${model.upstreamModel || model.model}）`;
+        this.stage = `连接云端 ${REAL_PROVIDER_LABELS[model.provider]} 网关（${model.upstreamModel || model.model}）`;
         this._gatewayEvent();
-        this._record('model', `using cloud DeepSeek proxy for ${model.model} -> ${model.upstreamModel}`);
+        this._record('model', `using cloud ${model.provider} proxy for ${model.model} -> ${model.upstreamModel}`);
       }
 
       // 2) 上游真正的 hermes-agent 网关（FastAPI + tui_gateway）

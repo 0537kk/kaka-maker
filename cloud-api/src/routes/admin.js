@@ -3,7 +3,7 @@ import { rows, row, run, tx, now, insertRow, updateRow, parseJson, addPoints } f
 import { guard, hashPassword, publicUser } from '../auth.js';
 import { HttpError, registerCrud, boolInt } from '../crud.js';
 import { payRechargeOrder } from '../billing.js';
-import { publicProviderConfig, saveProviderConfig, testProviderConnection, ensureProvider } from '../ai-provider.js';
+import { publicProviderConfig, saveProviderConfig, saveModelBinding, testProviderConnection, discoverProviderModels, ensureProvider } from '../ai-provider.js';
 
 export default async function adminRoutes(app, { db }) {
   const admin = guard(db, ['platform_admin']);
@@ -104,16 +104,20 @@ export default async function adminRoutes(app, { db }) {
     allowed: ['name', 'provider', 'base_url', 'modality', 'input_price', 'output_price', 'price_per_call', 'currency', 'enabled', 'is_default'],
     filters: ['modality', 'enabled', 'provider'], searchFields: ['name', 'provider'], order: 'id ASC',
     hooks: {
-      async afterUpdate(updated) { if (updated.is_default) run(db, 'UPDATE ai_models SET is_default = 0 WHERE id <> ?', [updated.id]); },
-      async afterCreate(created) { if (created.is_default) run(db, 'UPDATE ai_models SET is_default = 0 WHERE id <> ?', [created.id]); },
+      async afterUpdate(updated) { if (updated.is_default) run(db, "UPDATE ai_models SET is_default = 0 WHERE id <> ? AND modality = ?", [updated.id, updated.modality]); },
+      async afterCreate(created) { if (created.is_default) run(db, "UPDATE ai_models SET is_default = 0 WHERE id <> ? AND modality = ?", [created.id, created.modality]); },
     },
   });
 
-  // ---------- 真实大模型供应商（DeepSeek）配置 ----------
+  // ---------- 真实大模型供应商（DeepSeek / 豆包）配置 ----------
   // API Key 只接受写入；GET 永远只返回是否已配置与末四位提示。
   app.get('/api/admin/ai-provider', { preHandler: admin }, async () => ({ data: publicProviderConfig(db) }));
   app.put('/api/admin/ai-provider', { preHandler: admin }, async (req) => ({ data: saveProviderConfig(db, req.body || {}) }));
-  app.post('/api/admin/ai-provider/test', { preHandler: admin }, async (req) => ({ data: await testProviderConnection(db) }));
+  app.post('/api/admin/ai-provider/test', { preHandler: admin }, async (req) => ({ data: await testProviderConnection(db, req.body?.provider) }));
+  // 输入 Key 自动获取模型：只返回目录与建议映射，不落库、不记 Key。
+  app.post('/api/admin/ai-provider/discover', { preHandler: admin }, async (req) => ({ data: await discoverProviderModels(db, req.body || {}) }));
+  // 每个模型行直接保存真实供应商/上游模型；识别出的 Key 加密保存，空 Key 沿用同供应商已存凭据。
+  app.put('/api/admin/ai-models/:id/integration', { preHandler: admin }, async (req) => ({ data: saveModelBinding(db, { ...(req.body || {}), id: req.params.id }) }));
 
   // ---------- 平台设置（计费系数 / 短信 / 支付模式等） ----------
   app.get('/api/admin/settings', { preHandler: admin }, async () => {

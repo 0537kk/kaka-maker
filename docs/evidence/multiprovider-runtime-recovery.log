@@ -1,0 +1,31 @@
+
+> kaka-maker-replica@1.0.0 e2e:runtime
+> node desktop/scripts/e2e-runtime-recovery.mjs
+
+[runtime-e2e] data=/tmp/kaka-runtime-recovery-user-pkAU9F · shots=/tmp/kaka-runtime-recovery · api=http://127.0.0.1:8803 · offlineMirror=http://127.0.0.1:64053/runtime
+
+[A] 全新安装目录：首次启动自动补全
+PASS  A1 首次启动自动下载并安装运行时（source=download） — source=download runtime=0.18.21-kaka.2 history=downloading:7 → extracting:88 → verifying:93 → ready:100 → ready:100
+PASS  A2 安装过程有真实进度阶段（下载/校验/解压/安装） — 截图=true
+PASS  A3 运行时安装到用户数据目录且归档校验摘要正确 — root=/tmp/kaka-runtime-recovery-user-pkAU9F/runtime-env
+PASS  A4 安装完成后真正启动 Hermes 网关与本地模型 — engine=hermes-agent 0.18.21 ready=true
+PASS  A5 首启过程渲染进程无错误
+
+[B] 二次启动：检查本机缓存并复用（镜像离线）
+PASS  B1 二次启动命中缓存（source=cache）且不重新安装 — installedAt=2026-12-29T06:15:16.407Z history=ready:100 → ready:100
+PASS  B2 镜像离线时缓存仍可启动 Hermes 网关 — state=ready error=
+
+[C] 本机运行时缺失关键文件：下次启动自动补全
+PASS  C0 测试前确已删除关键运行时文件
+PASS  C1 启动检查发现不完整并自动重新下载安装 — old=2026-12-29T06:15:16.407Z new=2026-12-29T06:15:30.190Z history=downloading:7 → downloading:28 → extracting:88 → verifying:93 → ready:100 → ready:100
+PASS  C2 缺失的运行时文件被自动补回，网关重新就绪 — bytes=13164
+
+[D] 缓存缺失且镜像不可达：显示错误，镜像恢复后点重试原地修复
+PASS  D1 缺失文件且镜像不可达时进入错误态并阻止启动 — state=error bootstrap=error error=运行时下载失败：连接不上运行时镜像（fetch failed）
+PASS  D2 错误页给出清晰原因和「重新检测并修复」按钮 — chars=162 retry=1
+[runtime-e2e] 镜像已在 http://127.0.0.1:64053/runtime 恢复，点击页面「重新检测并修复」
+PASS  D3 点击重试后无需重启应用，自动重新下载并修复损坏文件 — source=download bytes=13164 history=downloading:7 → extracting:88 → verifying:93 → ready:100 → ready:100 splash=0
+PASS  D4 修复后 Hermes 网关就绪且页面回到登录 — state=ready engine=hermes-agent
+
+[runtime-e2e] data=/tmp/kaka-runtime-recovery-user-pkAU9F · shots=/tmp/kaka-runtime-recovery
+=== 14/14 通过 (runtime recovery) ===

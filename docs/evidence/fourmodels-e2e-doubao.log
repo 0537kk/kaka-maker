@@ -1,0 +1,46 @@
+
+> kaka-maker-replica@1.0.0 e2e:doubao
+> node desktop/scripts/e2e-doubao.mjs
+
+(node:41603) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+(Use `node --trace-warnings ...` to show where the warning was created)
+[doubao-e2e] api=http://127.0.0.1:8806 upstream=http://127.0.0.1:8816 shots=/tmp/kaka-e2e-doubao
+PASS  升级后的初始列表保留 kaka-chat 的 DeepSeek 真实配置；三个媒体行不再显示 mock，明确待配置 — {"kaka-chat":"kaka-chat 默认 DeepSeek · https://api.deepseek.com · 实际调用 deepseek-chat \t对话\t 输入 1 / 千 tokens 输出 2 / 千 tokens \tCNY\t待填写 API Key\t 编辑 删除","kaka-image":"kaka-image 豆包 · https://ark.cn-beijing.volces.com/api/v3 · 实际调用 未设置 \t生图\t 8 积分 / 次 \tCNY\t待配置真实模型\t 设为默认 编辑 删除","kaka-video":"kaka-video 豆包 · https://ark.cn-beijing.volces.com/api/v3 · 实际调用 未设置 \t视频\t 50 积分 / 次 \tCNY\t待配置真实模型\t 设为默认 编辑 删除","kaka-voice":"kaka-voice 豆包 · https://ark.cn-beijing.volces.com/api/v3 · 实际调用 未设置 \t音频\t 4 积分 / 次 \tCNY\t待配置真实模型\t 设为默认 编辑 删除"}
+PASS  点击 kaka-image 自己的编辑按钮：弹窗标题、能力与供应商都是这一行的真实配置 — 豆包 · https://ark.cn-beijing.volces.com/api/v3
+PASS  kaka-image 行输入 Key 后自动读取 /models；8 个真实候选里选中豆包 Seedream 图片模型并启用本行 — 已识别 8 个模型，发现 1 个生图候选。已为 kaka-image 填入 doubao-seedream-4-0-250828，保存前可自行调整。
+PASS  保存的是 kaka-image 本行的真正 Seedream 绑定；首次保存同厂 Key 一并补齐 video/voice，但不覆盖已有 chat — auto_filled=kaka-video:doubao-seedance-1-0-pro-250528,kaka-voice:doubao-tts-2-0
+PASS  模型列表三行媒体各自显示豆包、真实 Base URL、实际调用 Seedream/Seedance/Seedream Audio 及已启用真实调用 — {"kaka-image":"kaka-image 豆包 · http://127.0.0.1:8816/api/v3 · 实际调用 doubao-seedream-4-0-250828 \t生图\t 8 积分 / 次 \tCNY\t已启用真实调用\t 设为默认 编辑 删除","kaka-video":"kaka-video 豆包 · http://127.0.0.1:8816/api/v3 · 实际调用 doubao-seedance-1-0-pro-250528 \t视频\t 50 积分 / 次 \tCNY\t已启用真实调用\t 设为默认 编辑 删除","kaka-voice":"kaka-voice 豆包 · http://127.0.0.1:8816/api/v3 · 实际调用 doubao-tts-2-0 \t音频\t 4 积分 / 次 \tCNY\t已启用真实调用\t 设为默认 编辑 删除"}
+PASS  补齐媒体行后 kaka-chat 仍保留原 DeepSeek 真实配置，不被误写成豆包
+PASS  重新打开 kaka-image 自动复用同一供应商/同一地址的已存 Key 再次识别，回显仍是 Seedream
+PASS  kaka-image 配置页测试豆包连接成功：经 /v3/models 返回 8 个真实候选，Key 来源是已保存的豆包凭据 — models=8 key_source=undefined
+PASS  后台回显只含末四位，不显示完整豆包 Key 或密文
+PASS  kaka-chat 行独立切换豆包后复用已存凭据识别并选中真正对话模型，不填任何模型名 — 已识别 8 个模型，发现 4 个对话候选。已为 kaka-chat 填入 doubao-seed-1-6-250615，保存前可自行调整。
+PASS  kaka-chat 保存实际豆包对话模型并启用，活动供应商随真实对话行更新 — saved=doubao-seed-1-6-250615
+PASS  原有四个模型行全部各自显示豆包真实模型、已启用真实调用；无 mock、无仅映射占位、无假启用 — {"kaka-chat":"kaka-chat 默认 豆包 · http://127.0.0.1:8816/api/v3 · 实际调用 doubao-seed-1-6-250615 \t对话\t 输入 1 / 千 tokens 输出 2 / 千 tokens \tCNY\t已启用真实调用\t 编辑 删除","kaka-image":"kaka-image 豆包 · http://127.0.0.1:8816/api/v3 · 实际调用 doubao-seedream-4-0-250828 \t生图\t 8 积分 / 次 \tCNY\t已启用真实调用\t 设为默认 编辑 删除","kaka-video":"kaka-video 豆包 · http://127.0.0.1:8816/api/v3 · 实际调用 doubao-seedance-1-0-pro-250528 \t视频\t 50 积分 / 次 \tCNY\t已启用真实调用\t 设为默认 编辑 删除","kaka-voice":"kaka-voice 豆包 · http://127.0.0.1:8816/api/v3 · 实际调用 doubao-tts-2-0 \t音频\t 4 积分 / 次 \tCNY\t已启用真实调用\t 设为默认 编辑 删除"}
+PASS  管理 API 不泄露 Key、密文
+PASS  豆包 Key 独立 AES-GCM 加密入库，原 DeepSeek 凭据/行配置没有被覆盖
+PASS  控制台四行真实模型、供应商和 URL 分别写入 ai_models，全部启用且能力与上游对应
+PASS  识别结果保留真实目录与能力分类，未编造模型 — chat:doubao-pro-32k-250115 · image:doubao-seedream-4-0-250828 · video:doubao-seedance-1-0-pro-250528 · other:doubao-embedding-large · chat:doubao-seed-1-6-flash-250615 · audio:doubao-tts-2-0 · chat:doubao-seed-1-6-250615 · chat:deepseek-chat
+PASS  管理后台逐行识别、保存、测试过程无页面错误
+PASS  打包桌面端自动选用豆包与已映射的真实模型，不继承 DeepSeek 思考设置 — mode=doubao upstream=doubao-seed-1-6-250615 reasoning=null
+PASS  客户端模型按钮只显示实际模型名，Footer 标明豆包云端代理与按用量计费 — doubao-seed-1-6-250615 · 由 Hermes Agent 驱动 · doubao-seed-1-6-250615 · 经咔咔云端网关调用，按用量结算机构积分
+PASS  Hermes 配置实际绑定配置的豆包模型，无思考字段、无 DeepSeek 高预算、无明文 Key
+PASS  豆包模型菜单只有真实候选；思考开关关闭且禁用，不展示无效的强度档位 — doubao-seed-1-6-250615 · 选项 思考 推理强度 当前模型不提供思考设置
+PASS  云端网关收到真实豆包流式响应后，Hermes 实际调用 write_file 写出作品文件 — p-my8dbiqq-4eb0a5/index.html · 572 bytes
+PASS  最终助手回复来自豆包上游并标明实际模型，而非本地演示假回复 — 阿飞 Hermes Agent · 豆包 · doubao-seed-1-6-250615
+PASS  豆包兼容上游实际收到已映射模型名的流式真实协议请求，供应商 Key 仅由云端网关携带 — requests=2 models=doubao-seed-1-6-250615 stream=true/true
+PASS  豆包请求不携带 DeepSeek thinking / reasoning_effort，续轮回传不混入 reasoning_content
+PASS  Hermes 向豆包携带工具 schema，工具结果回来后发送第二次请求并得到最终回复 — system/user || system/user/assistant/tool
+PASS  每次真实豆包模型调用写入豆包用量台账并按 kaka-chat 积分价扣减机构积分 — calls=2 records=2 points=4 balance 4000→3996
+PASS  桌面工具栏的图片/视频/播客/配音按钮全部可用，弹窗明确显示各自已绑定的真实豆包模型
+PASS  图片、异步视频、SeedAudio 三种真实协议收到各自实际模型和原提示词，Bearer Key 只由云端携带 — image:doubao-seedream-4-0-250828 · video:doubao-seedance-1-0-pro-250528 · audio:doubao-tts-2-0 · audio:doubao-tts-2-0 · polls=2
+PASS  豆包 PNG/MP4/MP3 经 App 校验后实际保存到当前作品 assets，文件与真实媒体样本逐字节一致，不是 SVG 假图或占位文件 — assets/generated-image-20261229071159-12cb0fb2.png · assets/generated-video-20261229071206-2c80f801.mp4 · assets/generated-audio-20261229071206-72c0ab57.mp3 · assets/generated-audio-20261229071207-27b594c4.mp3
+PASS  当前作品的素材列表刷新并包含四个成品，原 index.html 仍保留 — index.html, assets/generated-audio-20261229071206-72c0ab57.mp3, assets/generated-audio-20261229071207-27b594c4.mp3, assets/generated-image-20261229071159-12cb0fb2.png, assets/generated-video-20261229071206-2c80f801.mp4
+PASS  四个结果卡片显示豆包实际模型、作品内保存路径及本行积分：图片 8 / 视频 50 / 播客 4 / 配音 4 — 豆包 · doubao-seedream-4-0-250828 已保存：assets/generated-image-20261229071159-12cb0fb2.png 本次 8 积分 · 余额 3988 || 豆包 · doubao-seedance-1-0-pro-250528 已保存：assets/generated-video-20261229071206-2c80f801.mp4 本次 50 积分 · 余额 3938 || 豆包 · doubao-tts-2-0 已保存：assets/generated-audio-20261229071206-72c0ab57.mp3 本次 4 积分 · 余额 3934 || 豆包 · doubao-tts-2-0 已保存：assets/generated-audio-20261229071207-27b594c4.mp3 本次 4 积分 · 余额 3930
+PASS  真实图片、视频和音频在桌面沙箱中通过本地 kaka 协议完成预览加载 — 生成图片:true · 生成视频:true · 生成播客:true · 生成配音:true
+PASS  图片、视频、两次音频逐笔写入豆包用量台账，按各自既有单价 8/50/4/4 扣分共 66 — usage=image:8/video:50/audio:4/audio:4 balance 3996→3930
+PASS  异步视频任务实际经历 running→succeeded 轮询；云端保存豆包任务号和终态，只预扣一次 50 积分且不重复结算 — {"provider":"doubao","model_name":"kaka-video","upstream_model":"doubao-seedance-1-0-pro-250528","upstream_task_id":"task-kaka-e2e","status":"succeeded","points":50,"settled":1,"refunded":0}
+PASS  豆包 Key 不下发桌面，配置、日志、页面均不泄露 — scanned=4
+PASS  真实豆包链路全程无渲染进程错误
+
+=== 豆包（火山方舟）自动接入与真实模型链路：37/37 通过 ===

@@ -1,0 +1,88 @@
+TAP version 13
+# Subtest: 不支持思考的模型不写 agent 段，也不会把请求误标成思考模式
+ok 1 - 不支持思考的模型不写 agent 段，也不会把请求误标成思考模式
+  ---
+  duration_ms: 0.788542
+  type: 'test'
+  ...
+# Subtest: DeepSeek Flash 按实际模型标识启动，思考与强度写入 Hermes 配置，令牌仅引用变量
+ok 2 - DeepSeek Flash 按实际模型标识启动，思考与强度写入 Hermes 配置，令牌仅引用变量
+  ---
+  duration_ms: 1.008291
+  type: 'test'
+  ...
+# Subtest: 关闭思考发送 none，让 Hermes 明确下发 disabled；无效或缺失强度回退 low
+ok 3 - 关闭思考发送 none，让 Hermes 明确下发 disabled；无效或缺失强度回退 low
+  ---
+  duration_ms: 0.276
+  type: 'test'
+  ...
+# Subtest: 豆包真实模型走云端代理，但绝不继承 DeepSeek 的思考参数或 8192 预算
+ok 4 - 豆包真实模型走云端代理，但绝不继承 DeepSeek 的思考参数或 8192 预算
+  ---
+  duration_ms: 0.120042
+  type: 'test'
+  ...
+# Subtest: 本地演示与凭据不完整的配置总是回退 kaka-local，不透传真实供应商配置
+ok 5 - 本地演示与凭据不完整的配置总是回退 kaka-local，不透传真实供应商配置
+  ---
+  duration_ms: 0.195667
+  type: 'test'
+  ...
+# Subtest: 引擎版本与品牌状态
+ok 6 - 引擎版本与品牌状态
+  ---
+  duration_ms: 109.583167
+  type: 'test'
+  ...
+# Subtest: stdio 对话生成贪吃蛇并真实写入项目目录
+ok 7 - stdio 对话生成贪吃蛇并真实写入项目目录
+  ---
+  duration_ms: 971.080625
+  type: 'test'
+  ...
+# Subtest: 已有项目按指令更换背景色（只改主题，不覆盖作品）
+ok 8 - 已有项目按指令更换背景色（只改主题，不覆盖作品）
+  ---
+  duration_ms: 1838.080583
+  type: 'test'
+  ...
+# Subtest: 空指令给出引导回复且不写文件
+ok 9 - 空指令给出引导回复且不写文件
+  ---
+  duration_ms: 171.396042
+  type: 'test'
+  ...
+# Subtest: 媒体保存只接受真实图片/音频/视频字节，拒绝伪装图片与网页
+ok 10 - 媒体保存只接受真实图片/音频/视频字节，拒绝伪装图片与网页
+  ---
+  duration_ms: 1.326875
+  type: 'test'
+  ...
+# Subtest: 媒体下载 URL 只允许可信火山官方 HTTPS 域名，测试模式才允许本机
+ok 11 - 媒体下载 URL 只允许可信火山官方 HTTPS 域名，测试模式才允许本机
+  ---
+  duration_ms: 0.29375
+  type: 'test'
+  ...
+# Subtest: 下载后校验 MIME/魔数/大小，不把 HTML 错误页保存为媒体
+ok 12 - 下载后校验 MIME/魔数/大小，不把 HTML 错误页保存为媒体
+  ---
+  duration_ms: 22.561667
+  type: 'test'
+  ...
+# Subtest: 生成媒体只写入当前项目的 assets 目录，文件名不受渲染层控制
+ok 13 - 生成媒体只写入当前项目的 assets 目录，文件名不受渲染层控制
+  ---
+  duration_ms: 1.524875
+  type: 'test'
+  ...
+1..13
+# tests 13
+# suites 0
+# pass 13
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 3135.904667

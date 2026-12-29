@@ -14,6 +14,9 @@ const NAV = [
   { key: 'courses', label: '课程中心', icon: 'book' },
 ];
 const PAGE_META = { workspace: '创意工坊', community: '作品社区', hackathon: '黑客松', courses: '课程中心' };
+const PROVIDER_LABELS = { deepseek: 'DeepSeek', doubao: '豆包' };
+const isCloudModel = (engine) => ['deepseek', 'doubao'].includes(engine?.mode) && engine?.demo !== true;
+const providerLabel = (engine) => PROVIDER_LABELS[engine?.provider || engine?.mode] || '云端';
 
 function formatMb(bytes) {
   const n = Number(bytes) || 0;
@@ -64,7 +67,7 @@ function RuntimeSplash({ engine, onRetry }) {
               {b?.attempt > 1 && <span>备用镜像 {b.attempt}</span>}
             </div>
             {b?.rootDir && <div className="km-runtime-path" title="安装位置"><Icon name="folder" size={13} /><span>本机运行环境 · {b.rootDir}</span></div>}
-            {!b && <p className="km-runtime-hint">上游 hermes-agent 网关 · {engine?.mode === 'deepseek' ? `DeepSeek ${engine.upstreamModel || ''} · 云端代理` : '本地演示模型 kaka-local'}</p>}
+            {!b && <p className="km-runtime-hint">上游 hermes-agent 网关 · {isCloudModel(engine) ? `${providerLabel(engine)} ${engine.upstreamModel || ''} · 云端代理` : '本地演示模型 kaka-local'}</p>}
           </>
         )}
       </div>
@@ -184,8 +187,8 @@ export default function App() {
   const engineState = engine?.state || (info?.engineOnline ? 'ready' : 'starting');
   const engineText = engineState === 'ready' ? '网关就绪' : engineState === 'error' ? '网关未就绪' : engineState === 'stopping' ? '网关停止中' : '网关启动中…';
   const engineVersion = engine?.version || '—';
-  const modelLabel = engine?.mode === 'deepseek' ? `DeepSeek · ${engine.upstreamModel || 'deepseek-chat'}` : 'kaka-local（本地演示模型）';
-  const modeLabel = engine?.mode === 'deepseek' ? '本机 Hermes Agent · DeepSeek 云端网关' : '本机 Hermes Agent · 离线演示';
+  const modelLabel = isCloudModel(engine) ? `${providerLabel(engine)} · ${engine.upstreamModel || engine.model || ''}` : 'kaka-local（本地演示模型）';
+  const modeLabel = isCloudModel(engine) ? `本机 Hermes Agent · ${providerLabel(engine)} 云端网关` : '本机 Hermes Agent · 离线演示';
   const recent = Array.isArray(projects) ? projects.slice(0, 6) : [];
 
   return (
@@ -262,7 +265,7 @@ export default function App() {
           <span className="km-status-item"><Icon name="shield" size={13} />代理</span>
           <span className="km-status-item"><Icon name="clock" size={13} />排程</span>
           {engineState === 'starting' && engine?.stage && <span className="km-status-stage">{engine.stage}…</span>}
-          {engineState === 'ready' && <span className={`km-status-item km-status-model ${engine?.mode === 'deepseek' ? 'is-real' : ''}`}><Icon name="cpu" size={13} />{engine?.mode === 'deepseek' ? `DeepSeek · ${engine.upstreamModel || 'deepseek-chat'}` : 'kaka-local 演示'}</span>}
+          {engineState === 'ready' && <span className={`km-status-item km-status-model ${isCloudModel(engine) ? 'is-real' : ''}`}><Icon name="cpu" size={13} />{isCloudModel(engine) ? `${providerLabel(engine)} · ${engine.upstreamModel || engine.model || ''}` : 'kaka-local 演示'}</span>}
         </div>
         <div className="km-status-right">
           <span>#{PAGE_META[page] || '创意工坊'}</span>
@@ -298,7 +301,7 @@ export default function App() {
             </div>
             <div className="about-engine-note">
               <b><Icon name="cpu" size={14} /> 本机引擎如何工作</b>
-              <p>每次启动时，Electron 主进程先检查本机运行环境，缺失或损坏会自动从咔咔镜像下载并校验；随后启动上游 <span className="mono">hermes-agent</span> WebSocket 网关，通过 JSON-RPC 创建会话、提交提示词、接收流式事件。模型决策与文件写入由 Hermes Agent 的运行时和工具执行。{engine?.mode === 'deepseek' ? <>当前经咔咔云端网关调用 <span className="mono">{engine.upstreamModel || 'deepseek-chat'}</span>，API Key 只保存在云端，不会下发到本机页面或写入 Hermes 配置。</> : <>当前尚未启用真实模型，接的是 <span className="mono">kaka-local</span> 本地演示模型（不是在线大模型，不联网）。平台管理员可在管理后台填写 DeepSeek API Key 后启用。</>}</p>
+              <p>每次启动时，Electron 主进程先检查本机运行环境，缺失或损坏会自动从咔咔镜像下载并校验；随后启动上游 <span className="mono">hermes-agent</span> WebSocket 网关，通过 JSON-RPC 创建会话、提交提示词、接收流式事件。模型决策与文件写入由 Hermes Agent 的运行时和工具执行。{isCloudModel(engine) ? <>当前经咔咔云端网关调用 {providerLabel(engine)} 的 <span className="mono">{engine.upstreamModel || engine.model}</span>，API Key 只保存在云端，不会下发到本机页面或写入 Hermes 配置。</> : <>当前尚未启用真实模型，接的是 <span className="mono">kaka-local</span> 本地演示模型（不是在线大模型，不联网）。平台管理员可在管理后台填写云模型 API Key 后启用。</>}</p>
             </div>
             <div className="about-update">
               <div className="about-update-head"><b><Icon name="cloud" size={15} /> 更新源</b><button type="button" className="ghost-btn" onClick={checkUpdate} disabled={updateBusy}>{updateBusy ? '检查中…' : '检查更新'}</button></div>

@@ -1,0 +1,76 @@
+{
+  "pid": "33914",
+  "models": [
+    {
+      "name": "kaka-chat",
+      "provider": "deepseek",
+      "base_url": "https://api.deepseek.com",
+      "upstream_model": "deepseek-flash",
+      "modality": "chat",
+      "enabled": 1,
+      "price_per_call": 0
+    },
+    {
+      "name": "kaka-image",
+      "provider": "kaka",
+      "base_url": "mock://kaka-demo",
+      "upstream_model": null,
+      "modality": "image",
+      "enabled": 1,
+      "price_per_call": 8
+    },
+    {
+      "name": "kaka-video",
+      "provider": "kaka",
+      "base_url": "mock://kaka-demo",
+      "upstream_model": null,
+      "modality": "video",
+      "enabled": 1,
+      "price_per_call": 50
+    },
+    {
+      "name": "kaka-voice",
+      "provider": "kaka",
+      "base_url": "mock://kaka-demo",
+      "upstream_model": null,
+      "modality": "audio",
+      "enabled": 1,
+      "price_per_call": 4
+    }
+  ],
+  "providers": [
+    {
+      "provider": "deepseek",
+      "key_configured": 1,
+      "base_url": "https://api.deepseek.com",
+      "upstream_model": "deepseek-flash",
+      "default_model": "kaka-chat",
+      "enabled": 1,
+      "allow_demo_fallback": 0
+    },
+    {
+      "provider": "doubao",
+      "key_configured": 0,
+      "base_url": "https://ark.cn-beijing.volces.com/api/v3",
+      "upstream_model": "",
+      "default_model": "kaka-chat",
+      "enabled": 0,
+      "allow_demo_fallback": 0
+    }
+  ],
+  "usage": {
+    "n": 8,
+    "points": 47
+  },
+  "orgs": [
+    {
+      "id": 1,
+      "balance_points": 3953
+    },
+    {
+      "id": 2,
+      "balance_points": 1200
+    }
+  ],
+  "mediaJobsTable": 0
+}

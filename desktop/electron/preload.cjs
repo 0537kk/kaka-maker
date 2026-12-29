@@ -26,7 +26,18 @@ contextBridge.exposeInMainWorld('kaka', {
     files: invoke('projects:files'),
     read: invoke('projects:read'),
     write: invoke('projects:write'),
+    saveMedia: invoke('projects:save-media'),
     mkdir: invoke('projects:mkdir'),
+    deleteFile: invoke('projects:delete-file'),
+    runFile: invoke('projects:run-file'),
+    writeRun: invoke('projects:run-input'),
+    stopRun: invoke('projects:stop-run'),
+    onRunEvent(handler) {
+      if (typeof handler !== 'function') return () => {};
+      const listener = (_event, payload) => { try { handler(payload); } catch (e) { console.error('project run event handler error', e); } };
+      ipcRenderer.on('project-run:event', listener);
+      return () => ipcRenderer.removeListener('project-run:event', listener);
+    },
     saveMessages: invoke('projects:saveMessages'),
     setCloud: invoke('projects:setCloud'),
     readSnapshot: invoke('projects:read-snapshot'),
@@ -37,6 +48,8 @@ contextBridge.exposeInMainWorld('kaka', {
     cancel: invoke('engine:cancel'),
     restart: invoke('engine:restart'),
     setModel: invoke('engine:set-model'),
+    setReasoning: invoke('engine:set-reasoning'),
+    refreshModels: invoke('engine:refresh-models'),
     onEvent(handler) {
       if (typeof handler !== 'function') return () => {};
       const listener = (_event, payload) => { try { handler(payload); } catch (e) { console.error('engine event handler error', e); } };

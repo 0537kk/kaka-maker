@@ -1,0 +1,61 @@
+TAP version 13
+# (node:39533) ExperimentalWarning: SQLite is an experimental feature and might change at any time
+# (Use `node --trace-warnings ...` to show where the warning was created)
+# Subtest: kaka 四个模型行分别绑定真实供应商；图片、视频、音频调用、计费与失败退款（模拟上游）
+    # Subtest: kaka-chat/image/video/voice 行有独立 integration 配置；豆包一次识别后补全尚未映射的同行，不碰 DeepSeek Chat
+    ok 1 - kaka-chat/image/video/voice 行有独立 integration 配置；豆包一次识别后补全尚未映射的同行，不碰 DeepSeek Chat
+      ---
+      duration_ms: 22.090708
+      type: 'test'
+      ...
+    # Subtest: kaka-image 真正 POST /images/generations，成功按次 8 分，返回的 PNG 数据与账本一致
+    ok 2 - kaka-image 真正 POST /images/generations，成功按次 8 分，返回的 PNG 数据与账本一致
+      ---
+      duration_ms: 5.471041
+      type: 'test'
+      ...
+    # Subtest: 图片上游失败不扣积分且错误不回显 Key；不存在的占位/错误能力被拒绝
+    ok 3 - 图片上游失败不扣积分且错误不回显 Key；不存在的占位/错误能力被拒绝
+      ---
+      duration_ms: 3.715459
+      type: 'test'
+      ...
+    # Subtest: Seedream 返回 JPEG 的 b64_json 时按真实魔数标记 image/jpeg，不误标成 PNG
+    ok 4 - Seedream 返回 JPEG 的 b64_json 时按真实魔数标记 image/jpeg，不误标成 PNG
+      ---
+      duration_ms: 2.283292
+      type: 'test'
+      ...
+    # Subtest: kaka-video POST 创建异步任务并预扣 50，轮询只查不重复扣，成功后返回成片 URL
+    ok 5 - kaka-video POST 创建异步任务并预扣 50，轮询只查不重复扣，成功后返回成片 URL
+      ---
+      duration_ms: 6.038959
+      type: 'test'
+      ...
+    # Subtest: 异步视频 failed：仅退一次 50 分，usage 标记 points=0/refunded，重复查询不重复退款
+    ok 6 - 异步视频 failed：仅退一次 50 分，usage 标记 points=0/refunded，重复查询不重复退款
+      ---
+      duration_ms: 5.369708
+      type: 'test'
+      ...
+    # Subtest: kaka-voice POST /contents/generations 真实文生音频，按次 4 分，返回可保存音频 URL
+    ok 7 - kaka-voice POST /contents/generations 真实文生音频，按次 4 分，返回可保存音频 URL
+      ---
+      duration_ms: 2.635041
+      type: 'test'
+      ...
+    1..7
+ok 1 - kaka 四个模型行分别绑定真实供应商；图片、视频、音频调用、计费与失败退款（模拟上游）
+  ---
+  duration_ms: 433.909333
+  type: 'test'
+  ...
+1..1
+# tests 8
+# suites 0
+# pass 8
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 580.924709

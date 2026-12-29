@@ -14,6 +14,7 @@
     "test:api": "node scripts/api-flows.mjs",
     "test:desktop": "node desktop/scripts/e2e-hermes.mjs",
     "e2e:deepseek": "node desktop/scripts/e2e-deepseek.mjs",
+    "e2e:doubao": "node desktop/scripts/e2e-doubao.mjs",
     "e2e:runtime": "node desktop/scripts/e2e-runtime-recovery.mjs",
     "test:engine": "npm --prefix desktop test",
     "verify:cloud": "node desktop/scripts/verify-cloud.mjs",

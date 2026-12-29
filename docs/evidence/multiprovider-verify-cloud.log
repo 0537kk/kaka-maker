@@ -1,0 +1,81 @@
+PASS  GET /api/health
+PASS  POST /api/auth/login (platform_admin)
+PASS  platform_admin GET /api/auth/me — 缺少 data
+PASS  platform_admin GET /api/admin/overview
+PASS  platform_admin GET /api/admin/orgs?page_size=200
+PASS  platform_admin GET /api/admin/users?page_size=200
+PASS  platform_admin GET /api/admin/courses?page_size=100
+PASS  platform_admin GET /api/admin/works?page_size=200
+PASS  platform_admin GET /api/admin/hackathon-submissions?page_size=200
+PASS  platform_admin GET /api/admin/hackathon-settings
+PASS  platform_admin GET /api/admin/usage/overview
+PASS  platform_admin GET /api/admin/settings
+PASS  platform_admin GET /api/admin/ai-models
+PASS  platform_admin GET /api/admin/login-logs?page_size=50
+PASS  platform_admin GET /api/admin/mp-visitors?page_size=200
+PASS  platform_admin GET /api/admin/access-events?page_size=200
+PASS  platform_admin GET /api/admin/rate-limits?page_size=200
+PASS  platform_admin GET /api/admin/billing-packages?page_size=200
+PASS  platform_admin GET /api/admin/recharge-orders?page_size=200
+PASS  platform_admin GET /api/admin/inbox-messages?page_size=200
+PASS  platform_admin GET /api/admin/teacher-trainings?page_size=200
+PASS  platform_admin GET /api/admin/knowledge-bases?page_size=200
+PASS  platform_admin GET /api/admin/creative-materials?page_size=200
+PASS  platform_admin GET /api/admin/material-categories?page_size=200
+PASS  platform_admin GET /api/admin/promo-materials?page_size=200
+PASS  platform_admin GET /api/admin/mcp-connectors?page_size=200
+PASS  platform_admin GET /api/admin/usage-records?page_size=200
+PASS  platform_admin GET /api/admin/orgs/1/summary
+PASS  POST /api/auth/login (org_admin)
+PASS  org_admin GET /api/auth/me — 缺少 data
+PASS  org_admin GET /api/org/home
+PASS  org_admin GET /api/org/accounts?page_size=100
+PASS  org_admin GET /api/org/classes?status=all
+PASS  org_admin GET /api/org/classes/1
+PASS  org_admin GET /api/org/courses?page_size=100
+PASS  org_admin GET /api/org/courses/1
+PASS  org_admin GET /api/org/courses/3
+PASS  org_admin GET /api/org/lessons/1/prompt-board — 缺少 data
+PASS  org_admin GET /api/org/works?page_size=100
+PASS  org_admin GET /api/org/works/analytics
+PASS  org_admin GET /api/org/works/community?page_size=48
+PASS  org_admin GET /api/org/billing-packages?page_size=100
+PASS  org_admin GET /api/org/student-orders
+PASS  org_admin GET /api/org/recharge-orders
+PASS  org_admin GET /api/org/usage/overview
+PASS  org_admin GET /api/org/usage/records
+PASS  org_admin GET /api/org/teacher-trainings
+PASS  org_admin GET /api/org/teacher-trainings/1
+PASS  org_admin GET /api/org/promo-materials
+PASS  org_admin GET /api/org/knowledge-bases
+PASS  org_admin GET /api/org/notify-settings
+PASS  org_admin GET /api/org/inbox-messages
+PASS  org_admin GET /api/org/hackathon/settings
+PASS  org_admin GET /api/org/hackathon/submissions
+PASS  org_admin GET /api/org/ai/models
+PASS  org_admin GET /api/org/meetings
+PASS  POST /api/auth/login (teacher)
+PASS  teacher GET /api/auth/me — 缺少 data
+PASS  teacher GET /api/org/home
+PASS  teacher GET /api/org/classes?status=all
+PASS  teacher GET /api/org/courses?page_size=100
+PASS  teacher GET /api/org/courses/1
+PASS  teacher GET /api/org/lessons/1/prompt-board — 缺少 data
+PASS  teacher GET /api/org/works?page_size=100
+PASS  teacher GET /api/org/teacher-trainings
+PASS  teacher GET /api/org/meetings
+PASS  POST /api/auth/login (student)
+PASS  student GET /api/auth/me — 缺少 data
+PASS  student GET /api/org/home
+PASS  student GET /api/org/classes
+PASS  student GET /api/org/courses?page_size=100
+PASS  student GET /api/org/courses/1
+PASS  student GET /api/org/works?page_size=100
+PASS  student GET /api/org/works/community?page_size=48
+PASS  student GET /api/org/works/community/1
+PASS  student GET /api/org/hackathon/settings
+PASS  student GET /api/org/hackathon/submissions
+PASS  student GET /api/org/ai/models
+PASS  student GET /api/org/meetings/current
+
+=== 云端 API 只读契约冒烟：79/79 通过（http://127.0.0.1:8797）===

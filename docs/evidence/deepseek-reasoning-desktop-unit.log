@@ -1,0 +1,58 @@
+TAP version 13
+# Subtest: 不支持思考的模型不写 agent 段，也不会把请求误标成思考模式
+ok 1 - 不支持思考的模型不写 agent 段，也不会把请求误标成思考模式
+  ---
+  duration_ms: 0.752917
+  type: 'test'
+  ...
+# Subtest: DeepSeek Flash 按实际模型标识启动，思考与强度写入 Hermes 配置，令牌仅引用变量
+ok 2 - DeepSeek Flash 按实际模型标识启动，思考与强度写入 Hermes 配置，令牌仅引用变量
+  ---
+  duration_ms: 0.993834
+  type: 'test'
+  ...
+# Subtest: 关闭思考发送 none，让 Hermes 明确下发 disabled；无效或缺失强度回退 low
+ok 3 - 关闭思考发送 none，让 Hermes 明确下发 disabled；无效或缺失强度回退 low
+  ---
+  duration_ms: 0.224833
+  type: 'test'
+  ...
+# Subtest: 本地演示与凭据不完整的配置总是回退 kaka-local，不透传真实供应商配置
+ok 4 - 本地演示与凭据不完整的配置总是回退 kaka-local，不透传真实供应商配置
+  ---
+  duration_ms: 0.135292
+  type: 'test'
+  ...
+# Subtest: 引擎版本与品牌状态
+ok 5 - 引擎版本与品牌状态
+  ---
+  duration_ms: 115.631708
+  type: 'test'
+  ...
+# Subtest: stdio 对话生成贪吃蛇并真实写入项目目录
+ok 6 - stdio 对话生成贪吃蛇并真实写入项目目录
+  ---
+  duration_ms: 1029.98725
+  type: 'test'
+  ...
+# Subtest: 已有项目按指令更换背景色（只改主题，不覆盖作品）
+ok 7 - 已有项目按指令更换背景色（只改主题，不覆盖作品）
+  ---
+  duration_ms: 1943.849625
+  type: 'test'
+  ...
+# Subtest: 空指令给出引导回复且不写文件
+ok 8 - 空指令给出引导回复且不写文件
+  ---
+  duration_ms: 192.388083
+  type: 'test'
+  ...
+1..8
+# tests 8
+# suites 0
+# pass 8
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 3330.61075

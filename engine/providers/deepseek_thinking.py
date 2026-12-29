@@ -17,16 +17,16 @@ from typing import Any
 def model_supports_thinking(model: str | None) -> bool:
     """DeepSeek thinking-capable model families.
 
-    Covers V4+ (``deepseek-v4-*``, future ``deepseek-v5-*``, …) and legacy
-    ``deepseek-reasoner``. Explicitly excludes V3 (``deepseek-chat``,
-    ``deepseek-v3*``).
+    Covers V4+ (``deepseek-v4-*``, future ``deepseek-v5-*``, …), the hybrid
+    ``deepseek-flash`` model, and legacy ``deepseek-reasoner``. Explicitly
+    excludes V3 (``deepseek-chat``, ``deepseek-v3*``).
     """
     m = (model or "").strip().lower()
     if not m:
         return False
     if m.startswith("deepseek-v") and not m.startswith("deepseek-v3"):
         return True
-    if m == "deepseek-reasoner":
+    if m in {"deepseek-reasoner", "deepseek-flash"}:
         return True
     return False
 
