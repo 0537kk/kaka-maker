@@ -597,3 +597,11 @@ body { background: #f5f8ff; }
 .km-media-submit { min-width: 116px; }
 .km-media-footnote { display: flex; gap: 6px; align-items: flex-start; margin-top: 14px; color: #9294a8; font-size: 11px; line-height: 1.6; }
 .km-media-footnote svg { flex: none; margin-top: 2px; }
+
+/* Optional white-label accent; default palette remains exactly unchanged. */
+html[data-brand-accent="true"] .km-brand-name { background:none;color:var(--brand-accent); }
+html[data-brand-accent="true"] .km-side-new,html[data-brand-accent="true"] .km-side-link.active { background:color-mix(in srgb,var(--brand-accent) 12%,white);color:var(--brand-accent);border-color:color-mix(in srgb,var(--brand-accent) 25%,white); }
+html[data-brand-accent="true"] .km-side-link.active .icon { color:var(--brand-accent); }
+html[data-brand-accent="true"] .km-send-btn:not(.stop):not(:disabled) { background:var(--brand-accent);color:var(--brand-accent-text); }
+html[data-brand-accent="true"] .km-btn.primary:not(:disabled) { background:var(--brand-accent);color:var(--brand-accent-text); }
+html:not([data-brand="kaka"]) .km-brand-name { font-size:22px;white-space:normal;overflow-wrap:anywhere; }

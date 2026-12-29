@@ -1,3 +1,4 @@
+import {brand,brandText} from '../brand.js';
 import {OrgGuardianNotices} from './GuardianNoticePage.jsx';
 import { canAccessRoute, can } from '../permissions.js';
 import {PaymentStatus,OrderStatus,RechargeOrderModal} from './RechargeShared.jsx';
@@ -171,10 +172,10 @@ export function OrgHome() {
             <div className="stack" style={{ gap: 10 }}>
               <div className="row"><span className="tag-chip">作品</span><span className="small">已发布 <b>{c.published_works}</b> 件作品，去作品社区给他们点个赞吧。</span></div>
               <div className="row"><span className="tag-chip">积分</span><span className="small">累计消耗 <b>{fmtNum(d.usage?.points)}</b> 积分，共 <b>{fmtNum(d.usage?.calls)}</b> 次 AI 调用。</span></div>
-              <div className="row"><span className="tag-chip">消息</span><span className="small">有 <b>{d.inbox_unread}</b> 条阿飞提醒待查看。</span></div>
+              <div className="row"><span className="tag-chip">消息</span><span className="small">有 <b>{d.inbox_unread}</b> 条{brand.persona}提醒待查看。</span></div>
             </div>
             <div className="divider" />
-            {canAccessRoute(user,'/org/inbox')?<Button variant="outline" className="block" onClick={()=>nav('/org/inbox')} icon={InboxIcon}>打开阿飞提醒</Button>:null}
+            {canAccessRoute(user,'/org/inbox')?<Button variant="outline" className="block" onClick={()=>nav('/org/inbox')} icon={InboxIcon}>打开{brand.persona}提醒</Button>:null}
           </div>
           <div className="card">
             <div className="card-head"><h3><Clock size={16} color="var(--blue)" />机构信息</h3></div>
@@ -1013,7 +1014,7 @@ export function OrgPromoMaterials() {
                   <div style={{ position: 'absolute', right: -28, top: -28, width: 130, height: 130, borderRadius: '50%', background: 'rgba(255,255,255,.12)' }} />
                   <div style={{ position: 'absolute', right: 26, bottom: -30, width: 90, height: 90, borderRadius: 24, background: 'rgba(255,255,255,.1)', transform: 'rotate(18deg)' }} />
                   <div className="row between" style={{ position: 'relative' }}><Badge tone="gray" style={{ background: 'rgba(255,255,255,.22)', color: '#fff' }}>{USAGE_LABEL[m.usage] || m.usage || '物料'}</Badge>{m.org_id ? <Badge style={{ background: 'rgba(255,255,255,.22)', color: '#fff' }}>本机构</Badge> : <Badge style={{ background: 'rgba(255,255,255,.22)', color: '#fff' }}>平台</Badge>}</div>
-                  <div style={{ position: 'relative' }}><div style={{ fontSize: 11, letterSpacing: 3, opacity: .8 }}>KAKA MAKER</div><div style={{ fontSize: 20, fontWeight: 800, lineHeight: 1.35, marginTop: 2 }}>{m.title}</div></div>
+                  <div style={{ position: 'relative' }}><div style={{ fontSize: 11, letterSpacing: 3, opacity: .8 }}>{brand.name_en}</div><div style={{ fontSize: 20, fontWeight: 800, lineHeight: 1.35, marginTop: 2 }}>{m.title}</div></div>
                 </div>
                 <div style={{ padding: '14px 16px 16px' }}>
                   <div className="small muted" style={{ minHeight: 42, lineHeight: 1.65 }}>{m.description || '暂无说明'}</div>
@@ -1156,14 +1157,14 @@ export function OrgInbox() {
   const kinds = [...new Set(msgs.map((m) => m.kind).filter(Boolean))];
   return (
     <>
-      <PageHeader title="阿飞提醒" icon={InboxIcon} sub="来自阿飞与平台的系统通知、计费提醒、课程动态和运营消息，都会送到机构的站内信箱。点击消息即可查看全文并标记为已读。"
+      <PageHeader title={brandText('阿飞提醒')} icon={InboxIcon} sub={brandText('来自阿飞与平台的系统通知、计费提醒、课程动态和运营消息，都会送到机构的站内信箱。点击消息即可查看全文并标记为已读。')}
         actions={<><Button variant="outline" icon={RefreshCw} onClick={() => list.reload().catch(() => {})}>刷新</Button><Button icon={CheckCircle2} loading={marking} disabled={unread === 0} onClick={markAll}>全部标为已读{unread ? `（${unread}）` : ''}</Button></>} />
       <div className="card pad-0">
         <div style={{ padding: '14px 16px', borderBottom: '1px solid var(--line)' }} className="row wrap between">
           <Tabs value={filter} onChange={setFilter} tabs={[{ key: 'all', label: '全部', count: msgs.length }, { key: 'unread', label: '未读', count: unread }, ...kinds.map((k) => ({ key: k, label: MSG_KIND[k] || k }))]} />
           <span className="small muted">共 {msgs.length} 条消息 · {unread} 条未读</span>
         </div>
-        {list.loading && msgs.length === 0 ? <Loading /> : msgs.length === 0 ? <EmptyState icon={InboxIcon} title="阿飞还没有给你留言" desc="平台或机构发出的通知会出现在这里。" /> : (
+        {list.loading && msgs.length === 0 ? <Loading /> : msgs.length === 0 ? <EmptyState icon={InboxIcon} title={brandText('阿飞还没有给你留言')} desc="平台或机构发出的通知会出现在这里。" /> : (
           <div className="inbox-layout" style={{ gap: 0 }}>
             <div style={{ borderRight: '1px solid var(--line)', maxHeight: 620, overflowY: 'auto' }}>
               {view.length === 0 ? <EmptyState icon={InboxIcon} title="没有符合条件的消息" /> : view.map((m) => (

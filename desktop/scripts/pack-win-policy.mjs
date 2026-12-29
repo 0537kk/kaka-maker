@@ -188,7 +188,7 @@ export function selectTrackedDesktopFiles(records){
  for(const f of parseIndex(records)){
   if(!f.name.startsWith('desktop/'))fail('invalid_git_index');
   const rel=f.name.slice(8);
-  if(!(rel==='index.html'||rel.startsWith('src/')||rel.startsWith('electron/'))||skipPrivate(rel))continue;
+  if(!(rel==='index.html'||rel==='brand.json'||rel.startsWith('src/')||rel.startsWith('electron/'))||skipPrivate(rel))continue;
   if(f.stage!=='0'||!['100644','100755'].includes(f.mode))fail('unsafe_tracked_file');
   validatePortablePath(rel);reg.add(rel,false);result.push(rel);
  }

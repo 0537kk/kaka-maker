@@ -1,3 +1,4 @@
+import {brand,brandText,applyBrandTheme} from './brand.js';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import {
@@ -63,7 +64,7 @@ const NAV_ORG = [
       { to: '/org/public-shares', label: '公开分享审核', icon: Share2 },
       { to: '/org/works/data', label: '作品数据', icon: BarChart3, end: true },
       { to: '/org/hackathon', label: '黑客松', icon: Trophy },
-      { to: '/org/inbox', label: '阿飞提醒', icon: Inbox },
+      { to: '/org/inbox', label: brandText('阿飞提醒'), icon: Inbox },
     ],
   },
   {
@@ -194,8 +195,8 @@ function DesktopOnly() {
   const { user, logout } = React.useContext(AuthContext);
   return (
     <div className="center-screen" data-testid="desktop-only">
-      <div className="brand-logo" style={{ width: 54, height: 54, fontSize: 26 }}>K<i /></div>
-      <h2>请使用咔咔创客桌面端登录</h2>
+      <div className="brand-logo" style={{ width: 54, height: 54, fontSize: 26 }}>{brand.mark}<i /></div>
+      <h2>请使用{brand.product_name}桌面端登录</h2>
       <p className="muted" style={{ maxWidth: 400 }}>{user?.name}，老师与学员的创作、课堂和作品空间在桌面客户端里。管理后台仅面向机构管理员与平台管理员。</p>
       <Button variant="outline" onClick={logout}>退出登录</Button>
     </div>
@@ -222,6 +223,7 @@ function DesktopGate() {
 import { Outlet } from 'react-router-dom';
 
 export default function App() {
+  useEffect(()=>{applyBrandTheme();},[]);
   const location=useLocation();
   // Parent/guardian entry never mounts the administrator authentication provider.
   const sensitivePath=location.pathname.replace(/\/+$/,'');

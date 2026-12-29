@@ -1,3 +1,4 @@
+import {brand,brandText} from '../brand.js';
 import { canAccessRoute } from '../permissions.js';
 // 平台管理端 · 总览 / 机构 / 用户 / 平台管理员（原创）
 import React, { useMemo, useState } from 'react';
@@ -44,7 +45,7 @@ export function SuperDashboard() {
         <div style={{ position: 'absolute', right: -60, top: -70, width: 230, height: 230, borderRadius: '50%', background: 'rgba(255,255,255,.08)' }} />
         <div style={{ position: 'absolute', right: 120, bottom: -90, width: 190, height: 190, borderRadius: '50%', background: 'rgba(255,255,255,.06)' }} />
         <div style={{ position: 'relative', zIndex: 1 }}>
-          <div style={{ fontSize: 12, letterSpacing: 1.3, opacity: .75, marginBottom: 6 }}>KAKA MAKER · PLATFORM CONSOLE</div>
+          <div style={{ fontSize: 12, letterSpacing: 1.3, opacity: .75, marginBottom: 6 }}>{brand.name_en} · PLATFORM CONSOLE</div>
           <h2 style={{ margin: 0, fontSize: 24, fontWeight: 800, color: '#fff' }}>{user?.name || '平台管理员'}，下午好 👋</h2>
           <p style={{ margin: '8px 0 0', opacity: .85, fontSize: 13.5, maxWidth: 560, lineHeight: 1.7 }}>平台目前有 {fmtNum(d.orgs?.active)} 家活跃机构、{fmtNum(u.total)} 个账号，已发布 {fmtNum(d.platform_admin !== undefined ? undefined : d.courses)} 门课程课程资源。积云池余额 {fmtNum(p.balance_total)} 积分，累计已消耗 {fmtNum(p.usage_points)} 积分。</p>
         </div>
@@ -125,7 +126,7 @@ export function SuperOrgs() {
   const statusLabel = { active: '合作中', suspended: '已暂停', closed: '已终止' };
   const num = (v) => (v === '' || v === null || v === undefined ? null : Number(v));
   const fields = [
-    { key: 'name', label: '机构名称', required: true, placeholder: '例如：咔咔创客演示机构' },
+    { key: 'name', label: '机构名称', required: true, placeholder: brandText('例如：咔咔创客演示机构') },
     { key: 'code', label: '机构编码', placeholder: '例如：KAKA-DEMO', hint: '平台内唯一，可用于对账与识别' },
     { key: 'contact', label: '联系人' },
     { key: 'phone', label: '联系电话' },

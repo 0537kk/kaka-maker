@@ -1,3 +1,4 @@
+import {brand,brandText} from '../brand.js';
 // 平台管理端 · 计费与模型 / 用量记录 / 在线充值（原创本地实现）
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import CodeModelPanel from './CodeModelPanel.jsx';
@@ -34,12 +35,12 @@ export function SuperBilling() {
   const { orgMap } = useOrgs();
   const [tab, setTab] = useState('models');
   const [asrRefresh,setAsrRefresh]=useState(0);const [smsRefresh,setSmsRefresh]=useState(0);
-  const [form, setForm] = useState({ name: '', points_per_yuan: 100, region: 80, seat: 90, rate: 60, ai: 'demo', notice: '', platformName: '咔咔创客' });
+  const [form, setForm] = useState({ name: '', points_per_yuan: 100, region: 80, seat: 90, rate: 60, ai: 'demo', notice: '', platformName: brand.product_name });
   const [saved, setSaved] = useState(false); const [saving, setSaving] = useState(false);
   useEffect(() => {
     const s = settingsQ.data; if (!s) return;
     setForm({
-      platformName: s['platform.name'] ?? '咔咔创客', points_per_yuan: s['billing.points_per_yuan'] ?? 100,
+      platformName: s['platform.name'] ?? brand.product_name, points_per_yuan: s['billing.points_per_yuan'] ?? 100,
       region: Math.round(Number(s['region.warning_ratio'] ?? 0.8) * 100), seat: Math.round(Number(s['seat.warning_ratio'] ?? 0.9) * 100),
       rate: s['access.rate_limit_default'] ?? 60, ai: s['ai.mode'] ?? 'demo', notice: s['platform.notice'] ?? '',
     });
@@ -426,7 +427,7 @@ export function SuperUsage() {
               <Select value={modality} onChange={(e) => setModality(e.target.value)} placeholder="全部能力类型" options={Object.entries(MODALITY_LABEL).map(([value, label]) => ({ value, label }))} style={{ width: 'auto', minWidth: 130 }} />
             </div>
             <div style={{ padding: '0 12px 12px' }}>
-              <DataTable loading={q.loading} rows={rows} emptyText={records.length === 0 ? '还没有 AI 用量记录' : '没有符合条件的记录'} emptyDesc={records.length === 0 ? '登录机构端账号（老师或学员），在课堂或课后向阿飞发起一次 AI 对话后，这里就会生成真实的扣费与用量记录。' : '调整筛选条件后再试。'} columns={[
+              <DataTable loading={q.loading} rows={rows} emptyText={records.length === 0 ? '还没有 AI 用量记录' : '没有符合条件的记录'} emptyDesc={records.length === 0 ? brandText('登录机构端账号（老师或学员），在课堂或课后向阿飞发起一次 AI 对话后，这里就会生成真实的扣费与用量记录。') : '调整筛选条件后再试。'} columns={[
                 { key: 'created_at', title: '时间', render: (r) => <span className="small muted" style={{ whiteSpace: 'nowrap' }}>{fmtTime(r.created_at)}</span> },
                 { key: 'org', title: '机构', render: (r) => <span className="small">{orgMap?.[Number(r.org_id)]?.name || `机构 #${r.org_id}`}</span> },
                 { key: 'user', title: '调用人', render: (r) => { const u = userMap[Number(r.user_id)]; return u ? <div><div className="small">{u.name}</div><div className="small muted">{roleLabel(u.role)}</div></div> : <span className="small muted">用户 #{r.user_id}</span>; } },

@@ -634,3 +634,8 @@ button:focus-visible, [role="button"]:focus-visible { outline: 2px solid #8d7bff
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; scroll-behavior: auto !important; }
 }
+
+.brand-letter { font-weight:850;line-height:1;color:#fff; }
+html[data-brand-accent="true"] .brand-mark { background:var(--brand-accent);box-shadow:0 5px 14px color-mix(in srgb,var(--brand-accent) 30%,transparent); }
+html[data-brand-accent="true"] .brand-letter { color:var(--brand-accent-text); }
+html[data-brand-accent="true"] .primary-btn:not(:disabled){ background:var(--brand-accent);color:var(--brand-accent-text); }

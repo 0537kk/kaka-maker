@@ -39,7 +39,7 @@ function parsePublicTrust(bytes){
 }
 function validate(raw,target){
  if(!target||!((target.platform==='win32'&&target.arch==='x64')||(target.platform==='darwin'&&target.arch==='arm64')))fail();
- const normalized=validateUpdateTrust(raw,{platform:target.platform,arch:target.arch,productId:PRODUCT_ID,channel:'stable'});
+ const normalized=validateUpdateTrust(raw,{platform:target.platform,arch:target.arch,productId:target.productId===undefined?PRODUCT_ID:target.productId,channel:'stable'});
  if(!normalized||FIELDS.some(k=>!Object.hasOwn(normalized,k)))fail();
  // Select the canonical public trust DTO only; never embed raw input bytes
  // or implementation-only properties such as a parsed crypto KeyObject.

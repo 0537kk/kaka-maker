@@ -1,3 +1,4 @@
+import {brand} from './brand.js';
 // 咔咔创客 · 通用组件（原创）
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
@@ -408,10 +409,10 @@ export function AppShell({ nav, children }) {
       {open ? <div className="sidebar-mask" onClick={() => setOpen(false)} /> : null}
       <aside className={`sidebar ${open ? 'open' : ''}`}>
         <div className="brand">
-          <div className="brand-logo">K<i /></div>
+          <div className="brand-logo">{brand.mark}<i /></div>
           <div>
-            <div className="brand-name">咔咔创客</div>
-            <div className="brand-sub">KAKA MAKER CLOUD</div>
+            <div className="brand-name">{brand.product_name}</div>
+            <div className="brand-sub">{brand.name_en} CLOUD</div>
           </div>
         </div>
         <div className="brand-tag"><span style={{ width: 6, height: 6, borderRadius: '50%', background: '#8be28b' }} />云端控制台 · 本地演示版</div>
@@ -441,7 +442,7 @@ export function AppShell({ nav, children }) {
         <header className="topbar">
           <div className="row">
             <button type="button" className="icon-btn menu-btn" onClick={() => setOpen(true)} aria-label="打开菜单"><Menu size={20} /></button>
-            <div className="topbar-title">{best?.label || '咔咔创客'}<span className="muted" style={{ fontWeight: 400 }}> / {user?.role === 'platform_admin' ? '平台管理端' : '机构工作台'}</span></div>
+            <div className="topbar-title">{best?.label || brand.product_name}<span className="muted" style={{ fontWeight: 400 }}> / {user?.role === 'platform_admin' ? '平台管理端' : '机构工作台'}</span></div>
           </div>
           <div className="topbar-right">
             <span className="env-pill">离线演示环境</span>

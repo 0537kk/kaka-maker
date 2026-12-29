@@ -17,6 +17,7 @@ const { pipeline } = require('node:stream/promises');
 
 const MARKER_NAME = '.kaka-runtime-installed.json';
 const {validateRuntimeManifest,preflightRuntimeArchive,assertPe64,systemTarPath,activateRuntimeDirectory}=require('./runtime-platform.cjs');
+const {isDefaultBrand}=require('./brand-identity.cjs');
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function sha256File(file) {
@@ -57,11 +58,12 @@ function friendlyError(err) {
 }
 
 class RuntimeBootstrap {
-  constructor({ app, userData, manifestPath, manifest = null, rootDir, mirrorBases = [], onEvent, log = () => {}, downloadTimeoutMs }) {
+  constructor({ app, userData, manifestPath, manifest = null, rootDir, expectedBrand=null, mirrorBases = [], onEvent, log = () => {}, downloadTimeoutMs }) {
     this.app = app;
     this.userData = userData;
     this.manifestPath = manifestPath;
     this._manifestOverride = manifest;
+    this.expectedBrand=expectedBrand;
     this.rootDir = (!app?.isPackaged && (rootDir || process.env.KAKA_RUNTIME_DIR)) || path.join(userData, 'runtime-env');
     this.mirrorBases = (Array.isArray(mirrorBases) ? mirrorBases : []).map((s) => String(s || '').trim()).filter(Boolean);
     this.onEvent = onEvent || (() => {});
@@ -116,7 +118,13 @@ class RuntimeBootstrap {
       if (!this.manifestPath) throw new Error('缺少运行时清单（runtime-manifest.json）');
       try { const st=fs.statSync(this.manifestPath); if(!st.isFile()||st.size>1024*1024)throw Error('invalid manifest');m = JSON.parse(fs.readFileSync(this.manifestPath, 'utf8')); } catch { throw new Error('读取运行时清单失败'); }
     }
-    return validateRuntimeManifest(m,{platform:process.platform,arch:process.arch});
+    validateRuntimeManifest(m,{platform:process.platform,arch:process.arch});
+    if(this.expectedBrand){
+      const b=m.brand||{},expected=this.expectedBrand;
+      const legacy=isDefaultBrand(expected)&&b.slug===undefined&&b.product_id===undefined;
+      if(!legacy&&(b.slug!==expected.slug||b.product_id!==expected.product_id))throw Error('运行环境清单品牌与当前应用身份不匹配，未访问镜像。');
+    }
+    return m;
   }
 
   _checkRoot(root, manifest, { requireMarker = true } = {}) {

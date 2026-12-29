@@ -27,3 +27,6 @@ __pycache__/
 /releases/.kaka-win-build-*/
 /releases/*.zip
 /releases/runtime-mirror/*.tar.gz
+
+# Generated private brand source copies (never stage them in the source repository)
+/white-label/out/

@@ -15,25 +15,32 @@ import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { prepareMacMirror } from './pack-win-policy.mjs';
 import {readPackUpdateTrust,stagePackUpdateTrust,verifyPackUpdateTrust} from './update-trust-pack.mjs';
+import {readPackBrand,brandPackPlan,packRuntimeVersion,assertEngineBrand,readPackIcon,stagePackIcon,macEngineSourceEntry,auditMacEngineTree} from './brand-pack.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DESKTOP = path.resolve(__dirname, '..');
 const REPLICA = path.resolve(DESKTOP, '..');
 const RELEASES = path.join(REPLICA, 'releases');
-const macUpdateTarget={platform:'darwin',arch:'arm64'};
-// Verify before touching any prior release or staging directory.
+const macTarget={platform:'darwin',arch:'arm64'};
+// Verify all public identity inputs before touching prior release or staging directories.
+const desktopBrand=readPackBrand(DESKTOP);
+const pkg=JSON.parse(fs.readFileSync(path.join(DESKTOP,'package.json'),'utf8'));
+const brandPlan=brandPackPlan(desktopBrand,pkg.version,macTarget);
+const macUpdateTarget=brandPlan.trustTarget;
 const updateTrust=readPackUpdateTrust(process.env.KAKA_UPDATE_TRUST_FILE,macUpdateTarget);
+const brandIcon=readPackIcon(DESKTOP,desktopBrand,macTarget);
 const ENGINE_SRC = path.join(REPLICA, 'engine', 'kaka');
 const ENGINE_HOME = path.join(REPLICA, 'engine');
 const SITE_PACKAGES_SRC = path.join(ENGINE_HOME, '.venv', 'lib', 'python3.12', 'site-packages');
 const RUNTIME_PY_HOME = fs.realpathSync(process.env.KAKA_PY_RUNTIME_SRC || path.join(os.homedir(), '.local', 'share', 'uv', 'python', 'cpython-3.12-macos-aarch64-none'));
 const RUNTIME_VERSION = (path.basename(RUNTIME_PY_HOME).match(/^cpython-([0-9.]+)-/) || [])[1] || '3.12.13';
 const MIRROR = path.join(RELEASES, 'runtime-mirror');
-const PUBLIC_BASES = (process.env.KAKA_RUNTIME_MIRROR_PUBLIC || 'http://127.0.0.1:8787/runtime').split(',').map((s) => s.trim()).filter(Boolean);
-const APP_NAME = '咔咔创客';
-const ZIP_NAME = `KakaMaker-${JSON.parse(fs.readFileSync(path.join(DESKTOP, 'package.json'), 'utf8')).version}-mac-arm64.zip`;
-const pkg = JSON.parse(fs.readFileSync(path.join(DESKTOP, 'package.json'), 'utf8'));
+const PUBLIC_BASES = (process.env.KAKA_RUNTIME_MIRROR_PUBLIC || desktopBrand.api_base+'/runtime').split(',').map((s) => s.trim()).filter(Boolean);
+const APP_NAME = brandPlan.appName;
+const ZIP_NAME = brandPlan.macZip;
 const brand = JSON.parse(fs.readFileSync(path.join(ENGINE_SRC, 'brand.json'), 'utf8'));
+assertEngineBrand(brand,desktopBrand);
+const runtimeVersion=packRuntimeVersion(brand.engine_version,desktopBrand);
 const electronVersion = JSON.parse(fs.readFileSync(path.join(DESKTOP, 'node_modules', 'electron', 'package.json'), 'utf8')).version;
 // 优先使用本机已下载的 Electron zip（npm install 的镜像缓存），离线也能打包
 let electronZipDir = process.env.KAKA_ELECTRON_ZIP_DIR || '';
@@ -79,18 +86,16 @@ const stage = path.join(RELEASES, '.stage');
 fs.rmSync(stage, { recursive: true, force: true });
 const stageEngineRoot = path.join(stage, 'engine');
 // 上游 hermes-agent 源码（MIT）：只排除开发/文档/测试等非运行时目录，保留 core、skills、插件与许可文件
-const TOP_SKIP = new Set(['.git', '.venv', '__pycache__', 'tests', 'apps', 'website', 'ui-tui', 'infographic', 'optional-skills', 'docs', 'nix', 'docker', '.github', 'hermes_agent.egg-info']);
-const ANY_SKIP = new Set(['.git', '.venv', '__pycache__', '.pytest_cache']);
 fs.cpSync(ENGINE_HOME, stageEngineRoot, {
   recursive: true, dereference: false,
-  filter: (src) => {
-    const rel = path.relative(ENGINE_HOME, src);
-    if (!rel) return true;
-    const parts = rel.split(path.sep);
-    if (TOP_SKIP.has(parts[0]) || ANY_SKIP.has(parts[parts.length - 1])) return false;
-    return !src.endsWith('.pyc');
-  },
+  filter: (src) => macEngineSourceEntry(path.relative(ENGINE_HOME,src),()=>fs.lstatSync(src)),
 });
+// The archived engine source must still satisfy the filter after copying;
+// check before adding the separate trusted Python and dependency trees.
+auditMacEngineTree(stageEngineRoot);
+const stagedEngineBrand=JSON.parse(fs.readFileSync(path.join(stageEngineRoot,'kaka','brand.json'),'utf8'));
+assertEngineBrand(stagedEngineBrand,desktopBrand);
+if(stagedEngineBrand.engine_version!==brand.engine_version)throw Error('Runtime brand source changed during staging');
 // Python 第三方依赖（FastAPI / Uvicorn / OpenAI SDK / Pydantic 等）进入随包 .venv 布局；
 // 打包版由运行时把 site-packages 与 engineRoot 放入 PYTHONPATH，不依赖开发机的绝对路径。
 const stageSite = path.join(stageEngineRoot, '.venv', 'lib', 'python3.12', 'site-packages');
@@ -108,7 +113,8 @@ fs.cpSync(RUNTIME_PY_HOME, path.join(stage, 'runtime', 'python'), {
 });
 console.log(`[pack] 引擎运行时：Hermes source + overlay + site-packages + CPython ${RUNTIME_VERSION}`);
 const engineFiles = walk(ENGINE_SRC).map(({ full, rel }) => ({ path: rel, bytes: fs.statSync(full).size, sha256: sha256(full) }));
-const engineTarName = `kaka-hermes-runtime-${brand.engine_version}.tar.gz`;
+const engineTarName = `kaka-hermes-runtime-${runtimeVersion}.tar.gz`;
+if(engineTarName.length+'.sha256'.length>128)throw Error('Runtime archive name is too long');
 prepareMacMirror(MIRROR, engineTarName); // preserve other platforms and versions
 const engineTar = path.join(MIRROR, engineTarName);
 run('tar', ['-czf', engineTar, '-C', stage, 'engine', 'runtime']);
@@ -124,6 +130,7 @@ const criticalPaths = [
   'engine/kaka/extra_templates.py',
   'engine/kaka/templates.py',
   'engine/kaka/home/SOUL.md',
+  'engine/kaka/brand.json',
   'engine/.venv/lib/python3.12/site-packages/fastapi/__init__.py',
   'engine/.venv/lib/python3.12/site-packages/uvicorn/__init__.py',
   'runtime/python/bin/python3.12',
@@ -137,11 +144,11 @@ const runtimeManifest = {
   schema: 1,
   name: 'kaka-hermes-runtime-manifest',
   appVersion: pkg.version,
-  runtimeVersion: brand.engine_version,
+  runtimeVersion,
   engineVersion: '0.18.21',
   model: { id: 'kaka-local', mode: 'offline-demo' },
   brand: {
-    name: brand.brand, en: brand.brand_en, persona: brand.persona,
+    name: desktopBrand.product_name, en: desktopBrand.name_en, persona: desktopBrand.persona, slug:desktopBrand.slug, product_id:desktopBrand.product_id,
     engine_version: brand.engine_version, fork_commit: brand.fork_commit, fork_commit_full: brand.fork_commit_full,
   },
   archive: { file: engineTarName, bytes: engineBytes, sha256: engineSha },
@@ -177,15 +184,15 @@ fs.rmSync(stage, { recursive: true, force: true });
 const updateInfo = {
   name: APP_NAME, version: pkg.version, channel: 'stable', released_at: new Date().toISOString(),
   notes: [
-    '咔咔创客 1.0.0：本机真实 Hermes Agent（hermes-agent 0.18.21，fork commit 73ebbb3）+ 创意工坊 + 机构作品社区 + 课程中心。',
-    '安装包不内置 Python / Hermes：每次启动自动检查本机运行环境，缺失或损坏时从咔咔自营运行时镜像下载、SHA-256 校验、原子补全；对话、工具调用、文件写入与流式事件均由上游 Hermes Agent 进程执行。',
+    `${APP_NAME} ${pkg.version}：本机真实 Hermes Agent（hermes-agent 0.18.21，fork commit 73ebbb3）+ 创意工坊 + 机构作品社区 + 课程中心。`,
+    `安装包不内置 Python / Hermes：每次启动自动检查本机运行环境，缺失或损坏时从${desktopBrand.short_name}自营运行时镜像下载、SHA-256 校验、原子补全；对话、工具调用、文件写入与流式事件均由上游 Hermes Agent 进程执行。`,
     '控制台原来的四个模型行 kaka-chat / kaka-image / kaka-video / kaka-voice 现在各自直接绑定真实模型：点击对应行的「编辑」，选择 DeepSeek 或豆包并填写 API Key，系统读取该供应商 /models，只按本行能力填入候选（对话 / 生图 / 视频 / 音频）；首次保存同厂媒体行会补全尚缺的同厂映射，不覆盖已选模型。每行分别启用、分别计费；供应商 Key 仅由云端 AES-256-GCM 加密保存，网关与桌面不落明文 Key。',
     'kaka-chat 通过 Hermes 与云端网关真实流式调用（工具调用、积分结算，DeepSeek 保留思考与五档推理强度）；kaka-image 按行调用兼容的图片生成接口并生成图片；kaka-video 提交真实异步视频任务、自动查询终态并保存成片；kaka-voice 调用兼容的 Ark 同步文生音频接口并保存音频。作品媒体经桌面校验后落盘，图片、视频、音频可在结果卡片内预览。所填模型需对应供应商账号实际开通的能力，网关不内置供应商 Key。',
     '支持保存作品、代码编辑、云同步、发布/撤回发布、平台下架与恢复；不提供公开分享站或站外分享链接。',
     '未填 API Key、关闭真实模型或允许回退时使用 kaka-local 本地离线规则演示（不是真实大模型）；测试/种子不带真实 Key，源码与日志不泄露密钥；更新源仅做离线版本检查，不包含自动下载与安装。',
   ],
-  feed: 'latest-mac.yml', feed_url: 'https://example.invalid/kaka-maker/releases/latest-mac.yml',
-  engine: { version: brand.engine_version, manifest: 'runtime-manifest.json', tarball: `runtime/${engineTarName}`, sha256: engineSha },
+  feed: 'latest-mac.yml', feed_url: desktopBrand.slug==='kaka'?'https://example.invalid/kaka-maker/releases/latest-mac.yml':'',
+  engine: { version: runtimeVersion, manifest: 'runtime-manifest.json', tarball: `runtime/${engineTarName}`, sha256: engineSha },
   platform: 'darwin-arm64',
 };
 fs.writeFileSync(path.join(RELEASES, 'update.json'), JSON.stringify(updateInfo, null, 2) + '\n');
@@ -194,18 +201,20 @@ fs.writeFileSync(path.join(RELEASES, 'update.json'), JSON.stringify(updateInfo, 
 console.log(`[pack] Electron ${electronVersion} · ${APP_NAME} ${pkg.version} · darwin/arm64`);
 const packOut = path.join(RELEASES, '.pack');
 fs.rmSync(packOut, { recursive: true, force: true });
-const updateTrustTemp=updateTrust?fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()),'kaka-update-trust-')):null;
+const packResourceTemp=updateTrust||brandIcon?fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()),'kaka-pack-brand-')):null;
 let appPaths;
 try {
-const updateTrustResource=updateTrustTemp?stagePackUpdateTrust(updateTrustTemp,updateTrust,macUpdateTarget):null;
+if(JSON.stringify(readPackBrand(DESKTOP))!==JSON.stringify(desktopBrand))throw Error('Brand source changed before package build');
+const updateTrustResource=packResourceTemp?stagePackUpdateTrust(packResourceTemp,updateTrust,macUpdateTarget):null;
+const stagedIcon=brandIcon?stagePackIcon(packResourceTemp,brandIcon):null;
 appPaths = await packager({
   dir: DESKTOP, out: packOut, name: APP_NAME, platform: 'darwin', arch: 'arm64', electronVersion, ...packDownload,
-  appVersion: pkg.version, appBundleId: 'cn.kakamaker.desktop', appCategoryType: 'public.app-category.education', appCopyright: `Copyright © 2026 ${APP_NAME}`, icon: path.join(DESKTOP, 'build', 'icon.icns'), asar: true, prune: false, overwrite: true,
+  appVersion: pkg.version, appBundleId: brandPlan.appBundleId, appCategoryType: 'public.app-category.education', appCopyright: `Copyright © 2026 ${APP_NAME}`, ...(stagedIcon?{icon:stagedIcon}:{}), asar: true, prune: false, overwrite: true,
   extraResource: [runtimeManifestPath, path.join(RELEASES, 'update.json'), ...(updateTrustResource?[updateTrustResource]:[])],
   ignore: [/^\/node_modules\/(?!ws(\/|$))/, /^\/scripts(\/|$)/, /^\/build(\/|$)/, /^\/vite\.config\.mjs$/, /^\/index\.html$/, /^\/src(\/|$)/],
   quiet: true,
 });
-} finally {if(updateTrustTemp)fs.rmSync(updateTrustTemp,{recursive:true,force:true});}
+} finally {if(packResourceTemp)fs.rmSync(packResourceTemp,{recursive:true,force:true});}
 if (!appPaths || !appPaths.length) throw new Error('packager 未返回任何 .app 路径');
 // 兼容不同版本返回的路径层级：找到真正含 Contents/Info.plist 的 bundle
 const isBundle = (p) => fs.existsSync(path.join(p, 'Contents', 'Info.plist'));
@@ -218,6 +227,7 @@ for (const p of appPaths) {
   }
 }
 if (!builtApp) throw new Error('未在 packager 输出中找到 .app bundle：' + JSON.stringify(appPaths));
+if(JSON.stringify(readPackBrand(DESKTOP))!==JSON.stringify(desktopBrand))throw Error('Brand source changed during package build');
 verifyPackUpdateTrust(path.join(builtApp,'Contents','Resources'),updateTrust,macUpdateTarget);
 const archDir = path.join(RELEASES, 'mac-arm64');
 const finalApp = path.join(archDir, `${APP_NAME}.app`);

@@ -9,10 +9,11 @@ const { spawn } = require('node:child_process');
 const { HermesRuntime } = require('./hermes-runtime.cjs');
 const { RuntimeBootstrap } = require('./runtime-bootstrap.cjs');
 const {createUpdateClient,offlineUpdateInfo,errorResult:updateErrorResult}=require('./update-client.cjs');
+const {loadBrandConfig,initializeBrandIdentity,verifyBrandStorage,isDefaultBrand}=require('./brand-identity.cjs');
 const {safeProjectRelative,assertPe64,completePythonAllowed}=require('./runtime-platform.cjs');
 const { decodeMediaDataUrl, downloadMediaUrl, saveMediaAsset } = require('./media-assets.cjs');
 const { capabilitiesFromMe, identityValid, desktopAllowed, sessionFailure } = require('./session-policy.cjs');
-const {accountStorage,safeAccountPath,assertCleanTree,anonymousRuntime,legacyProjectsPresent}=require('./account-storage.cjs');
+const {accountStorage,serverIdentity,safeAccountPath,assertCleanTree,anonymousRuntime,legacyProjectsPresent}=require('./account-storage.cjs');
 const {classroomSource,classroomFromContext,checkClassroomContext,meetingGatewayPath}=require('./classroom-project.cjs');
 const {CODE_MODEL_ID,CODE_GATEWAY,CODE_MEETING_TEMPLATE,validUpstreamModelId,namedGatewayPath}=require('./named-model.cjs');
 const {VISION_PATH,normalizeVisionBinding,validateVisionPayload,matchesVisionBinding,visionMeetingPath}=require('./vision-policy.cjs');
@@ -29,13 +30,10 @@ const safetyReport=require('./safety-report-policy.cjs');
 
 const APP_ROOT = path.join(__dirname, '..');
 const RENDERER_DIST = path.join(APP_ROOT, 'dist');
-const API_BASE = String(process.env.KAKA_CLOUD_API || 'http://127.0.0.1:8787').replace(/\/+$/, '');
-const BRAND = { name: '咔咔创客', en: 'KAKA MAKER', persona: '阿飞' };
-
-if (process.env.KAKA_USER_DATA) {
-  try { fs.mkdirSync(process.env.KAKA_USER_DATA, { recursive: true }); app.setPath('userData', process.env.KAKA_USER_DATA); } catch (e) { /* ignore */ }
-}
-app.setName(BRAND.name);
+const BRAND_CONFIG=loadBrandConfig(path.join(APP_ROOT,'brand.json'));
+const brandStartup=initializeBrandIdentity(app,BRAND_CONFIG,{userDataOverride:process.env.KAKA_USER_DATA,apiOverride:process.env.KAKA_CLOUD_API});
+const API_BASE=brandStartup.apiBase;
+const BRAND={name:BRAND_CONFIG.product_name,en:BRAND_CONFIG.name_en,persona:BRAND_CONFIG.persona};
 
 const DEV_ENGINE_ROOT = path.join(__dirname, '..', '..', 'engine');
 const runtimeManifestPath = () => app.isPackaged
@@ -45,7 +43,7 @@ let packagedManifest = null;
 if (app.isPackaged) {
   try {const file=runtimeManifestPath(),st=fs.statSync(file);if(!st.isFile()||st.size>1024*1024)throw Error('invalid manifest');packagedManifest = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* startup will report a friendly manifest error */ }
 }
-let brandMeta = { engine_version: '0.18.21-kaka.2', persona: '阿飞', share_site: false };
+let brandMeta = { engine_version: '0.18.21-kaka.2', persona: BRAND.persona, share_site: false };
 if (packagedManifest && packagedManifest.brand) brandMeta = { ...brandMeta, ...packagedManifest.brand };
 else {
   try { brandMeta = { ...brandMeta, ...JSON.parse(fs.readFileSync(path.join(DEV_ENGINE_ROOT, 'kaka', 'brand.json'), 'utf8')) }; } catch { /* use defaults */ }
@@ -365,21 +363,29 @@ function moveProjectToTrash(id) {
 // 会话持久化：优先系统钥匙串加密，失败则仅保留本次会话内存态
 // ---------------------------------------------------------------------------
 function sessionFile() { return path.join(userData, 'session.bin'); }
+function sessionBinding(){return {slug:BRAND_CONFIG.slug,product_id:BRAND_CONFIG.product_id,server_hash:serverIdentity(API_BASE)};}
+function matchesSessionBinding(binding){
+  // Original unbound encrypted legacy records remain compatible. A clone
+  // never adopts an unbound or another brand/server's cached token.
+  if(binding===undefined)return isDefaultBrand(BRAND_CONFIG);
+  const expected=sessionBinding();return binding&&typeof binding==='object'&&Object.keys(binding).sort().join(',')==='product_id,server_hash,slug'&&Object.keys(expected).every(k=>binding[k]===expected[k]);
+}
 function persistSession() {
   if (process.env.KAKA_NO_KEYCHAIN) return;
   try {
     if (!session.token || !safeStorage.isEncryptionAvailable()) return;
-    const encrypted = safeStorage.encryptString(JSON.stringify(session)).toString('base64');
-    fs.writeFileSync(sessionFile(), encrypted, { mode: 0o600 });
+    const encrypted = safeStorage.encryptString(JSON.stringify({...session,binding:sessionBinding()})).toString('base64');
+    atomicWrite(sessionFile(),encrypted);
   } catch { /* keychain 不可用时不落地任何明文凭证 */ }
 }
 function restoreSession() {
   if (process.env.KAKA_NO_KEYCHAIN) return;
   try {
     if (!fs.existsSync(sessionFile()) || !safeStorage.isEncryptionAvailable()) return;
+    const st=fs.lstatSync(sessionFile());if(!st.isFile()||st.isSymbolicLink()||st.nlink!==1||st.size>1024*1024)return;
     const raw = Buffer.from(fs.readFileSync(sessionFile(), 'utf8'), 'base64');
     const parsed = JSON.parse(safeStorage.decryptString(raw));
-    if (parsed && typeof parsed.token === 'string') session = { token: parsed.token, user: parsed.user || null, org: parsed.org || null };
+    if (parsed && typeof parsed.token === 'string'&&matchesSessionBinding(parsed.binding)) session = { token: parsed.token, user: parsed.user || null, org: parsed.org || null };
   } catch { try { fs.rmSync(sessionFile(), { force: true }); } catch { /* ignore */ } }
 }
 function clearSession() {
@@ -1368,7 +1374,7 @@ function runtimeMirrorBases() {
 function bootstrapForPackage() {
   if (!bootstrapRuntime) {
     bootstrapRuntime = new RuntimeBootstrap({
-      app, userData, manifestPath: runtimeManifestPath(), manifest: packagedManifest || null,
+      app, userData, manifestPath: runtimeManifestPath(), manifest: packagedManifest || null, expectedBrand:BRAND_CONFIG,
       rootDir: !app.isPackaged&&process.env.KAKA_RUNTIME_DIR || undefined,
       mirrorBases: runtimeMirrorBases(),
       onEvent: (evt) => { emitEngine(evt); },
@@ -1492,7 +1498,7 @@ function readUpdateInfo() {
 }
 const signedUpdateClient=createUpdateClient({
   isPackaged:()=>app.isPackaged,userData:()=>userData,resourcesPath:()=>process.resourcesPath,
-  currentVersion:()=>app.getVersion(),platform:process.platform,arch:process.arch,
+  currentVersion:()=>app.getVersion(),platform:process.platform,arch:process.arch,productId:BRAND_CONFIG.product_id,
 });
 
 // ---------------------------------------------------------------------------
@@ -1502,7 +1508,7 @@ function registerIpc() {
   ipcMain.handle('app:info', () => {
     const engine = currentEngineStatus();
     return {
-      name: BRAND.name, en: BRAND.en, persona: brandMeta.persona || BRAND.persona, version: app.getVersion(),
+      name: BRAND.name, en: BRAND.en, persona: BRAND.persona, brand:BRAND_CONFIG, version: app.getVersion(),
       engineVersion: `Hermes ${engine.version}`, mode: engine.mode, engineModeLabel: engine.modeLabel,
       engineCommit: brandMeta.fork_commit_full || brandMeta.fork_commit || '73ebbb3',
       apiBase: API_BASE, isPackaged: app.isPackaged, platform: process.platform,
@@ -2362,9 +2368,11 @@ function createWindow() {
 }
 
 app.whenReady().then(async () => {
-  try { app.setAboutPanelOptions({ applicationName: BRAND.name, applicationVersion: app.getVersion(), copyright: 'KAKA MAKER · 本机创意工作台' }); } catch { /* ignore */ }
+  try { app.setAboutPanelOptions({ applicationName: BRAND.name, applicationVersion: app.getVersion(), copyright: BRAND.en+' · 本机创意工作台' }); } catch { /* ignore */ }
   userData = app.getPath('userData');
   fs.mkdirSync(userData, { recursive: true });
+  if(brandStartup.userData&&fs.realpathSync.native(userData)!==fs.realpathSync.native(brandStartup.userData))throw Error('本机品牌数据目录绑定失败。');
+  verifyBrandStorage(userData,BRAND_CONFIG);
   projectsRoot=null;activeAccount=null; // 旧共同目录只保留，直至经授权另行迁移。
   restoreSession();
   preferredModelId = loadPreferredModel();

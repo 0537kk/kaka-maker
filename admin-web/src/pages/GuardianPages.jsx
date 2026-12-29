@@ -1,3 +1,4 @@
+import {brand} from '../brand.js';
 import {GuardianProtectionPanel} from './StudentProtectionPage.jsx';
 import {GuardianNoticePanel} from './GuardianNoticePage.jsx';
 import React,{useEffect,useRef,useState} from 'react';
@@ -166,7 +167,7 @@ export function GuardianPortal(){
  const secure=guardianSecureTransport(window.location,window.isSecureContext);
  const available=Boolean(secure&&status?.available&&!statusLoading);
  return <main data-testid="guardian-portal" style={{minHeight:'100vh',background:'#f5f7fc',padding:'24px 14px'}}><div style={{maxWidth:740,margin:'0 auto'}}>
- <header className="row between wrap" style={{marginBottom:20}}><div className="row"><div className="brand-logo" style={{width:42,height:42,fontSize:22}}>K<i/></div><div><b style={{fontSize:18}}>咔咔创客 · 家长学习摘要</b><div className="small muted">独立家长只读入口 · 不使用机构/教师/学员账号</div></div></div>{session&&<Button variant="outline" type="button" data-testid="guardian-logout" icon={LogOut} onClick={logout}>退出家长会话</Button>}</header>
+ <header className="row between wrap" style={{marginBottom:20}}><div className="row"><div className="brand-logo" style={{width:42,height:42,fontSize:22}}>{brand.mark}<i/></div><div><b style={{fontSize:18}}>{brand.product_name} · 家长学习摘要</b><div className="small muted">独立家长只读入口 · 不使用机构/教师/学员账号</div></div></div>{session&&<Button variant="outline" type="button" data-testid="guardian-logout" icon={LogOut} onClick={logout}>退出家长会话</Button>}</header>
  <Notice>{scopeText} 不提供任何通用平台登录权限，不收集联系方式。请使用机构在线下核验后安全交付的关联码。</Notice>
  <div className="row between wrap" data-testid="guardian-status"><Badge dot tone={available?'green':'gray'}>{statusLoading?'读取服务状态…':!secure?'需 HTTPS 安全连接':available?'家长只读摘要已开放':'家长摘要服务暂不可用'}</Badge><Button type="button" size="sm" variant="outline" icon={RefreshCw} disabled={busy||statusLoading} onClick={()=>void loadStatus()}>刷新服务状态</Button></div>
  {!secure&&<Notice error>家长摘要需 HTTPS 安全连接（仅本机 localhost、127.0.0.1 或 ::1 安全上下文可用于测试）。本页面不会在远程 HTTP 上传递密码、关联码或会话凭据。请使用机构提供的可信 HTTPS 入口。</Notice>}{error&&<Notice error>{error}</Notice>}

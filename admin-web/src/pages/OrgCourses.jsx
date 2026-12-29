@@ -1,3 +1,4 @@
+import {brand,brandStorageKey} from '../brand.js';
 // 课程中心（机构端 + 平台端共用编辑器）
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
@@ -40,7 +41,7 @@ export function CourseCover({ course, index = 0, large = false }) {
       <div className="cc-lessons">{(course?.grade ? `${course.grade} · ` : '') + `${Number(course?.lesson_count ?? (course?.lessons || []).length)} 课时`}</div>
       {!showImg ? (
         <div style={{ position: 'relative', height: '100%', display: 'flex', flexDirection: 'column', justifyContent: 'flex-end', padding: 16, color: '#fff' }}>
-          <div style={{ fontSize: 10, letterSpacing: 2.5, opacity: .85 }}>KAKA MAKER COURSE</div>
+          <div style={{ fontSize: 10, letterSpacing: 2.5, opacity: .85 }}>{brand.name_en} COURSE</div>
           <div style={{ fontSize: large ? 24 : 18, fontWeight: 800, lineHeight: 1.35, marginTop: 4, textShadow: '0 2px 10px rgba(0,0,0,.12)' }}>{course?.title || '新课程'}</div>
         </div>
       ) : null}
@@ -492,7 +493,7 @@ export function OrgCourseReader({ mode = 'learn' }) {
   const course = cr.data; const lessons = course?.lessons || [];
   const [cur, setCur] = useState(0);
   const [doneMap, setDoneMap] = useState({});
-  const storageKey = `kaka_learned_${id}`;
+  const storageKey = brandStorageKey(`kaka_learned_${id}`);
   useEffect(() => { try { const raw = localStorage.getItem(storageKey); setDoneMap(raw ? JSON.parse(raw) || {} : {}); } catch { setDoneMap({}); } }, [storageKey]);
   useEffect(() => { if (cur >= lessons.length) setCur(0); }, [lessons.length, cur]);
   const toggleDone = (lid) => {
@@ -569,7 +570,7 @@ export function OrgCourseReader({ mode = 'learn' }) {
 
               <div className="divider" />
               <h3 style={{ fontSize: 15, display: 'flex', alignItems: 'center', gap: 7 }}><MessageSquareText size={16} color="var(--primary)" />提示词卡片 <span className="small muted" style={{ fontWeight: 400 }}>· {prompts.length} 条</span></h3>
-              {prompts.length === 0 ? <div className="small muted mt8">本节课暂无提示词卡片。可以试着用自己的话向阿飞描述你想做的作品。</div> : (
+              {prompts.length === 0 ? <div className="small muted mt8">本节课暂无提示词卡片。可以试着用自己的话向{brand.persona}描述你想做的作品。</div> : (
                 <div className="stack mt12" style={{ gap: 10 }}>
                   {prompts.map((p) => (
                     <div key={p.id} className="prompt-card">

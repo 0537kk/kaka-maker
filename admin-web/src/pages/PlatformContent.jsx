@@ -1,3 +1,4 @@
+import {brand} from '../brand.js';
 // 平台管理端 · 知识库 / 素材中心 / 宣传物料 / 平台管理员（原创本地实现）
 import React, { useEffect, useMemo, useState } from 'react';
 import {
@@ -219,7 +220,7 @@ export function SuperPromo() {
       <Modal open={!!viewing} title={viewing ? `物料预览 · ${viewing.title}` : ''} onClose={() => setViewing(null)} width={520} footer={<><Button variant="outline" onClick={() => setViewing(null)}>关闭</Button>{viewing?.url ? <a className="btn btn-ghost" href={viewing.url} target="_blank" rel="noreferrer"><ExternalLink size={14} /> 打开链接</a> : null}</>}>
         {viewing ? <div className="stack" style={{ gap: 12 }}>
           <div style={{ borderRadius: 16, overflow: 'hidden', background: 'linear-gradient(135deg,#6c5ce7,#a78bfa 55%,#f472b6)', color: '#fff', padding: '26px 22px', minHeight: 160, display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
-            <div><div style={{ fontSize: 11.5, opacity: 0.85, letterSpacing: 1 }}>{PROMO_USAGES[viewing.usage] || '宣传物料'} · {viewing.org_id ? (orgMap?.[Number(viewing.org_id)]?.name || '机构专属') : '咔咔创客平台'}</div><div style={{ fontSize: 21, fontWeight: 800, marginTop: 8, lineHeight: 1.35 }}>{viewing.title}</div></div>
+            <div><div style={{ fontSize: 11.5, opacity: 0.85, letterSpacing: 1 }}>{PROMO_USAGES[viewing.usage] || '宣传物料'} · {viewing.org_id ? (orgMap?.[Number(viewing.org_id)]?.name || '机构专属') : brand.product_name+'平台'}</div><div style={{ fontSize: 21, fontWeight: 800, marginTop: 8, lineHeight: 1.35 }}>{viewing.title}</div></div>
             <div style={{ fontSize: 12.5, opacity: 0.9, marginTop: 18 }}>{viewing.description || '在机构端宣传物料页可查看完整预览与下载。'}</div>
           </div>
           <div className="row wrap" style={{ gap: 6 }}><Badge tone="pink">{PROMO_USAGES[viewing.usage] || viewing.usage}</Badge><ScopeBadge orgId={viewing.org_id} orgMap={orgMap} /><Badge tone={PUBLISH_LABEL[viewing.status]?.[1] || 'gray'}>{PUBLISH_LABEL[viewing.status]?.[0] || viewing.status}</Badge></div>

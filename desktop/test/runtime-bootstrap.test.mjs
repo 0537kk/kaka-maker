@@ -121,3 +121,12 @@ test('Windows download path checks bytes/SHA and USTAR before fixed system tar, 
  const bad=negative.newBootstrap({manifest:{...m,archive:{...m.archive,sha256:'0'.repeat(64)}}});
  const rejected=await bad.ensure();assert.equal(rejected.ok,false);assert.equal(negative.launches.length,0);assert.equal(fs.readFileSync(path.join(oldRoot,'keep.txt'),'utf8'),'old');
 });
+
+test('white-label runtime manifest identity mismatch fails before any outgoing mirror request; default legacy preserved',async t=>{
+ const h=harness(t,{platform:'darwin',arch:'arm64'}),legacy=JSON.parse(fs.readFileSync(new URL('../../releases/runtime-mirror/runtime-manifest.json',import.meta.url),'utf8'));
+ const stock={slug:'kaka',product_id:'cn.kakamaker.desktop'},clone={slug:'starlab',product_id:'cn.starlab.desktop'};
+ assert.equal(h.newBootstrap({manifest:legacy,expectedBrand:stock})._loadManifest().schema,1);
+ const wrong=h.newBootstrap({manifest:legacy,expectedBrand:clone});assert.equal((await wrong.ensure()).ok,false);assert.equal(h.requests.length,0);
+ const newBrand={...legacy,brand:{...legacy.brand,...clone}};assert.equal(h.newBootstrap({manifest:newBrand,expectedBrand:clone})._loadManifest().brand.slug,'starlab');
+ assert.equal((await h.newBootstrap({manifest:newBrand,expectedBrand:stock}).ensure()).ok,false);assert.equal(h.requests.length,0);
+});

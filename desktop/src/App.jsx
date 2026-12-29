@@ -1,3 +1,4 @@
+import {brand,brandText,applyBrandTheme,isDefaultBrand} from './brand.mjs';
 import StudentProtectionStatus from './components/StudentProtectionStatus.jsx';
 import React, { useEffect, useRef, useState } from 'react';
 import { BrandMark, Icon } from './components/Icons.jsx';
@@ -60,12 +61,12 @@ function RuntimeSplash({ engine, onRetry, onSafetyReport }) {
         <h2>{failed ? '本机运行环境没有准备好' : '正在准备本机创作环境'}</h2>
         {failed ? (
           <>
-            <p className="km-runtime-desc">别担心，你的作品都还在本机。检查网络或云端服务后可以立即重试，咔咔会重新检查并补全缺失的运行环境。</p>
+            <p className="km-runtime-desc">别担心，你的作品都还在本机。检查网络或云端服务后可以立即重试，{brand.short_name}会重新检查并补全缺失的运行环境。</p>
             <div className="km-runtime-error" role="alert"><Icon name="alert" size={16} /><span>{stage}</span></div>
             <div className="km-runtime-actions">
               <button type="button" className="km-btn primary km-runtime-retry" onClick={onRetry}><Icon name="refresh" size={15} />重新检测并修复</button>
             </div>
-            <p className="km-runtime-hint">本机运行环境由咔咔创客自有镜像提供并校验 SHA-256，不依赖上游安装器。</p>
+            <p className="km-runtime-hint">本机运行环境由{brand.product_name}自有镜像提供并校验 SHA-256，不依赖上游安装器。</p>
           </>
         ) : (
           <>
@@ -124,16 +125,18 @@ export default function App() {
   }
 
   useEffect(() => {
+    applyBrandTheme();
     let alive = true;
     (async () => {
       try {
-        if (!k) { setFatal('请通过咔咔创客桌面应用打开（没有检测到本机桥接）。'); return; }
+        if (!k) { setFatal(brandText('请通过咔咔创客桌面应用打开（没有检测到本机桥接）。')); return; }
         const inf = await k.app.info();
+        if((inf?.brand&&(inf.brand.product_id!==brand.product_id||inf.brand.slug!==brand.slug))||(!inf?.brand&&!isDefaultBrand))throw Error('桌面品牌配置与运行身份不一致，未读取账号。');
         if (alive) { setInfo(inf); setEngine(inf.engine || null); }
         const me = await k.auth.me();
         if(alive&&me?.ok){if(!adoptSession(me,{login:true}))resetSession('账号或机构状态未获服务器确认，请重新登录。');}
         else if(alive&&me?.error?.code!=='unauthorized')setAuthNotice(me?.error?.message||'');
-      } catch (e) { if (alive) setFatal(e.message || '启动时遇到了一点问题，请重新打开咔咔创客。'); }
+      } catch (e) { if (alive) setFatal(e.message || brandText('启动时遇到了一点问题，请重新打开咔咔创客。')); }
       finally { if (alive) setBooting(false); }
     })();
     return () => { alive = false; };
@@ -242,7 +245,7 @@ export default function App() {
     try { await k.engine.restart(); setEngine({ state: 'starting', stage: '正在重新启动' }); notify('正在重新启动 Hermes Agent…', 'info'); } catch (e) { notify('重启失败：' + e.message, 'error'); }
   }
 
-  if (booting) return <div className="boot-screen"><div className="boot-glow" /><BrandMark size={64} /><h1>咔咔创客</h1><p><span className="spinner" /> 正在唤醒 Hermes Agent 与你的创意工作台…</p></div>;
+  if (booting) return <div className="boot-screen"><div className="boot-glow" /><BrandMark size={64} /><h1>{brand.product_name}</h1><p><span className="spinner" /> 正在唤醒 Hermes Agent 与你的创意工作台…</p></div>;
   if (fatal) return <div className="boot-screen"><div className="boot-emoji">🛠️</div><h1>启动没有成功</h1><p>{fatal}</p></div>;
   if (!session) return <><LoginScreen info={info} notice={authNotice} onLogged={async (r) => { if(!adoptSession(r,{login:true})){resetSession('未能确认当前账号权限，请重新登录。');return;} if(desktopAccess(sessionRef.current).ai){try { const s=await k.engine.status();if(s)setEngine(s); }catch{/* tick will refresh */}} }} />{!authNotice&&<RuntimeSplash engine={engine} onRetry={restartEngine} />}</>;
 
@@ -264,7 +267,7 @@ export default function App() {
         <aside className="km-sidebar">
           <div className="km-brand">
             <div className="km-brand-mascot"><Mascot size={58} /></div>
-            <div className="km-brand-copy"><div className="km-brand-name">咔咔创客</div><div className="km-brand-slogan">跟阿飞一起做出游戏和动画</div></div>
+            <div className="km-brand-copy"><div className="km-brand-name">{brand.product_name}</div><div className="km-brand-slogan">跟{brand.persona}一起做出游戏和动画</div></div>
           </div>
           <div className="km-hi">Hi，{user.name || '小创客'}！一起创作吧！</div>
           {access.safetyReports&&<button type="button" className={'km-side-link safety-entry'+(activePage==='safetyReports'?' active':'')} data-testid="safety-report-entry" onClick={()=>{setPage('safetyReports');setUserMenuOpen(false);}}><Icon name="lock" size={17}/><span>{user.role==='teacher'?'教学反馈处理':'安全反馈'}</span></button>}
@@ -303,7 +306,7 @@ export default function App() {
           <div className="km-side-spacer" />
 
           <div className="km-userbar">
-            <div className="km-user-avatar">{(user.name || '咔').slice(0, 1)}</div>
+            <div className="km-user-avatar">{(user.name || brand.short_name).slice(0, 1)}</div>
             <div className="km-user-copy"><b>{user.name || '小创客'}</b><small>{roleLabel}{session.org?.name ? ` · ${session.org.name}` : ''}</small></div>
             <button type="button" className={`km-more-btn ${userMenuOpen ? 'open' : ''}`} title="账号与设置" aria-label="账号与设置" onClick={() => setUserMenuOpen((v) => !v)}><Icon name="dots" size={18} /></button>
             {userMenuOpen && (
@@ -359,10 +362,10 @@ export default function App() {
 
       {aboutOpen && (
         <div className="modal-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setAboutOpen(false); }}>
-          <div className="about-modal" role="dialog" aria-modal="true" aria-label="关于咔咔创客">
+          <div className="about-modal" role="dialog" aria-modal="true" aria-label={'关于'+brand.product_name}>
             <div className="about-head">
               <BrandMark size={46} />
-              <div><h3>咔咔创客 <small>KAKA MAKER</small></h3><p>孩子们的 AI 创意工作台 · 把点子变成会跑的作品</p></div>
+              <div><h3>{brand.product_name} <small>{brand.name_en}</small></h3><p>孩子们的 AI 创意工作台 · 把点子变成会跑的作品</p></div>
               <button type="button" className="icon-btn round" onClick={() => setAboutOpen(false)} aria-label="关闭"><span style={{ fontSize: 18, lineHeight: 1 }}>×</span></button>
             </div>
             <div className="about-grid">
@@ -377,12 +380,12 @@ export default function App() {
             </div>
             <div className="about-engine-note">
               <b><Icon name="cpu" size={14} /> 本机引擎如何工作</b>
-              <p>每次启动时，Electron 主进程先检查本机运行环境，缺失或损坏会自动从咔咔镜像下载并校验；随后启动上游 <span className="mono">hermes-agent</span> WebSocket 网关，通过 JSON-RPC 创建会话、提交提示词、接收流式事件。模型决策与文件写入由 Hermes Agent 的运行时和工具执行。{modelUnavailable?<>所选模型暂不可用。不会切换到其他模型，请在工坊主动重新选择可用模型。</>:isCloudModel(engine) ? <>当前经咔咔云端网关调用 {providerLabel(engine)} 的 <span className="mono">{engine.upstreamModel || engine.model}</span>，API Key 只保存在云端，不会下发到本机页面或写入 Hermes 配置。</> : <>当前尚未启用真实模型，接的是 <span className="mono">kaka-local</span> 本地演示模型（不是在线大模型，不联网）。平台管理员可在管理后台填写云模型 API Key 后启用。</>}</p>
+              <p>每次启动时，Electron 主进程先检查本机运行环境，缺失或损坏会自动从{brand.short_name}镜像下载并校验；随后启动上游 <span className="mono">hermes-agent</span> WebSocket 网关，通过 JSON-RPC 创建会话、提交提示词、接收流式事件。模型决策与文件写入由 Hermes Agent 的运行时和工具执行。{modelUnavailable?<>所选模型暂不可用。不会切换到其他模型，请在工坊主动重新选择可用模型。</>:isCloudModel(engine) ? <>当前经{brand.short_name}云端网关调用 {providerLabel(engine)} 的 <span className="mono">{engine.upstreamModel || engine.model}</span>，API Key 只保存在云端，不会下发到本机页面或写入 Hermes 配置。</> : <>当前尚未启用真实模型，接的是 <span className="mono">kaka-local</span> 本地演示模型（不是在线大模型，不联网）。平台管理员可在管理后台填写云模型 API Key 后启用。</>}</p>
             </div>
             <SignedUpdatePanel key={String(sessionId)+':'+String(sessionEpoch)}/>
             <div className="about-foot">
               {access.workspace&&<button type="button" className="ghost-btn" onClick={async()=>{try{const r=await k.app.openProjectsDir();notify(r?.ok?'已打开当前账号专属作品文件夹':(r?.error||'无法打开作品文件夹'),r?.ok?'info':'error');}catch(e){notify(e.message||'无法打开作品文件夹','error');}}}><Icon name="folder" size={15}/>打开作品文件夹</button>}
-              <span>仅站内社区 · 不提供对外分享站 · © 2026 KAKA MAKER</span>
+              <span>仅站内社区 · 不提供对外分享站 · © 2026 {brand.name_en}</span>
             </div>
           </div>
         </div>

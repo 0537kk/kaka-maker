@@ -1,7 +1,8 @@
 // 咔咔创客 · 管理后台 API 客户端
 import { createContext, useContext } from 'react';
+import {brand,brandStorageKey} from './brand.js';
 
-const TOKEN_KEY = 'kaka_admin_token';
+const TOKEN_KEY = brandStorageKey('kaka_admin_token');
 
 export const auth = {
   notice: '',
@@ -50,7 +51,7 @@ export async function api(path, { method = 'GET', body, signal } = {}) {
     res = await fetch(`/api${path}`, { method, headers, body: body !== undefined ? JSON.stringify(body) : undefined, signal });
   } catch (e) {
     if (e?.name === 'AbortError') throw e;
-    throw new ApiError('无法连接服务器，请确认后端已启动（默认 http://127.0.0.1:8787）', 0, 'network_error');
+    throw new ApiError(`无法连接服务器，请确认本品牌后台已启动（配置地址 ${brand.api_base}）`, 0, 'network_error');
   }
   const ct = res.headers.get('content-type') || '';
   const isJson = ct.includes('application/json');

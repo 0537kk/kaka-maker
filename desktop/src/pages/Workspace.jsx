@@ -1,3 +1,4 @@
+import {brand,brandText} from '../brand.mjs';
 import {protectedContentMessage} from '../safety-reports.mjs';
 import {protectionAccess,CONSENT_MESSAGE} from '../student-protection.mjs';
 import React, { useEffect, useRef, useState } from 'react';
@@ -162,7 +163,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
   const knowledgeModelKey=knowledgeModel?[knowledgeModel.id,knowledgeModel.provider,knowledgeModel.upstream_model,knowledgeModel.binding_version].join(':'):'readonly:'+activeModelId+':'+String(engine?.upstreamModel||'');
   const modelShort = activeModelUnavailable?(activeModelId+'（不可用）'):activeIsDemo?'kaka-local':activeModelId==='kaka-code'?`kaka-code · ${activeModel.upstream_model||'编程模型'}`:(activeModel.upstream_model||activeModelId);
   const activeProviderLabel = activeIsDemo ? '本地演示' : (PROVIDER_LABELS[activeModel.provider || engine?.provider] || '云端');
-  const modelFooter = activeModelUnavailable?`${unavailableMessage} 不会自动切换模型。`:activeIsDemo ? 'kaka-local 本地演示模型 · 不联网，不调用外部 API' : `${modelShort} · 经咔咔云端网关调用 ${activeProviderLabel}，按${activeModel.provider === 'doubao' ? '用量' : 'token'}结算机构积分`;
+  const modelFooter = activeModelUnavailable?`${unavailableMessage} 不会自动切换模型。`:activeIsDemo ? 'kaka-local 本地演示模型 · 不联网，不调用外部 API' : `${modelShort} · 经${brand.short_name}云端网关调用 ${activeProviderLabel}，按${activeModel.provider === 'doubao' ? '用量' : 'token'}结算机构积分`;
   const mediaReady = Boolean(access.ai && externalAllowed && mediaModel && Number(mediaModel.enabled)===1 && mediaModel.provider === 'doubao' && mediaModel.upstream_model);
   // 只有 DeepSeek 的思考控制会下发到模型；豆包等其他供应商固定关闭思考选项。
   const activeSupportsReasoning = !activeModelUnavailable&&!activeIsDemo && activeModel.provider === 'deepseek' && activeModel.supportsReasoning === true;
@@ -351,7 +352,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
     if (codeDirty) return undefined;
     let alive = true;
     const pid = project.meta.id;const generation=project.fileGeneration??0;
-    if (!activeEditorPath) { setCode(''); setCodeError('工作区里还没有可以打开的文件，先告诉阿飞你想做什么吧。'); return () => { alive = false; }; }
+    if (!activeEditorPath) { setCode(''); setCodeError(brandText('工作区里还没有可以打开的文件，先告诉阿飞你想做什么吧。')); return () => { alive = false; }; }
     const filePath = activeEditorPath;
     k.projects.read({ id: pid, path: filePath,expectedEpoch:session?.epoch,expectedGeneration:generation })
       .then((r) => {
@@ -434,7 +435,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
     const stopped=k.engine.cancel(engineCancelPayload(run));
     if (partial) commitAssistant(run, partial, { interrupted: true, modelLabel: run.modelLabel || modelShort });
     try{await stopped;}catch{}finally{engineStopRef.current=false;if(mountedRef.current)setEngineStopping(false);}
-    if (!silent) notify('已让阿飞停下来啦，想继续时再告诉我就好', 'info');
+    if (!silent) notify(brandText('已让阿飞停下来啦，想继续时再告诉我就好'), 'info');
   }
 
   async function activateRunProject(data,epoch){
@@ -518,7 +519,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
   async function runPython(mode='education'){
     const curProject=projectRef.current,filePath=activeEditorPath;
     if(!pythonAllowed||checkpointRef.current||conversationRef.current||fileMutationRef.current||syncLockRef.current||publishLockRef.current||!curProject||!isPythonPath(filePath)||isRunBusy(runRef.current)||currentIdRef.current!==curProject.meta.id)return;
-    if(runningRef.current||engineStopRef.current){notify('阿飞正在创作或停止中，请等它完成再运行代码。','info');return;}
+    if(runningRef.current||engineStopRef.current){notify(brandText('阿飞正在创作或停止中，请等它完成再运行代码。'),'info');return;}
     if(mode==='native'&&(!nativePythonAllowed(session,curProject.meta,platform)||codeDirtyRef.current)){notify('请先保存代码，并确认当前账号允许本机完整 Python。','info');return;}
     const initial={runId:`run_${Date.now().toString(36)}_${Math.random().toString(36).slice(2,10)}`,projectId:curProject.meta.id,path:filePath,epoch:session.epoch,generation:curProject.fileGeneration??0,identity:sessionIdentity,mode,sourceHash:null,status:'preparing',startedAt:Date.now(),output:[{stream:'system',text:`▶ ${runModeLabel(mode)} · ${filePath}\n`}],stopping:false};
     runInputLockRef.current=null;setRunInputBusy(false);setRunInput('');replaceRunState(initial);
@@ -570,7 +571,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
   async function deleteWorkspaceFile(file) {
     const cur = projectRef.current;
     if (checkpointRef.current||conversationRef.current||fileMutationRef.current||!cur || deletingFile) return;
-    if (runningRef.current) { notify('阿飞正在创作，请等它完成再删除文件。', 'info'); return; }
+    if (runningRef.current) { notify(brandText('阿飞正在创作，请等它完成再删除文件。'), 'info'); return; }
     if (isRunBusy(runRef.current)) { notify('请先停止正在运行的程序，再删除工作区里的文件。', 'info'); return; }
     if (!window.confirm(`从工作区删除「${file.path}」吗？\n只会删除这一个文件，本机回收目录仍保留副本。`)) return;
     if(!startFileMutation())return;setDeletingFile(file.path);
@@ -600,7 +601,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
     if(modelId!=='kaka-local'&&!externalAllowed){notify(CONSENT_MESSAGE,'error');return;}
     if(!access.ai){notify('当前账号没有 AI 创作权限，请联系机构管理员。','error');return;}
     if ((modelId === activeModelId&&!activeModelUnavailable) || switchingModel) { setModelOpen(false); return; }
-    if (runningRef.current) { notify('阿飞正在创作作品，请等它完成或先停止，再切换模型。', 'info'); return; }
+    if (runningRef.current) { notify(brandText('阿飞正在创作作品，请等它完成或先停止，再切换模型。'), 'info'); return; }
     setSwitchingModel(true);
     try {
       const res = await k.engine.setModel({ modelId });
@@ -819,7 +820,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
         if (path === editorPathRef.current && codeDirtyRef.current) setCodeStale(true);
         if (path === 'index.html' && latestFiles.some((f) => f.path === 'index.html') && !codeDirtyRef.current) setSelectedFile('index.html');
       }
-      if (showToast) notify(`阿飞刚刚写入了 ${path}`, 'success');
+      if (showToast) notify(`${brand.persona}刚刚写入了 ${path}`, 'success');
     } catch { /* ignore */ }
   }
 
@@ -878,7 +879,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
       runningRef.current = null;
       setRunning(null); setStatusText(''); setToolInfo(null); setLiveAssistantText('');
       commitAssistant(run, finalText, { modelLabel: run.modelLabel || modelShort });
-      notify('阿飞完成啦，快看看你的新作品吧 ✨', 'success');
+      notify(brandText('阿飞完成啦，快看看你的新作品吧 ✨'), 'success');
       (async () => {
         try { await refreshAfterEngineFile(pid, 'index.html',false,run.generation); await refreshProjectList(); } catch { /* ignore */ }
         const latest = projectRef.current;
@@ -907,7 +908,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
       const partial = liveRef.current.trim(); const blocked=protectedContentMessage(evt.code,evt.message);const msg = blocked||evt.message || '刚才卡了一下，再试一次吧。';
       runningRef.current = null; setRunning(null); setStatusText(''); setToolInfo(null); setLiveAssistantText('');
       commitAssistant(run, partial ? `${partial}\n\n⚠️ ${msg}` : `⚠️ ${msg}`, { error: true, modelLabel: run.modelLabel || modelShort });
-      if(blocked){setDraft(old=>old.trim()?old:run.instruction);notify(blocked,'info');}else notify('这次没有完成，看看阿飞说了什么', 'error');
+      if(blocked){setDraft(old=>old.trim()?old:run.instruction);notify(blocked,'info');}else notify(brandText('这次没有完成，看看阿飞说了什么'), 'error');
       refreshAfterEngineFile(run.projectId, 'index.html',false,run.generation).catch(() => {});
       return;
     }
@@ -930,7 +931,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
     if(!access.ai){notify('当前账号没有 AI 创作权限，请联系机构管理员。','error');return;}
     if(activeModelUnavailable){notify(unavailableMessage,'error');setModelOpen(true);return;}
     const text=(typeof instructionArg==='string'?instructionArg:draft).trim();if(!text)return;
-    if(runningRef.current){notify('阿飞正在创作，可以点「停止」或稍候。','info');return;}
+    if(runningRef.current){notify(brandText('阿飞正在创作，可以点「停止」或稍候。'),'info');return;}
     const cur=projectRef.current,c=chatContext(cur);if(!contextCurrent(c))return;
     if(chatRecord(c)?.error||chatRecord(c)?.pending){notify('请先等待或重新保存当前对话，再发送新的内容。','info');return;}
     if(cur.messages.length>=199||text.length>80000){notify('当前对话已接近本机保存上限，请先开启新对话，或缩短单条内容。','info');return;}
@@ -942,14 +943,14 @@ export default function Workspace({ user, session, access, notify, engine, onMod
     const saved=await queueChatWrite(c,withUser.messages);
     if(runningRef.current!==run||!contextCurrent(run))return;
     if(!saved.ok){runningRef.current=null;setRunning(null);setStatusText('');notify(`消息未完整保存，未发送给模型：${saved.error}`,'error');return;}
-    setStatusText('阿飞正在思考…');let res;
+    setStatusText(brandText('阿飞正在思考…'));let res;
     try{res=await k.engine.start({projectId:c.projectId,instruction:text,requestId:run.requestId,expectedEpoch:c.epoch,expectedGeneration:c.generation});}
     catch(e){res={ok:false,error:e.message||'本机 Hermes 引擎没有响应'};}
     if(runningRef.current!==run||!contextCurrent(run)){if(res?.ok&&res.taskId)k.engine.cancel(engineCancelPayload({...run,taskId:res.taskId})).catch(()=>{});return;}
     if(res?.ok&&(res.projectId!==run.projectId||res.epoch!==run.epoch||res.generation!==run.generation||res.requestId!==run.requestId||run.taskId&&run.taskId!==res.taskId||run.sessionId&&run.sessionId!==res.sessionId)){
       k.engine.cancel(engineCancelPayload({...run,taskId:res.taskId})).catch(()=>{});res={ok:false,error:'创作回执与当前会话不一致，已请求停止。'};
     }
-    if(!res?.ok){const raw=typeof res?.error==='string'?res.error:res?.error?.message||'Hermes 引擎暂时不可用，请稍后再试。';const blocked=protectedContentMessage(res?.code||res?.error?.code,raw);const msg=blocked||raw;runningRef.current=null;setRunning(null);setStatusText('');setToolInfo(null);commitAssistant(run,`⚠️ 哎呀，阿飞现在开不了工：${msg}`,{error:true,modelLabel:run.modelLabel||modelShort});if(res?.code==='student_consent_required'||blocked)setDraft(old=>old.trim()?old:text);if(res?.code==='model_unavailable'){if(res.status?.models)onModelChange?.(res.status);setDraft(text);setModelOpen(true);}if(cur.meta.classroom&&['meeting_unavailable','meeting_ended','meeting_cap_reached','meeting_usage_unknown','not_in_class','not_joined','invalid_classroom'].includes(res?.code))setDraft(text);notify(msg,'error');return;}
+    if(!res?.ok){const raw=typeof res?.error==='string'?res.error:res?.error?.message||'Hermes 引擎暂时不可用，请稍后再试。';const blocked=protectedContentMessage(res?.code||res?.error?.code,raw);const msg=blocked||raw;runningRef.current=null;setRunning(null);setStatusText('');setToolInfo(null);commitAssistant(run,`⚠️ 哎呀，${brand.persona}现在开不了工：${msg}`,{error:true,modelLabel:run.modelLabel||modelShort});if(res?.code==='student_consent_required'||blocked)setDraft(old=>old.trim()?old:text);if(res?.code==='model_unavailable'){if(res.status?.models)onModelChange?.(res.status);setDraft(text);setModelOpen(true);}if(cur.meta.classroom&&['meeting_unavailable','meeting_ended','meeting_cap_reached','meeting_usage_unknown','not_in_class','not_joined','invalid_classroom'].includes(res?.code))setDraft(text);notify(msg,'error');return;}
     run.taskId=res.taskId;run.sessionId=res.sessionId||null;run.modelLabel=res.modelLabel||modelShort;setRunning({projectId:c.projectId,taskId:res.taskId,sessionId:run.sessionId});
   }
 
@@ -993,9 +994,9 @@ export default function Workspace({ user, session, access, notify, engine, onMod
     if(!access.workManage){notify('当前账号没有同步作品权限。','error');return;}
     if (checkpointRef.current||conversationRef.current||syncLockRef.current||publishLockRef.current||fileMutationRef.current||loadError) return;
     const cur = projectRef.current; if (!cur) return;
-    if (runningRef.current) { notify('等阿飞写完再同步吧，或者先点「停止」', 'info'); return; }
+    if (runningRef.current) { notify(brandText('等阿飞写完再同步吧，或者先点「停止」'), 'info'); return; }
     if (cur.meta.cloudStatus === 'taken_down') { notify('这个作品已被平台下架，暂时不能同步', 'error'); return; }
-    if (!(cur.files || []).some((f) => f.path === 'index.html')) { notify('还没有作品文件，先和阿飞一起做一个吧', 'info'); return; }
+    if (!(cur.files || []).some((f) => f.path === 'index.html')) { notify(brandText('还没有作品文件，先和阿飞一起做一个吧'), 'info'); return; }
     syncLockRef.current=true;setSyncing(true);let lockId=null;
     try {
       lockId=await beginCloudLease(cur,'sync');
@@ -1003,7 +1004,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
       const snapshot = await k.projects.readSnapshot({ id: cur.meta.id,expectedEpoch:session?.epoch,expectedGeneration:cur.fileGeneration??0,...(lockId?{lockId}:{}) });
       if (!snapshot.some((f) => f.path === 'index.html')) throw new Error('没有找到 index.html');
       const title = cur.meta.title || '我的创意作品';
-      const worksRes = await requestWorkspaceCloud(k,'/api/org/cloud/works', { method: 'POST',expectedEpoch:session?.epoch,...(lockId?{projectId:cur.meta.id,lockId}:{}), body: { project_id: cur.meta.id, title, kind: 'web', ...classroomSyncFields(cur.meta), ...(cur.meta.cloudWorkId ? {} : { description: '在咔咔创客里和阿飞一起完成的创意网页作品。' }) } });
+      const worksRes = await requestWorkspaceCloud(k,'/api/org/cloud/works', { method: 'POST',expectedEpoch:session?.epoch,...(lockId?{projectId:cur.meta.id,lockId}:{}), body: { project_id: cur.meta.id, title, kind: 'web', ...classroomSyncFields(cur.meta), ...(cur.meta.cloudWorkId ? {} : { description: brandText('在咔咔创客里和阿飞一起完成的创意网页作品。') }) } });
       if(!canUseWork(session,worksRes.data)||(cur.meta.cloudWorkId&&Number(worksRes.data.id)!==Number(cur.meta.cloudWorkId)))throw new Error('服务器没有确认当前账号是作品所有者。');
       if(!workMatchesClassroom(cur.meta,worksRes.data))throw new Error('服务器未确认课堂作品来源一致，已停止上传文件。');
       if(!mountedRef.current)return;
@@ -1024,7 +1025,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
     if(!access.workManage){notify('当前账号没有发布作品权限。','error');return;}
     const cur = projectRef.current; if (!cur||publishing||checkpointRef.current||conversationRef.current||syncLockRef.current||publishLockRef.current||fileMutationRef.current||loadError) return;
     if (!cur.meta.cloudWorkId || !cur.meta.cloudRevision) { notify('先点「同步到云端」，再把云端版本发布到社区', 'info'); return; }
-    if (runningRef.current) { notify('阿飞还在写，等完成后再发布吧', 'info'); return; }
+    if (runningRef.current) { notify(brandText('阿飞还在写，等完成后再发布吧'), 'info'); return; }
     publishLockRef.current=true;setPublishing(true);let lockId=null;
     try {
       lockId=await beginCloudLease(cur,'publish');
@@ -1151,7 +1152,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
             <span className="km-doc-name" title={meta.title}>{meta.title || '新会话'}</span>
             {meta.classroom&&<span className="km-cloud-pill synced" aria-label="课堂作品来源" title={meta.classroom.title}>课堂作品 · {meta.classroom.className}</span>}
             {(meta.cloudWorkId || cloudStatus !== 'local') && <span className={`km-cloud-pill ${STATUS_META[cloudStatus] || 'local'}`}><i />{statusLabel}</span>}
-            {runningHere && <span className="km-working"><span className="km-spin" />阿飞正在创作</span>}
+            {runningHere && <span className="km-working"><span className="km-spin" />{brand.persona}正在创作</span>}
           </div>
           {conversationAllowed&&meta.id&&<div className="km-conversation-actions"><button type="button" aria-label="新建对话" disabled={conversationBlocked} title={conversationBlocked?'请先完成运行、同步或保存未保存编辑':'在当前作品内开始新对话，不创建新作品'} onClick={()=>openConversation('new')}><Icon name="message" size={13}/>新建对话</button><button type="button" aria-label="历史对话" disabled={conversationBlocked} onClick={()=>openConversation('history')}><Icon name="clock" size={13}/>历史对话</button></div>}
           <div className="km-stage-tabs" role="tablist" aria-label="工作区视图">
@@ -1181,23 +1182,23 @@ export default function Workspace({ user, session, access, notify, engine, onMod
                   <div className="km-welcome-badges"><span><i className="km-dot green" />Hermes Agent 已就绪</span><span>·</span><span>作品只保存在这台电脑</span></div>
                 </div>
               ) : (
-                <div className="km-chat-scroll" aria-label="与阿飞的对话">
+                <div className="km-chat-scroll" aria-label={`与${brand.persona}的对话`}>
                   <div className="km-chat-inner">
                     {messages.map((m, i) => m.role === 'user' ? (
                       <div className="km-msg user" key={`${m.at || i}-${i}`}><div className="km-bubble user-bubble">{m.content}</div></div>
                     ) : (
                       <div className="km-msg assistant" key={`${m.at || i}-${i}`}>
                         <div className="km-ai-avatar"><Mascot size={34} /></div>
-                        <div className="km-ai-body"><div className="km-ai-name">阿飞 <small>{m.modelLabel ? `Hermes Agent · ${m.modelLabel}` : '咔咔创客的创意搭档'}</small></div><div className={`km-bubble ai-bubble ${m.error ? 'is-error' : ''}`}>{m.content}{m.interrupted && <span className="km-interrupted">已停止</span>}</div></div>
+                        <div className="km-ai-body"><div className="km-ai-name">{brand.persona} <small>{m.modelLabel ? `Hermes Agent · ${m.modelLabel}` : brandText('咔咔创客的创意搭档')}</small></div><div className={`km-bubble ai-bubble ${m.error ? 'is-error' : ''}`}>{m.content}{m.interrupted && <span className="km-interrupted">已停止</span>}</div></div>
                       </div>
                     ))}
                     {runningHere && (
                       <div className="km-msg assistant">
                         <div className="km-ai-avatar"><Mascot size={34} /></div>
                         <div className="km-ai-body">
-                          <div className="km-ai-name">阿飞 <small>Hermes Agent · {modelShort}</small></div>
+                          <div className="km-ai-name">{brand.persona} <small>Hermes Agent · {modelShort}</small></div>
                           {toolBusy && <div className="km-tool-chip"><span className="km-spin" /><Icon name="terminal" size={13} /><span>{toolLabel}</span></div>}
-                          <div className="km-bubble ai-bubble streaming">{liveText || statusText || '阿飞正在思考…'}<span className="km-caret" /></div>
+                          <div className="km-bubble ai-bubble streaming">{liveText || statusText || brandText('阿飞正在思考…')}<span className="km-caret" /></div>
                         </div>
                       </div>
                     )}
@@ -1285,17 +1286,17 @@ export default function Workspace({ user, session, access, notify, engine, onMod
                         </div>
                       </div>
                       <div className="km-model-source">
-                        {activeModelUnavailable?unavailableMessage:activeIsDemo ? '本地离线演示：kaka-local 不联网、不调用外部 API。' : `由咔咔云端网关调用 ${activeProviderLabel}；API Key 仅保存在云端。${activeSupportsReasoning ? '修改模型或思考设置会重启本地网关。' : '切换模型会重启本地网关，当前模型不提供思考设置。'}`}{engine?.modelCatalogError ? ` ${engine.modelCatalogError}` : ''}
+                        {activeModelUnavailable?unavailableMessage:activeIsDemo ? '本地离线演示：kaka-local 不联网、不调用外部 API。' : `由${brand.short_name}云端网关调用 ${activeProviderLabel}；API Key 仅保存在云端。${activeSupportsReasoning ? '修改模型或思考设置会重启本地网关。' : '切换模型会重启本地网关，当前模型不提供思考设置。'}`}{engine?.modelCatalogError ? ` ${engine.modelCatalogError}` : ''}
                       </div>
                     </div>
                   )}
-                  <textarea ref={textareaRef} id="km-prompt" aria-label="跟阿飞说说你想做什么" rows={1} value={draft} placeholder="跟阿飞说说你想做什么" disabled={runningHere}
+                  <textarea ref={textareaRef} id="km-prompt" aria-label={`跟${brand.persona}说说你想做什么`} rows={1} value={draft} placeholder={`跟${brand.persona}说说你想做什么`} disabled={runningHere}
                     onChange={(e) => { setDraft(e.target.value); const el = e.target; el.style.height = 'auto'; el.style.height = Math.min(el.scrollHeight, 120) + 'px'; }}
                     onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); if (!runningRef.current) send(); } }}
                   />
                   <div className="km-composer-bar">
                     <button type="button" className="km-plus-btn" title="灵感模板" aria-label="灵感模板" onClick={() => { setPlusOpen((v) => !v); setModelOpen(false); }}><Icon name="plus" size={17} /></button>
-                    <span className="km-input-hint">{runningHere ? '阿飞正在用 Hermes 处理…' : 'Enter 发送 · Shift + Enter 换行'}</span>
+                    <span className="km-input-hint">{runningHere ? brandText('阿飞正在用 Hermes 处理…') : 'Enter 发送 · Shift + Enter 换行'}</span>
                     <div className="km-composer-right">
                       <button type="button" className="km-model-btn" aria-label="选择模型" aria-haspopup="dialog" aria-expanded={modelOpen} disabled={runningHere || modelBusy} title={runningHere ? '创作进行中，暂时不能切换模型' : '选择模型与思考设置'} onClick={() => { setModelOpen((v) => !v); setModelQuery(''); setPlusOpen(false); }}><span className={`km-model-dot ${activeIsDemo||activeModelUnavailable ? '' : 'is-real'}`} />{switchingModel ? '正在切换…' : modelShort}<Icon name="chevronDown" size={13} /></button>
                       <button type="button" className="km-tool-icon" title="语音输入（演示环境未接入）" aria-label="语音输入" onClick={() => notify('本地演示环境还没有接入语音识别，先用文字告诉我吧。', 'info')}><Icon name="mic" size={16} /></button>
@@ -1321,9 +1322,9 @@ export default function Workspace({ user, session, access, notify, engine, onMod
               {hasIndex ? (
                 <iframe key={`${meta.id}-${previewVersion}`} className="km-preview-frame" title="作品实时预览" src={`kaka://${meta.id}/index.html?v=${previewVersion}`} sandbox="allow-scripts allow-same-origin allow-modals allow-forms allow-popups" />
               ) : (
-                <div className="km-center-state compact"><Icon name="code" size={30} /><h3>还没有可以预览的作品</h3><p>切回「对话」，告诉阿飞你想做什么吧。</p><button type="button" className="km-btn" onClick={() => setStage('chat')}>回到对话</button></div>
+                <div className="km-center-state compact"><Icon name="code" size={30} /><h3>还没有可以预览的作品</h3><p>切回「对话」，告诉{brand.persona}你想做什么吧。</p><button type="button" className="km-btn" onClick={() => setStage('chat')}>回到对话</button></div>
               )}
-              <button type="button" className="km-preview-chat-fab" onClick={() => setStage('chat')}><Icon name="message" size={14} />继续和阿飞聊</button>
+              <button type="button" className="km-preview-chat-fab" onClick={() => setStage('chat')}><Icon name="message" size={14} />继续和{brand.persona}聊</button>
             </div>
           ) : (
             <div className="km-code-stage">
@@ -1394,7 +1395,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
                       <span className="km-file-name">{f.path}</span>
                       {f.path === 'index.html' ? <span className="km-file-badge">预览</span> : isPython && <span className="km-file-badge run">可运行</span>}
                     </button>
-                    <button type="button" className="km-file-delete" aria-label={`删除文件 ${f.path}`} title={deleteBlocked ? (runBusy ? '程序运行中，请先停止' : runningHere ? '阿飞正在创作，请稍候' : '正在处理文件…') : `删除文件 ${f.path}`} disabled={deleteBlocked} onClick={() => deleteWorkspaceFile(f)}><Icon name="trash" size={13} /></button>
+                    <button type="button" className="km-file-delete" aria-label={`删除文件 ${f.path}`} title={deleteBlocked ? (runBusy ? '程序运行中，请先停止' : runningHere ? brandText('阿飞正在创作，请稍候') : '正在处理文件…') : `删除文件 ${f.path}`} disabled={deleteBlocked} onClick={() => deleteWorkspaceFile(f)}><Icon name="trash" size={13} /></button>
                   </div>
                 ); })}
               </div>

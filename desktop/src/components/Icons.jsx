@@ -1,4 +1,5 @@
 import React from 'react';
+import {brand,isDefaultBrand} from '../brand.mjs';
 
 const PATHS = {
   sparkles: <><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z" /><path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8L19 15z" /></>,
@@ -59,10 +60,10 @@ export function Icon({ name, size = 18, className = '', fill = 'none' }) {
 export function BrandMark({ size = 38 }) {
   return (
     <div className="brand-mark" style={{ width: size, height: size, borderRadius: size * 0.3 }} aria-hidden="true">
-      <svg width={size * 0.62} height={size * 0.62} viewBox="0 0 32 32" fill="none">
+      {isDefaultBrand?<svg width={size * 0.62} height={size * 0.62} viewBox="0 0 32 32" fill="none">
         <path d="M8 5v22M8 17l10-11M15 14l9 13" stroke="#fff" strokeWidth="4.2" strokeLinecap="round" strokeLinejoin="round" />
         <circle cx="25" cy="8" r="3.4" fill="#ffd36b" />
-      </svg>
+      </svg>:<span className="brand-letter" aria-hidden="true" style={{fontSize:size*.65}}>{brand.mark}</span>}
     </div>
   );
 }

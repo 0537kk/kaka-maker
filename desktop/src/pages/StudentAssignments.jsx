@@ -1,3 +1,4 @@
+import {brand} from '../brand.mjs';
 import React,{useEffect,useRef,useState} from 'react';
 import {Icon} from '../components/Icons.jsx';
 import {k} from '../cloud.js';
@@ -176,7 +177,7 @@ function StudentAssignmentsInner({session,access,notify,onGoWorkspace}){
  function changed(){list.reload();}
  const data=list.phase==='ready'?list.data:null;
  return <div className="page-scroll student-assignments" data-testid="student-assignments">
-  <header className="sa-hero"><div><span className="sa-kicker"><Icon name="book" size={15}/> KAKA MAKER · 我的作业</span><h2>{session.user.name||'小创客'}，记录你的每一步进步</h2><p>查看老师下发的任务、选择作品版本、阅读老师的点评和自己的学习记录。</p></div><button className="sa-hero-refresh" type="button" onClick={()=>setRefreshToken(n=>n+1)}><Icon name="refresh" size={15}/>刷新页面</button></header>
+  <header className="sa-hero"><div><span className="sa-kicker"><Icon name="book" size={15}/> {brand.name_en} · 我的作业</span><h2>{session.user.name||'小创客'}，记录你的每一步进步</h2><p>查看老师下发的任务、选择作品版本、阅读老师的点评和自己的学习记录。</p></div><button className="sa-hero-refresh" type="button" onClick={()=>setRefreshToken(n=>n+1)}><Icon name="refresh" size={15}/>刷新页面</button></header>
   <div className="sa-tabs" role="group" aria-label="作业与学习记录">{access.read?<button type="button" aria-pressed={tab==='assignments'} onClick={()=>setTab('assignments')}><Icon name="book" size={16}/>我的作业</button>:null}{access.learning?<button type="button" aria-pressed={tab==='learning'} onClick={()=>setTab('learning')}><Icon name="clock" size={16}/>学习记录</button>:null}</div>
   {tab==='assignments'&&access.read?<div className="sa-grid"><section className="sa-card sa-list" aria-label="已下发作业列表">
     <SectionHeading icon="file" title="我的作业" desc="仅显示已下发给你的任务。"/>

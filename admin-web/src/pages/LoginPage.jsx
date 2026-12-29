@@ -1,3 +1,4 @@
+import {brand,isDefaultBrand} from '../brand.js';
 import React, { useEffect, useRef, useState } from 'react';
 import { Navigate, useNavigate } from 'react-router-dom';
 import { Sparkles, ShieldCheck, Layers, Wand2, ArrowRight, KeyRound, UserRound } from 'lucide-react';
@@ -25,7 +26,7 @@ export default function LoginPage() {
   async function refreshSms(){const n=++smsSeq.current;setSmsLoading(true);setSmsError('');try{const s=parseSmsStatus(await api(PUBLIC_SMS_STATUS));if(mounted.current&&n===smsSeq.current)setSmsStatus(s);}catch{if(mounted.current&&n===smsSeq.current){setSmsStatus(null);setSmsError('短信状态未确认');}}finally{if(mounted.current&&n===smsSeq.current)setSmsLoading(false);}}
   useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;smsSeq.current++;};},[]);
   useEffect(()=>{if(ready&&!user)void refreshSms();},[ready,Boolean(user)]);
-  const demo=!smsLoading&&explicitlyDev(smsStatus);
+  const demo=isDefaultBrand&&!smsLoading&&explicitlyDev(smsStatus);
 
   if (!ready) return <div className="center-screen"><Loading text="正在加载…" /></div>;
   if (user) {
@@ -48,14 +49,14 @@ export default function LoginPage() {
       <div className="login-art">
         <div>
           <div className="login-brand">
-            <div className="brand-logo">K<i /></div>
+            <div className="brand-logo">{brand.mark}<i /></div>
             <div>
-              <div className="brand-name" style={{ fontSize: 18 }}>咔咔创客</div>
-              <div className="brand-sub" style={{ color: '#9aa3d6' }}>KAKA MAKER CLOUD</div>
+              <div className="brand-name" style={{ fontSize: 18 }}>{brand.product_name}</div>
+              <div className="brand-sub" style={{ color: '#9aa3d6' }}>{brand.name_en} CLOUD</div>
             </div>
           </div>
           <h1>让每一个创意<br />都有机会<em>发光</em></h1>
-          <p className="lead">咔咔创客是为青少年与创意课堂打造的 AI 创作与教学平台。老师们带着孩子用代码和 AI 做作品，机构在这里把课堂、课程与成长管得明明白白。</p>
+          <p className="lead">{brand.product_name}是为青少年与创意课堂打造的 AI 创作与教学平台。老师们带着孩子用代码和 AI 做作品，机构在这里把课堂、课程与成长管得明明白白。</p>
           <div className="login-feats">
             <div className="login-feat"><Layers size={18} />课程 · 课堂 · 作品一体管理</div>
             <div className="login-feat"><Sparkles size={18} />AI 创意助手全程陪伴</div>
@@ -63,7 +64,7 @@ export default function LoginPage() {
             <div className="login-feat"><Wand2 size={18} />积分计费透明可控</div>
           </div>
         </div>
-        <div className="login-foot">咔咔创客 · 云端控制台{demo?' · 本地开发演示环境':''}</div>
+        <div className="login-foot">{brand.product_name} · 云端控制台{demo?' · 本地开发演示环境':''}</div>
       </div>
       <div className="login-form-wrap">
         {resetOpen?<PasswordResetForm status={smsStatus} statusLoading={smsLoading} statusError={smsError} refreshStatus={refreshSms} initialPhone={account} tracker={tracker.current} onBack={()=>setResetOpen(false)} onSuccess={phone=>{setAccount(phone);setPassword('');setErr('');setResetSuccess(true);setResetOpen(false);}}/>:<form className="login-card" onSubmit={submit}>
@@ -96,7 +97,7 @@ export default function LoginPage() {
               ))}
             </div>
           </div>:null}
-          <div className="small muted" style={{ marginTop: 10 }}>老师与学员账号请在咔咔创客桌面端登录。</div>
+          <div className="small muted" style={{ marginTop: 10 }}>老师与学员账号请在{brand.product_name}桌面端登录。</div>
         </form>}
       </div>
     </div>

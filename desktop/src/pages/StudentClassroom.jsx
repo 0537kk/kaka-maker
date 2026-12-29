@@ -1,3 +1,4 @@
+import {brand} from '../brand.mjs';
 import React,{useEffect,useRef,useState} from 'react';
 import {Icon} from '../components/Icons.jsx';
 import {cloudRequest} from '../cloud.js';
@@ -73,7 +74,7 @@ function StudentClassroomInner({session,access,onCreateClassroomWork}){
    if(flow&&await flow.join(joinCode)&&flowRef.current===flow)setJoinCode('');
  };
  return <div className="page-scroll student-classroom" data-testid="student-classroom">
-  <header className="sc-hero"><div><div className="sc-kicker"><Icon name="rocket" size={15}/> KAKA MAKER · 我的课堂</div><h2>{session.user.name||'小创客'}，准备好上课了吗？</h2><p>加入老师的课堂，看看今天的任务，用自己的创意完成新作品。</p></div><button className="sc-hero-btn" type="button" aria-label="刷新课堂" disabled={awaiting} onClick={()=>void flowRef.current?.refresh()}><Icon name="refresh" size={16}/>{state.refreshing?'正在刷新…':'刷新课堂'}</button></header>
+  <header className="sc-hero"><div><div className="sc-kicker"><Icon name="rocket" size={15}/> {brand.name_en} · 我的课堂</div><h2>{session.user.name||'小创客'}，准备好上课了吗？</h2><p>加入老师的课堂，看看今天的任务，用自己的创意完成新作品。</p></div><button className="sc-hero-btn" type="button" aria-label="刷新课堂" disabled={awaiting} onClick={()=>void flowRef.current?.refresh()}><Icon name="refresh" size={16}/>{state.refreshing?'正在刷新…':'刷新课堂'}</button></header>
   {access.join?<section className="sc-card sc-join-card" data-testid="student-classroom-join">
     <Heading icon="users" title={current?'加入另一课堂':'加入课堂'} description="请向任课老师获取 6 位课堂码。课堂由服务器确认，分享课堂码不会自动授予其他同学权限。"/>
     <form className="sc-join-form" noValidate onSubmit={submit}><label htmlFor="student-classroom-code">课堂码</label><input id="student-classroom-code" aria-label="课堂码" type="text" inputMode="numeric" autoComplete="off" maxLength={6} placeholder="例如 123456" disabled={awaiting} value={joinCode} onChange={e=>setJoinCode(e.target.value)}/><button className="km-btn" type="submit" disabled={awaiting||!flowRef.current}><Icon name="arrowRight" size={15}/>{state.busy==='join'?'正在加入…':'加入课堂'}</button></form>

@@ -1,7 +1,10 @@
 import React from 'react';
+import {brand,isDefaultBrand} from '../brand.mjs';
+import {BrandMark} from './Icons.jsx';
 
 /** 咔咔创客原创小鹦鹉「咔咔」：一只戴着护目镜、爱把点子变成作品的小鸟。 */
 export default function Mascot({ size = 132, mood = 'happy', className = '' }) {
+  if(!isDefaultBrand)return <div className={`km-mascot ${className}`} role="img" aria-label={brand.persona}><BrandMark size={size*.82}/></div>;
   return (
     <svg className={`km-mascot ${className}`} width={size} height={size} viewBox="0 0 200 200" role="img" aria-label="咔咔创客的小鹦鹉" style={{ overflow: 'visible' }}>
       <defs>

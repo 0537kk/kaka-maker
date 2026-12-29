@@ -1,3 +1,4 @@
+import {brand} from '../brand.mjs';
 import React, { useEffect, useRef, useState } from 'react';
 import { Icon } from '../components/Icons.jsx';
 import { cloudRequest, escapeHtml, formatDate, KIND_LABEL } from '../cloud.js';
@@ -167,7 +168,7 @@ export default function Community({ notify, canCreate }) {
             <div className="work-modal-head">
               <div className="work-modal-title">
                 <span className={`kind-pill ${selected.work.kind}`}>{KIND_LABEL[selected.work.kind] || selected.work.kind}</span>
-                <div><h3>{selected.work.title}</h3><p>by {selected.work.user_name || '小小创客'} · {selected.work.class_name || selected.work.org_name || '咔咔创客'} · 发布于 {formatDate(selected.work.published_at)}</p></div>
+                <div><h3>{selected.work.title}</h3><p>by {selected.work.user_name || '小小创客'} · {selected.work.class_name || selected.work.org_name || brand.product_name} · 发布于 {formatDate(selected.work.published_at)}</p></div>
               </div>
               <div className="work-modal-actions">
                 <span className="views-pill"><Icon name="eye" size={14} /> {selected.views ?? selected.work.views ?? 0} 次浏览</span>
@@ -185,7 +186,7 @@ export default function Community({ notify, canCreate }) {
             </div>
             <div className="work-modal-foot">
               <div className="work-desc"><b>作品简介</b><p>{selected.work.description || '这个小创客还没有写简介。'}</p></div>
-              <div className="work-modal-note"><Icon name="shield" size={14} /> 仅在咔咔创客社区内展示，不生成站外分享链接。</div>
+              <div className="work-modal-note"><Icon name="shield" size={14} /> 仅在{brand.product_name}社区内展示，不生成站外分享链接。</div>
             </div>
           </div>
         </div>

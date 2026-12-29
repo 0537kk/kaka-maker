@@ -1,3 +1,4 @@
+import {brandStorageKey} from '../brand.js';
 const CHANNELS=new Set(['wechat','mock']);
 const STATES=new Set(['creating','unknown','awaiting_payment','not_found','user_paying','paid','closed','review_required','legacy_unverified']);
 const METHODS=new Set(['wechat','alipay']);
@@ -43,7 +44,7 @@ export function channelLabel(o){return o.channel==='wechat'?'微信 Native（真
 export function listRechargeOrders(rows){const result=[],invalid=[];for(const row of Array.isArray(rows)?rows:[])try{result.push(parseRechargeOrder(row));}catch{invalid.push(row?.id);}return {orders:result,invalidCount:invalid.length};}
 function randomId(){if(typeof globalThis.crypto?.randomUUID==='function')return globalThis.crypto.randomUUID();if(typeof globalThis.crypto?.getRandomValues!=='function')throw Error('当前环境无法生成安全的订单请求标识，请重新打开控制台。');const b=crypto.getRandomValues(new Uint8Array(24));return [...b].map(x=>x.toString(16).padStart(2,'0')).join('');}
 export function requestForAttempt(fen,method,mode){if(!integer(fen,1,10000000)||!METHODS.has(method))throw Error('充值请求参数不合法。');return {amount:(fen/100).toFixed(2),pay_method:method,idempotency_key:randomId(),...(mode?{mode}:{})};}
-const storageKey=key=>`kaka-recharge-pending:${key}`;
+const storageKey=key=>brandStorageKey(`kaka-recharge-pending:${key}`);
 function normalizeAttempt(a){if(!a||!METHODS.has(a.pay_method)||!ATTEMPT_KEY.test(a.idempotency_key||'')||typeof a.amount!=='string')return null;try{const fen=amountFen(a.amount);return {amount:(fen/100).toFixed(2),pay_method:a.pay_method,idempotency_key:a.idempotency_key,...(['dev','wechat'].includes(a.mode)?{mode:a.mode}:{})};}catch{return null;}}
 export function loadAttempt(key,storage){if(!key)return null;try{const s=storage??globalThis.localStorage;return normalizeAttempt(JSON.parse(s.getItem(storageKey(key))||'null'));}catch{return null;}}
 export function saveAttempt(key,a,storage){if(!key)return false;try{const s=storage??globalThis.localStorage,p=normalizeAttempt(a);if(!p)return false;s.setItem(storageKey(key),JSON.stringify(p));return true;}catch{return false;}}

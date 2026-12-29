@@ -63,12 +63,12 @@ function offlineUpdateInfo({files=[],currentVersion}={}){
   }
   return base;
 }
-function bundledTrust({isPackaged,resourcesPath,platform,arch}){
+function bundledTrust({isPackaged,resourcesPath,platform,arch,productId}){
   if(!isPackaged)return null;
   if(typeof resourcesPath!=='string'||!path.isAbsolute(resourcesPath))fail('invalid_update_trust');
   const file=path.join(resourcesPath,'update-trust.json'),text=readFileBounded(file,32*1024,{missing:true,code:'invalid_update_trust'});
   if(text===null)return null;
-  try{return validateUpdateTrust(parseStrictJson(text),{platform,arch,productId:PRODUCT,channel:CHANNEL});}
+  try{return validateUpdateTrust(parseStrictJson(text),{platform,arch,productId,channel:CHANNEL});}
   catch{fail('invalid_update_trust');}
 }
 // Retain a high-water mark per product/target/channel/key ID; an origin or
@@ -147,13 +147,13 @@ function commitPrior(filename,observed,next){
     try{const now=fs.lstatSync(lock);if(now.isFile()&&!now.isSymbolicLink()&&now.ino===lockStat.ino&&now.dev===lockStat.dev)fs.unlinkSync(lock);}catch{}
   }
 }
-function createUpdateClient({isPackaged,userData,resourcesPath,currentVersion,platform=process.platform,arch=process.arch,fetchImpl,now}={}){
+function createUpdateClient({isPackaged,userData,resourcesPath,currentVersion,platform=process.platform,arch=process.arch,productId=PRODUCT,fetchImpl,now}={}){
   let pending=null;
   const memory=new Map(); // app-global release data only, never any account state
   async function run(){
     const current=currentVersion();
     try{
-      const trust=bundledTrust({isPackaged:isPackaged(),resourcesPath:resourcesPath(),platform,arch});
+      const trust=bundledTrust({isPackaged:isPackaged(),resourcesPath:resourcesPath(),platform,arch,productId});
       if(!trust)return {status:'not_configured',signed:false,current_version:current,message:'当前安装包尚未配置可信签名更新源。'};
       compareStableVersions(current,current); // reject unstable/invalid version before network
       const id=namespace(trust),storage=privateDir(userData()),file=path.join(storage.dir,id+'.json'),observed=readPrior(file);

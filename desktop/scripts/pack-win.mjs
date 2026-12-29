@@ -7,6 +7,7 @@ import {fileURLToPath} from 'node:url';
 import {spawnSync} from 'node:child_process';
 import runtime from '../electron/runtime-platform.cjs';
 import {readPackUpdateTrust,stagePackUpdateTrust,verifyPackUpdateTrust} from './update-trust-pack.mjs';
+import {readPackBrand,brandPackPlan,packRuntimeVersion,assertEngineBrand,readPackIcon,stagePackIcon,assertIndependentGitRoot} from './brand-pack.mjs';
 import {parsePackWinArgs,physicalDirectory,validateWindowsAbsolute,hashPackFile,scanPackTree,copyPackTree,
  selectTrackedEngineFiles,selectTrackedDesktopFiles,copyTrackedFile,verifyWindowsPythonFiles,stageElectronZip,
  skipDependencyPath,skipPythonPath,runtimeArchiveFilename,planDependencyRecords,verifyDependencyRecords,fail} from './pack-win-policy.mjs';
@@ -100,20 +101,24 @@ function probePython(python,site,engine,env){
  if(actual.trim()!=='KAKA_WIN_RUNTIME_OK')safeError('python_runtime_layout_probe_failed','The portable Python root must respect the runtime PYTHONPATH');
  return value;
 }
-function copyDesktop(env,stage,appStage){
+function copyDesktop(env,stage,appStage,desktopBrand){
  fs.mkdirSync(stage);fs.mkdirSync(appStage);
  for(const rel of tracked(env,selectTrackedDesktopFiles,'desktop')){
   const destination=rel.startsWith('electron/')?path.join(appStage,...rel.split('/')):path.join(stage,...rel.split('/'));
   copyTrackedFile(DESKTOP,rel,destination);
  }
- for(const rel of ['index.html','src/main.jsx'])if(!exists(path.join(stage,...rel.split('/'))))safeError('desktop_source_incomplete');
+ for(const rel of ['index.html','src/main.jsx','brand.json'])if(!exists(path.join(stage,...rel.split('/'))))safeError('desktop_source_incomplete');
  if(!exists(path.join(appStage,'electron','main.cjs')))safeError('desktop_source_incomplete');
+ if(JSON.stringify(readPackBrand(stage))!==JSON.stringify(desktopBrand))safeError('brand_source_changed');
+ fs.copyFileSync(path.join(stage,'brand.json'),path.join(appStage,'brand.json'),fs.constants.COPYFILE_EXCL);
 }
 function fileSums(root){
  return scanPackTree(root,{maxBytes:16*1024**3}).filter(e=>!e.directory).map(e=>({path:e.relative,...hashPackFile(e.full)})).sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0);
 }
 async function buildWindows(opts){
- const updateTrust=readPackUpdateTrust(opts.updateTrustPath,target);
+ const desktopBrand=readPackBrand(DESKTOP),pkg=plainJson(path.join(DESKTOP,'package.json'));
+ const brandPlan=brandPackPlan(desktopBrand,pkg.version,target),trustTarget=brandPlan.trustTarget;
+ const updateTrust=readPackUpdateTrust(opts.updateTrustPath,trustTarget),brandIcon=readPackIcon(DESKTOP,desktopBrand,target);
  const pythonInput=physicalDirectory(opts.pythonRoot),siteInput=physicalDirectory(opts.sitePackages),zipInput=physicalDirectory(opts.electronZipDir);
  verifyWindowsPythonFiles(pythonInput);
  const {out,parent}=prepareDestination(opts,[pythonInput,siteInput,zipInput]);
@@ -121,12 +126,14 @@ async function buildWindows(opts){
  const tar=systemTarPath({platform:'win32',systemRoot,isPackaged:true});
  const tarStat=fs.lstatSync(tar);
  if(!tarStat.isFile()||tarStat.isSymbolicLink()||!equalPath(fs.realpathSync(tar),tar))safeError('trusted_system_tar_missing','Windows System32 tar.exe is required');
- const pkg=plainJson(path.join(DESKTOP,'package.json')),lock=plainJson(path.join(DESKTOP,'package-lock.json'));
+ const lock=plainJson(path.join(DESKTOP,'package-lock.json'));
  if(! /^\d+\.\d+\.\d+$/.test(pkg.version))safeError('invalid_metadata','Invalid desktop version');
  const nodeBuild={};for(const name of ['electron','@electron/packager','vite','@vitejs/plugin-react','react','react-dom','ws'])nodeBuild[name]=lockedInstalledVersion(lock,name);
  const stage=fs.mkdtempSync(path.join(parent,'.kaka-win-build-'));let ownStage=fs.lstatSync(stage);
  try{
   const env=stageEnvironment(stage,systemRoot);
+  const gitTop=safeRun('git',['-C',REPLICA,'rev-parse','--show-toplevel'],{cwd:REPLICA,env,code:'git_index_unavailable'});
+  assertIndependentGitRoot(REPLICA,gitTop);
   const payload=path.join(stage,'runtime-tree'),engine=path.join(payload,'engine'),pythonRoot=path.join(payload,'runtime','python');
   const site=path.join(engine,'.venv','Lib','site-packages'),mirror=path.join(stage,'result','runtime-mirror'),result=path.dirname(mirror),zipStage=path.join(stage,'electron-zip');
   fs.mkdirSync(engine,{recursive:true});fs.mkdirSync(path.dirname(pythonRoot),{recursive:true});fs.mkdirSync(mirror,{recursive:true});fs.mkdirSync(zipStage);
@@ -143,7 +150,8 @@ async function buildWindows(opts){
   for(const e of tree)if(!e.directory&&/\.(?:exe|dll|pyd)$/i.test(e.relative))assertPe64(e.full);
   const python=path.join(pythonRoot,'python.exe'),probe=probePython(python,site,engine,env);
   const brand=plainJson(path.join(engine,'kaka','brand.json'));
-  const runtimeVersion=brand.engine_version,engineVersion=String(brand.upstream_engine||'').match(/^hermes-agent ([0-9]+\.[0-9]+\.[0-9]+)$/)?.[1];
+  assertEngineBrand(brand,desktopBrand);
+  const runtimeVersion=packRuntimeVersion(brand.engine_version,desktopBrand),engineVersion=String(brand.upstream_engine||'').match(/^hermes-agent ([0-9]+\.[0-9]+\.[0-9]+)$/)?.[1];
   if(typeof runtimeVersion!=='string'||!version.test(runtimeVersion)||!engineVersion)safeError('invalid_engine_metadata');
   const tarName=runtimeArchiveFilename(runtimeVersion),archivePath=path.join(mirror,tarName);
   safeRun(tar,['--format','ustar','-czf',archivePath,'-C',payload,'engine','runtime'],{cwd:payload,env,timeout:20*60*1000,code:'windows_ustar_failed'});
@@ -153,40 +161,41 @@ async function buildWindows(opts){
   const archiveProof=await preflightRuntimeArchive(archivePath,target);
   const ordinary=tree.filter(e=>!e.directory);
   if(archiveProof.fileCount!==ordinary.length||archiveProof.totalBytes!==ordinary.reduce((n,e)=>n+e.size_bytes,0))safeError('runtime_archive_mismatch');
-  const t=runtimeTarget('win32','x64'),checks=t.criticalPaths.map(rel=>({path:rel,...hashPackFile(path.join(payload,...rel.split('/')))}));
+  const t=runtimeTarget('win32','x64'),checks=[...new Set([...t.criticalPaths,'engine/kaka/brand.json'])].map(rel=>({path:rel,...hashPackFile(path.join(payload,...rel.split('/')))}));
   const manifest={schema:2,name:'kaka-hermes-runtime-manifest',platform:'win32',arch:'x64',appVersion:pkg.version,runtimeVersion,engineVersion,
-    pythonVersion:probe.python_version,model:{id:'kaka-local',mode:'offline-demo'},brand:{name:brand.brand,en:brand.brand_en,persona:brand.persona,engine_version:runtimeVersion,fork_commit:brand.fork_commit,fork_commit_full:brand.fork_commit_full},
+    pythonVersion:probe.python_version,model:{id:'kaka-local',mode:'offline-demo'},brand:{name:desktopBrand.product_name,en:desktopBrand.name_en,persona:desktopBrand.persona,slug:desktopBrand.slug,product_id:desktopBrand.product_id,engine_version:brand.engine_version,fork_commit:brand.fork_commit,fork_commit_full:brand.fork_commit_full},
     archive,mirrorBases:[opts.mirrorBase],engineRoot:t.engineRoot,python:t.python,sitePackages:t.sitePackages,checks};
   validateRuntimeManifest(manifest,target);
   const manifestPath=path.join(mirror,'runtime-manifest-win32-x64.json');writeJson(manifestPath,manifest);
   fs.writeFileSync(archivePath+'.sha256',archive.sha256+'  '+tarName+'\n',{flag:'wx'});
   const resources=path.join(stage,'extra-resources');fs.mkdirSync(resources);
-  const updateTrustResource=stagePackUpdateTrust(resources,updateTrust,target);
+  const updateTrustResource=stagePackUpdateTrust(resources,updateTrust,trustTarget);
+  const stagedIcon=stagePackIcon(resources,brandIcon);
   fs.copyFileSync(manifestPath,path.join(resources,'runtime-manifest.json'),fs.constants.COPYFILE_EXCL);
-  writeJson(path.join(resources,'update.json'),{name:'咔咔创客',version:pkg.version,channel:'development-unsigned',platform:'win32-x64',feed_url:'',notes:['仅 Windows x64 开发测试，未执行代码签名，不适合正式分发。'],engine:{version:runtimeVersion,manifest:'runtime-manifest.json',tarball:tarName,sha256:archive.sha256}});
+  writeJson(path.join(resources,'update.json'),{name:desktopBrand.product_name,version:pkg.version,channel:'development-unsigned',platform:'win32-x64',feed_url:'',notes:['仅 Windows x64 开发测试，未执行代码签名，不适合正式分发。'],engine:{version:runtimeVersion,manifest:'runtime-manifest.json',tarball:tarName,sha256:archive.sha256}});
   const renderer=path.join(stage,'renderer'),appStage=path.join(stage,'app-source');
-  copyDesktop(env,renderer,appStage);
+  copyDesktop(env,renderer,appStage,desktopBrand);
   safeRun(process.execPath,[path.join(DESKTOP,'scripts','pack-win-renderer.mjs'),renderer,path.join(appStage,'dist')],{cwd:stage,env,timeout:180000,code:'renderer_build_failed'});
   if(!fs.lstatSync(path.join(appStage,'dist','index.html')).isFile())safeError('renderer_build_failed');
   fs.mkdirSync(path.join(appStage,'node_modules'));
   copyPackTree(nodeBuild.ws.dir,path.join(appStage,'node_modules','ws'),{skip:skipDependencyPath});
-  writeJson(path.join(appStage,'package.json'),{name:'kaka-maker-desktop',productName:'KakaMaker',version:pkg.version,description:'KAKA MAKER development portable application',author:'KAKA MAKER',private:true,main:'electron/main.cjs',dependencies:{ws:nodeBuild.ws.version}});
+  writeJson(path.join(appStage,'package.json'),{name:brandPlan.packageName,productName:brandPlan.asciiName,version:pkg.version,description:desktopBrand.name_en+' development portable application',author:desktopBrand.name_en,private:true,main:'electron/main.cjs',dependencies:{ws:nodeBuild.ws.version}});
   scanPackTree(appStage);
   const packOut=path.join(stage,'pack-output'),packTemp=path.join(stage,'pack-tmp');fs.mkdirSync(packOut);fs.mkdirSync(packTemp);
   const {packager}=await import('@electron/packager');
-  const built=await packager({dir:appStage,out:packOut,tmpdir:packTemp,name:'KakaMaker',executableName:'KakaMaker',platform:'win32',arch:'x64',
+  const built=await packager({dir:appStage,out:packOut,tmpdir:packTemp,name:brandPlan.asciiName,executableName:brandPlan.asciiName,platform:'win32',arch:'x64',...(stagedIcon?{icon:stagedIcon}:{}),
     electronVersion:nodeBuild.electron.version,electronZipDir:zipStage,appVersion:pkg.version,asar:true,prune:false,overwrite:false,quiet:true,
-    win32metadata:{CompanyName:'KAKA MAKER',FileDescription:'KAKA MAKER development unsigned','requested-execution-level':'asInvoker'},
+    win32metadata:{CompanyName:desktopBrand.name_en,FileDescription:desktopBrand.name_en+' development unsigned','requested-execution-level':'asInvoker'},
     extraResource:[path.join(resources,'runtime-manifest.json'),path.join(resources,'update.json'),...(updateTrustResource?[updateTrustResource]:[])]});
   if(!Array.isArray(built)||built.length!==1||!inside(packOut,built[0])||!equalPath(path.dirname(built[0]),packOut))safeError('electron_pack_failed');
-  const packaged=physicalDirectory(built[0]),exe=path.join(packaged,'KakaMaker.exe');
+  const packaged=physicalDirectory(built[0]),exe=path.join(packaged,brandPlan.winExecutable);
   assertPe64(exe);
   const appAsar=path.join(packaged,'resources','app.asar'),embedded=path.join(packaged,'resources','runtime-manifest.json');
   if(hashPackFile(appAsar).bytes<1||hashPackFile(embedded).sha256!==hashPackFile(manifestPath).sha256)safeError('electron_pack_failed');
-  verifyPackUpdateTrust(path.join(packaged,'resources'),updateTrust,target);
+  verifyPackUpdateTrust(path.join(packaged,'resources'),updateTrust,trustTarget);
   scanPackTree(packaged);
-  const portable=path.join(result,'KakaMaker-win32-x64');fs.renameSync(packaged,portable);
-  writeJson(path.join(result,'BUILD-UNSIGNED.json'),{kind:'windows-development-portable',platform:'win32',arch:'x64',development_unsigned:true,signing_performed:false,installer_generated:false,app_version:pkg.version,
+  const portable=path.join(result,brandPlan.winFolder);fs.renameSync(packaged,portable);
+  writeJson(path.join(result,'BUILD-UNSIGNED.json'),{kind:'windows-development-portable',platform:'win32',arch:'x64',development_unsigned:true,signing_performed:false,installer_generated:false,app_version:pkg.version,product_id:desktopBrand.product_id,brand_slug:desktopBrand.slug,
     electron_version:nodeBuild.electron.version,electron_zip_sha256:ez.sha256,python_version:probe.python_version,runtime_version:runtimeVersion,archive_sha256:archive.sha256,
     engine_lock_sha256:hashPackFile(path.join(engine,'uv.lock')).sha256,desktop_lock_sha256:hashPackFile(path.join(DESKTOP,'package-lock.json')).sha256,
     dependency_versions:probe.dependencies,wheel_record_distributions:wheelPlan.distributions,wheel_record_files:wheelPlan.files.length,created_at:new Date().toISOString(),warning:'Development-only unsigned build. Electron 33 is no longer supported; upgrade, sign and test before distribution.'});
@@ -194,7 +203,7 @@ async function buildWindows(opts){
   // Publish only into our new exclusive destination. BUILD-UNSIGNED.json is
   // moved last as the completion marker; failure never deletes user output.
   fs.mkdirSync(out,{recursive:false,mode:0o700});
-  for(const name of ['runtime-mirror','KakaMaker-win32-x64','SHA256SUMS.txt','BUILD-UNSIGNED.json']){
+  for(const name of ['runtime-mirror',brandPlan.winFolder,'SHA256SUMS.txt','BUILD-UNSIGNED.json']){
    const dest=path.join(out,name);if(exists(dest))safeError('output_exists');fs.renameSync(path.join(result,name),dest);
   }
   return {ok:true,kind:'windows-development-portable',platform:'win32',arch:'x64',development_unsigned:true,installer_generated:false,files:sums.length,electron_version:nodeBuild.electron.version,python_version:probe.python_version,runtime_version:runtimeVersion};
