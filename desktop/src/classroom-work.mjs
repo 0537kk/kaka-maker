@@ -16,11 +16,11 @@ export function initialDraftFor(projectId,request){
 // Keep the project ID in the IPC envelope, not in the paid-provider payload.
 // The main process reads its fixed metadata, checks current classroom / quota,
 // and installs the authoritative meeting_id on the API request.
-export async function requestWorkspaceCloud(bridge,path,{method='GET',body,projectId,expectedEpoch}={}){
-  const r=await bridge.cloud.request({method,path,body,projectId,expectedEpoch});
+export async function requestWorkspaceCloud(bridge,path,{method='GET',body,projectId,expectedEpoch,lockId,expectedGeneration}={}){
+  const r=await bridge.cloud.request({method,path,body,projectId,expectedEpoch,...(lockId!==undefined?{lockId}:{}),...(expectedGeneration!==undefined?{expectedGeneration}:{})});
   if(!r?.ok)throw Object.assign(new Error(r?.error?.message||'云端请求没有成功。'),{code:r?.error?.code,status:r?.status});
   return r.data;
 }
-export async function requestProjectMedia(bridge,path,projectId,body,expectedEpoch){
-  return requestWorkspaceCloud(bridge,path,{method:'POST',projectId,body,expectedEpoch});
+export async function requestProjectMedia(bridge,path,projectId,body,expectedEpoch,expectedGeneration){
+  return requestWorkspaceCloud(bridge,path,{method:'POST',projectId,body,expectedEpoch,expectedGeneration});
 }

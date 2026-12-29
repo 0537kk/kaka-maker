@@ -127,6 +127,27 @@ try {
   const linked=path.join(aRoot,id,'unsafe-link.html');fs.symlinkSync(path.join(legacyRoot,'index.html'),linked);
   try{assert.equal((await call('read',{id,path:'unsafe-link.html'})).ok,false);const result=await preview(id,'unsafe-link.html');assert.ok([403,404].includes(result.status));assert.notEqual(result.text,legacyMarker);}finally{fs.unlinkSync(linked);}
   pass('账号A写入并原生预览自己的工作区；拒绝链接越界，不读取旧无归属数据');
+  // Current-source native checkpoint API: no Hermes or actual user files.
+  const epoch=()=>page.evaluate(async()=> (await window.kaka.auth.me()).session_epoch);
+  const cpCall=(op,args)=>page.evaluate(async({op,args})=>window.kaka.checkpoints[op](args),{op,args});
+  const checkpointEpoch=await epoch(),cpEnv={projectId:id,expectedEpoch:checkpointEpoch};
+  const cp=await cpCall('create',{...cpEnv,label:'Synthetic checkpoint A'});assert.ok(cp.ok,cp.error?.message);
+  const cpId=cp.data.id;
+  assert.ok((await call('write',{id,path:'index.html',content:'changed after checkpoint',expectedGeneration:0})).ok);
+  assert.ok((await call('write',{id,path:'new.txt',content:'new after checkpoint',expectedGeneration:0})).ok);
+  const before=await cpCall('preview',{...cpEnv,checkpointId:cpId});assert.ok(before.ok,before.error?.message);assert.ok(before.data.changes.length>=2);
+  const request={...cpEnv,checkpointId:cpId,expectedTreeHash:before.data.currentTreeHash,expectedCheckpointHash:before.data.checkpointTreeHash,confirmed:true};
+  const stale=await cpCall('restore',{...request,expectedTreeHash:'0'.repeat(64)});assert.equal(stale.ok,false);assert.equal(fs.readFileSync(fileA,'utf8'),'changed after checkpoint');
+  const lease=await call('beginSync',{id,expectedEpoch:checkpointEpoch,expectedGeneration:0,operation:'sync'});assert.ok(lease.ok&&lease.value.ok);
+  const conflict=await cpCall('restore',request);assert.equal(conflict.ok,false);
+  assert.ok((await call('endSync',{id,expectedEpoch:checkpointEpoch,lockId:lease.value.data.lockId})).value.ok);
+  const restored=await cpCall('restore',request);assert.ok(restored.ok,restored.error?.message);assert.equal(restored.data.fileGeneration,1);
+  assert.equal(fs.readFileSync(fileA,'utf8'),sentinel);assert.equal(fs.existsSync(path.join(aRoot,id,'new.txt')),false);
+  assert.equal((await preview(id)).text,sentinel);
+  const checkpointList=await cpCall('list',cpEnv);assert.ok(checkpointList.ok);assert.ok(checkpointList.data.some(x=>x.id===restored.data.backup.id));
+  assert.equal((await call('write',{id,path:'index.html',content:'stale overwrite',expectedGeneration:0})).ok,false);
+  assert.equal(fs.readFileSync(fileA,'utf8'),sentinel);
+  pass('真实Electron创建检查点、预览和恢复前备份；过期预览、同步锁和旧文件代际拒绝');
   assert.ok((await logout()).ok);
   assert.equal((await info()).paths.projects,null);
   assert.equal((await call('read',{id,path:'index.html'})).ok,false);
@@ -138,6 +159,7 @@ try {
     assert.notEqual(accountRoot,aRoot);
     assert.ok(!(await list()).some(x=>x.id===id));
     assert.equal((await call('get',{id})).ok,false);
+    assert.equal((await cpCall('list',{projectId:id,expectedEpoch:await epoch()})).ok,false);
     assert.equal((await call('read',{id,path:'index.html'})).ok,false);
     assert.equal((await call('delete',{id})).ok,false);
     const deniedPreview=await preview(id);assert.ok([403,404].includes(deniedPreview.status));assert.notEqual(deniedPreview.text,sentinel);

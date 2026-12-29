@@ -17,6 +17,7 @@ const {VISION_PATH,normalizeVisionBinding,validateVisionPayload,matchesVisionBin
 const {ROOT:KNOWLEDGE_ROOT,ANSWER_PATH:KNOWLEDGE_ANSWER,normalizeKnowledgeModels,validateKnowledgeSend,assertResolvedReferences,assertKnowledgeAnswer,samePin,knowledgeAnswerPath}=require('./knowledge-policy.cjs');
 const {ROOT:TEACHING_ROOT,MCP_PATH,PROTOCOL:MCP_PROTOCOL,SKILLS:TEACHING_SKILLS,normalizeCatalog:normalizeTeachingCatalog,intersectMcpTools,prepareToolArguments,normalizeToolResult,normalizeSkill}=require('./teaching-policy.cjs');
 const {ROOT:SHARE_ROOT,CAP:SHARE_CAP,MAX_SHARE_PNG,SHARE_PNG_PREFIX,assertOwnedWork,assertPublishedRevision,validateShareScreenshot,prepareShareRequest,normalizeShareDto,prepareShareIssue,safePublicShareUrl}=require('./public-share-policy.cjs');
+const {listCheckpoints,createCheckpoint,previewCheckpoint,restoreCheckpoint,hasPendingCheckpointRecovery,recoverCheckpointRestore,recoverAccountCheckpoints}=require('./checkpoint-storage.cjs');
 
 const APP_ROOT = path.join(__dirname, '..');
 const RENDERER_DIST = path.join(APP_ROOT, 'dist');
@@ -71,9 +72,13 @@ let sessionVerified = false;
 let sessionEpoch=0;
 let authOperation=0;
 let runtimeDrain=Promise.resolve();
+const retiredRuntimes=new Set(),retiringRuntimePromises=new Map();
+let deferredRuntime=false;
 let hermesRuntime = null;
 let shuttingDown = false;
 const projectRuns = new Map();
+const projectGenerations=new Map(),pendingProjectWrites=new Set(),syncLeases=new Map();
+let checkpointOperation=null;
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'kaka', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
@@ -145,6 +150,10 @@ function mimeOf(file) {
 // ---------------------------------------------------------------------------
 const nowIso = () => new Date().toISOString();
 function readMeta(id) {
+  if(activeAccount&&hasPendingCheckpointRecovery(activeAccount,safeProjectId(id))){
+    if(!checkpointIdle())throw checkpointError('作品恢复尚未完成，当前仍有写入任务；暂时禁止访问。','checkpoint_recovery_required');
+    recoverCheckpointRestore(activeAccount,id);
+  }
   const file=projectPath(path.join(projectDir(id),'meta.json'));
   try {
     const meta=JSON.parse(fs.readFileSync(file,'utf8'));
@@ -286,6 +295,7 @@ function clearSession() {
   activeAccount=null;projectsRoot=null;
   sessionEpoch+=1;stopProjectRunsForProject(null);
   runtimeMeetingId=null;engineStartOperation=null;visionOperation=null;teachingOperation=null;sharingOperation=null;
+  checkpointOperation=null;syncLeases.clear();projectGenerations.clear();deferredRuntime=false;
   session = { token: null, user: null, org: null };
   cloudModelCatalog = localModelCatalog('signed-out');
   preferredModelId = null;namedSelectionRequired=false;modelSelectionOperation=null;refreshingModels=false;catalogRefreshSequence++;
@@ -319,6 +329,147 @@ function ensureSameSession(epoch,...caps){
   requireProject(...caps);
 }
 function changedSession(){return {ok:false,status:409,error:{message:'登录会话已变更，旧请求已丢弃',code:'session_changed'}};}
+
+// Checkpoint operations hold the main-process writer gate across the awaited
+// runtime drain, then complete the filesystem transaction synchronously.
+const checkpointError=(message,code='checkpoint_busy',status=409)=>Object.assign(new Error(message),{code,status});
+const checkpointFailure=e=>({ok:false,status:e.status||409,error:{code:e.code||'checkpoint_unavailable',message:e.message||'检查点操作未完成。'}});
+const generationFor=id=>projectGenerations.get(id)||0;
+function requireFileGeneration(id,expected){
+  const actual=generationFor(id);
+  if(expected!==undefined&&expected!==actual||actual>0&&expected!==actual)
+    throw checkpointError('作品文件版本已因恢复改变，请重新加载作品后操作。','project_generation_changed');
+}
+function checkpointIdle({allowOwn=null}={}){
+  return (!checkpointOperation||checkpointOperation===allowOwn)&&!projectRuns.size&&!engineStartOperation&&!hermesRuntime?.active&&
+    !modelSelectionOperation&&!refreshingModels&&!visionOperation&&!pendingProjectWrites.size&&!syncLeases.size;
+}
+function requireCheckpointIdle(options){
+  if(!checkpointIdle(options))throw checkpointError('请先停止运行/创作，完成文件保存、媒体生成或云同步，再进行检查点操作。');
+}
+function rejectCheckpointWriter(){
+  if(checkpointOperation)throw checkpointError('作品检查点操作正在进行，请等待恢复完成。');
+}
+function projectWriter(id,epoch,generation,{allowSync=false}={}){
+  requireExpectedEpoch(epoch);requireProject('work.manage');
+  const rid=safeProjectId(id);
+  rejectCheckpointWriter();requireFileGeneration(rid,generation);
+  if(!allowSync&&syncLeases.has(rid))throw checkpointError('作品正在同步或发布，请等待操作完成。','project_sync_busy');
+  return rid;
+}
+function registerPendingWrite(projectId){
+  const op={epoch:sessionEpoch,projectId};pendingProjectWrites.add(op);return op;
+}
+function checkpointProject(projectId,epoch){
+  if(!Number.isSafeInteger(epoch)||epoch!==sessionEpoch)throw checkpointError('登录会话已变更，请重新打开本机作品。','session_changed');
+  if(!signedIn('work.read')||!signedIn('work.manage'))throw checkpointError('当前账号没有本人作品检查点权限。','forbidden',403);
+  requireProject('work.read','work.manage');return requireExistingProject(safeProjectId(projectId));
+}
+async function checkpointRequest(action,envelope={}){
+  const fields={list:[],create:['label'],preview:['checkpointId'],restore:['checkpointId','expectedTreeHash','expectedCheckpointHash','confirmed']};
+  if(!envelope||typeof envelope!=='object'||Array.isArray(envelope)||Object.keys(envelope).some(k=>!['projectId','expectedEpoch',...fields[action]].includes(k)))
+    return checkpointFailure(checkpointError('检查点请求包含不合法字段。','checkpoint_invalid',400));
+  const {projectId,expectedEpoch,checkpointId,label,expectedTreeHash,expectedCheckpointHash,confirmed}=envelope;
+  let op;
+  try{
+    requireCheckpointIdle();checkpointProject(projectId,expectedEpoch);
+    const storage=activeAccount;
+    op={projectId,epoch:expectedEpoch};checkpointOperation=op;
+    let data;
+    if(action==='list')data=listCheckpoints(storage,projectId);
+    else if(action==='create')data=createCheckpoint(storage,projectId,{label,reason:'manual'});
+    else if(action==='preview')data=previewCheckpoint(storage,projectId,checkpointId);
+    else{
+      if(confirmed!==true||typeof expectedTreeHash!=='string'||typeof expectedCheckpointHash!=='string'||
+        !/^[a-f0-9]{64}$/.test(expectedTreeHash)||!/^[a-f0-9]{64}$/.test(expectedCheckpointHash))
+        throw checkpointError('必须先比较文件变化，并明确确认恢复。','checkpoint_confirmation_required',400);
+      // Reject a stale preview before touching the idle runtime.
+      const fresh=previewCheckpoint(storage,projectId,checkpointId);
+      if(fresh.currentTreeHash!==expectedTreeHash||fresh.checkpointTreeHash!==expectedCheckpointHash)
+        throw checkpointError('自上次预览后，项目或检查点文件已发生变化；请重新比较。','checkpoint_conflict');
+      deferredRuntime=true;runtimeMeetingId=null;
+      const stopped=await restartRuntimePipeline({start:false});
+      if(checkpointOperation!==op||expectedEpoch!==sessionEpoch||storage!==activeAccount)return changedSession();
+      if(!stopped.ok)throw checkpointError(stopped.error||'无法确认 Hermes 已退出，未恢复文件。','runtime_exit_unconfirmed');
+      checkpointProject(projectId,expectedEpoch);requireCheckpointIdle({allowOwn:op});
+      // The storage transaction rechecks both hashes, makes a complete
+      // pre-restore checkpoint and retains managed metadata/chats.
+      try{data=restoreCheckpoint(storage,projectId,checkpointId,{expectedTreeHash,expectedCheckpointHash});}
+      catch(e){if(e.code==='checkpoint_recovery_required')projectGenerations.set(projectId,generationFor(projectId)+1);throw e;}
+      const fileGeneration=generationFor(projectId)+1;projectGenerations.set(projectId,fileGeneration);
+      data={...data,fileGeneration};
+      // Keep the engine stopped. A further explicit engine:start, and only
+      // that action, may open a new runtime/session on the recovered tree.
+      emitEngine({type:'gateway',state:'idle',stage:'本机文件已恢复，下次创作将启动新会话',error:null,...modelDisplayMeta(effectiveModelConfig())});
+    }
+    return {ok:true,data};
+  }catch(e){return expectedEpoch!==sessionEpoch?changedSession():checkpointFailure(e);}
+  finally{if(checkpointOperation===op)checkpointOperation=null;}
+}
+
+// A native lease spans the entire renderer sync/publish workflow, not just
+// a single HTTP request. The renderer cannot upload a stale readSnapshot after
+// restoration, invent a destination work id, or end an in-flight request.
+const WORK_ROOT='/api/org/cloud/works';
+function checkedSyncLease(projectId,expectedEpoch,lockId,operation){
+  if(!Number.isSafeInteger(expectedEpoch)||expectedEpoch!==sessionEpoch)throw checkpointError('登录会话已变更。','session_changed');
+  requireProject('work.manage','work.read');rejectCheckpointWriter();
+  const id=safeProjectId(projectId),lease=syncLeases.get(id);
+  if(!lease||lease.epoch!==expectedEpoch||lease.lockId!==lockId||lease.ended||lease.operation!==operation)
+    throw checkpointError('云端操作需要当前本人作品的有效同步锁。','sync_lock_required',403);
+  requireFileGeneration(id,lease.generation);requireExistingProject(id);
+  return lease;
+}
+function syncSnapshotHash(files){
+  if(!Array.isArray(files)||files.some(f=>!f||typeof f.path!=='string'||typeof f.content!=='string'||(f.encoding!==undefined&&f.encoding!=='utf8')))
+    throw checkpointError('上传文件与本机同步快照不符。','sync_snapshot_changed');
+  return crypto.createHash('sha256').update(JSON.stringify(files.map(f=>[f.path,f.content,'utf8']))).digest('hex');
+}
+function endLease(lease){
+  if(!lease)return;
+  lease.ended=true;
+  if(!lease.inflight&&syncLeases.get(lease.id)===lease)syncLeases.delete(lease.id);
+}
+async function leasedCloudWrite(endpoint,body,projectId,expectedEpoch,lockId){
+  let lease=null,registered=false;
+  const match=/^\/api\/org\/cloud\/works\/([1-9]\d*)\/(revisions|publish|unpublish)$/.exec(endpoint);
+  const operation=!match||match[2]==='revisions'?'sync':match[2];
+  try{
+    lease=checkedSyncLease(projectId,expectedEpoch,lockId,operation);
+    if(lease.inflight)throw checkpointError('上一项云端操作尚未完成。','project_sync_busy');
+    const meta=requireExistingProject(projectId);
+    if(endpoint===WORK_ROOT){
+      if(!lease.snapshotHash||body?.project_id!==projectId||lease.workId)
+        throw checkpointError('请先读取此同步锁绑定的本机作品快照。','sync_snapshot_changed');
+    }else if(match?.[2]==='revisions'){
+      if(!lease.snapshotHash||Number(match[1])!==lease.workId||syncSnapshotHash(body?.files)!==lease.snapshotHash)
+        throw checkpointError('上传版本必须来自此锁已读取的精确本机快照和云端作品。','sync_snapshot_changed');
+    }else{
+      if(!match||Number(match[1])!==meta.cloudWorkId)throw checkpointError('只能发布当前云端作品。','sync_binding_changed',403);
+    }
+    lease.inflight=true;registered=true;
+    if(operation!=='sync'){
+      const w=await cloudFetch('GET',WORK_ROOT+'/'+meta.cloudWorkId);
+      checkedSyncLease(projectId,expectedEpoch,lockId,operation);
+      if(!w.ok)return w;
+      assertOwnedWork(w.data?.data,requireExistingProject(projectId),session.user);
+    }
+    const r=await cloudFetch('POST',endpoint,body);
+    if(expectedEpoch!==sessionEpoch)return changedSession();
+    if(lease.ended)throw checkpointError('云端操作锁已结束；请重新核对服务端状态，不要重复上传。','sync_lock_ended');
+    checkedSyncLease(projectId,expectedEpoch,lockId,operation);
+    if(r.ok&&endpoint===WORK_ROOT){
+      const w=r.data?.data,source=classroomSource(meta);
+      if(!Number.isSafeInteger(w?.id)||w.id<1||w.project_id!==projectId||Number(w.user_id)!==Number(session.user.id)||Number(w.org_id)!==Number(session.org.id)||
+         meta.cloudWorkId&&meta.cloudWorkId!==w.id||(source?(w.meeting_id!==source.meetingId||w.class_id!==source.classId):w.meeting_id!=null))
+        throw checkpointError('服务端没有确认当前本人作品的云端绑定。','sync_binding_changed',403);
+      lease.workId=w.id;
+    }
+    return r;
+  }catch(e){return expectedEpoch!==sessionEpoch&&expectedEpoch!=null?changedSession():checkpointFailure(e);}
+  finally{if(registered){lease.inflight=false;if(lease.ended)endLease(lease);}}
+}
+
 async function currentClassroom(epoch){
   if(session.user?.role!=='student')throw Object.assign(new Error('只有学生可以创建或使用课堂作品。'),{code:'forbidden',status:403});
   requireProject('meeting.read','work.manage');
@@ -810,7 +961,7 @@ async function applyModelRouting({ forceRestart = false } = {}) {
   if(epoch!==sessionEpoch)return {restarted:false};
   const sig = runtimeSignature(effectiveModelConfig());
   const changed = forceRestart || sig !== appliedModelSignature;
-  if (changed) await restartRuntimePipeline();
+  if (changed&&!checkpointOperation) await restartRuntimePipeline();
   return { restarted: changed, config: effectiveModelConfig() };
 }
 
@@ -843,6 +994,7 @@ function bootstrapForPackage() {
 function currentEngineStatus() {
   const cfg=effectiveModelConfig();
   if(cfg.unavailable)return {...modelDisplayMeta(cfg),...publicModelCatalog(),state:'idle',stage:cfg.error,error:cfg.error,ready:false,version:'0.18.21',active:null,bootstrap:null};
+  if(deferredRuntime&&!hermesRuntime)return decorateEngineStatus({state:'idle',ready:false,stage:'本机文件已恢复，下次创作将启动新会话',error:null,version:'0.18.21',active:null,deferredRuntime:true,bootstrap:null});
   const bootstrap = bootstrapRuntime ? bootstrapRuntime.status() : null;
   if (hermesRuntime) {
     const s = hermesRuntime.status();
@@ -866,6 +1018,7 @@ function currentEngineStatus() {
 }
 
 function initRuntimePipeline() {
+  if(deferredRuntime)return Promise.resolve();
   if (pipelinePromise) return pipelinePromise;
   const generation = ++pipelineGeneration,epoch=sessionEpoch;
   const emitCurrent=evt=>{if(generation===pipelineGeneration&&epoch===sessionEpoch&&!shuttingDown)emitEngine(evt);};
@@ -918,16 +1071,26 @@ function initRuntimePipeline() {
   return pipelinePromise;
 }
 
+function retireRuntime(runtime){
+  if(!runtime)return Promise.resolve();
+  retiredRuntimes.add(runtime);
+  if(retiringRuntimePromises.has(runtime))return retiringRuntimePromises.get(runtime);
+  const stop=Promise.resolve().then(()=>runtime.shutdown()).then(()=>{retiredRuntimes.delete(runtime);}).finally(()=>retiringRuntimePromises.delete(runtime));
+  retiringRuntimePromises.set(runtime,stop);return stop;
+}
 async function restartRuntimePipeline({start=true}={}) {
   const oldRuntime=hermesRuntime,oldPromise=pipelinePromise;
   hermesRuntime=null;activeRuntimeEnv=null;pipelinePromise=null;appliedModelSignature=null;
   const generation=++pipelineGeneration,epoch=sessionEpoch;
   try{bootstrapRuntime?.cancel();}catch{/* ignore */}
-  // 等此前所有 detach/shutdown 完成再启动新网关; 不允许旧异步重启覆盖新的会话。
-  runtimeDrain=Promise.allSettled([runtimeDrain,oldPromise,oldRuntime?.shutdown()]);
+  if(oldRuntime)retiredRuntimes.add(oldRuntime);
+  // Retain any unconfirmed handles across restarts/account switches. No new
+  // gateway or restoration can race a child whose exit was not confirmed.
+  runtimeDrain=Promise.allSettled([runtimeDrain,oldPromise,...[...retiredRuntimes].map(retireRuntime)]);
   await runtimeDrain;
   if(shuttingDown||generation!==pipelineGeneration||epoch!==sessionEpoch)return {ok:false,error:'运行环境已被新会话替换'};
-  if(start)initRuntimePipeline();
+  if(retiredRuntimes.size)return {ok:false,error:'无法确认旧 Hermes 进程已经退出，请稍后重试。'};
+  if(start&&!deferredRuntime)initRuntimePipeline();
   return {ok:true};
 }
 
@@ -963,11 +1126,12 @@ function registerIpc() {
     };
   });
   ipcMain.handle('app:update-info', () => readUpdateInfo());
-  ipcMain.handle('app:open-projects-dir', async () => { try { requireProject('work.manage'); await shell.openPath(projectPath(projectsRoot,{mustExist:true})); return { ok: true }; } catch (e) { return { ok: false, error: e.message }; } });
+  ipcMain.handle('app:open-projects-dir', async () => { try { requireProject('work.manage');requireCheckpointIdle();const repaired=recoverAccountCheckpoints(activeAccount);if(repaired.blocked.length)throw checkpointError('有作品恢复尚未完成，请先处理检查点记录。','checkpoint_recovery_required'); await shell.openPath(projectPath(projectsRoot,{mustExist:true})); return { ok: true }; } catch (e) { return { ok: false, error: e.message }; } });
   ipcMain.handle('app:show-item', (_e, rel) => {
     try { requireProject('work.manage');
       const r = safeRel(rel);
       if(r!=='projects')return {ok:false};
+      requireCheckpointIdle();if(recoverAccountCheckpoints(activeAccount).blocked.length)return {ok:false};
       shell.openPath(projectPath(projectsRoot,{mustExist:true}));
       return { ok: true };
     } catch { return { ok: false }; }
@@ -1019,7 +1183,7 @@ function registerIpc() {
     if(first){preferredModelId=loadPreferredModel();reasoningPreferences=loadReasoningPreferences();}
     if(first||beforeAI!==signedIn('ai.use')){
       try{await applyModelRouting({forceRestart:true});}catch{/* 模型服务异常不阻止其他功能 */}
-    }else if(preferredModelId===CODE_MODEL_ID&&signedIn('ai.use')&&!engineStartOperation&&!modelSelectionOperation&&!hermesRuntime?.active&&!refreshingModels){
+    }else if(preferredModelId===CODE_MODEL_ID&&signedIn('ai.use')&&!checkpointOperation&&!engineStartOperation&&!modelSelectionOperation&&!hermesRuntime?.active&&!refreshingModels){
       refreshingModels=true;
       try{
         await refreshCloudModelCatalog();
@@ -1040,7 +1204,7 @@ function registerIpc() {
   });
 
   // ---- cloud proxy ----
-  ipcMain.handle('cloud:request', async (_e, {method,path:apiPath,body,projectId,expectedEpoch}={}) => {
+  ipcMain.handle('cloud:request', async (_e, {method,path:apiPath,body,projectId,expectedEpoch,lockId,expectedGeneration}={}) => {
     if(expectedEpoch!=null&&expectedEpoch!==sessionEpoch)return changedSession();
     if(!signedIn())return {ok:false,status:session.token?403:401,error:{message:'当前账号不能访问机构桌面服务',code:session.token?'forbidden':'unauthorized'}};
     if(!String(apiPath).startsWith('/api/org/')) return {ok:false,status:403,error:{message:'桌面端只能访问机构服务，请在管理后台操作',code:'forbidden'}};
@@ -1048,6 +1212,8 @@ function registerIpc() {
     let endpoint;
     try{endpoint=decodeURIComponent(new URL(String(apiPath),'http://localhost').pathname).replace(/\/+$/,'');}
     catch{return {ok:false,status:400,error:{code:'invalid_path',message:'接口地址不正确。'}};}
+    if(String(method).toUpperCase()==='POST'&&(endpoint===WORK_ROOT||/^\/api\/org\/cloud\/works\/[1-9]\d*\/(?:revisions|publish|unpublish)$/.test(endpoint)))
+      return leasedCloudWrite(endpoint,body,projectId,expectedEpoch,lockId);
     // RAG answers must use the project/session-bound agent bridge, not a
     // generic cloud request that could bypass the explicit model/refs consent.
     if(endpoint===SHARE_ROOT||endpoint.startsWith(SHARE_ROOT+'/'))return {ok:false,status:403,error:{code:'share_ipc_required',message:'公开分享必须从已验证的本人作品操作。'}};
@@ -1059,6 +1225,7 @@ function registerIpc() {
     if(endpoint===VISION_PATH||endpoint.startsWith(VISION_PATH+'/')){
       if(String(method).toUpperCase()!=='POST'||!Number.isSafeInteger(expectedEpoch))return {ok:false,status:400,error:{code:'invalid_vision_request',message:'图片理解必须使用当前登录会话确认。'}};
       if(typeof projectId!=='string'||!/^[a-z0-9][a-z0-9-]{0,63}$/.test(projectId))return {ok:false,status:400,error:{code:'project_required',message:'请先打开本人作品，再使用图片理解。'}};
+      if(checkpointOperation)return checkpointFailure(checkpointError('检查点恢复正在进行，暂不可调用图片理解。'));
       if(visionOperation)return {ok:false,status:409,error:{code:'vision_busy',message:'上一张图片仍在分析，请勿重复提交。'}};
       const epoch=sessionEpoch,op={epoch,projectId};visionOperation=op;
       try{
@@ -1091,14 +1258,17 @@ function registerIpc() {
     const mediaCreate=['/api/org/ai/image-generate','/api/org/ai/video-generate','/api/org/ai/audio-generate'].includes(endpoint)&&String(method).toUpperCase()==='POST';
     if(mediaCreate){
       if(typeof projectId!=='string'||!/^[a-z0-9][a-z0-9-]{0,63}$/.test(projectId))return {ok:false,status:400,error:{code:'project_required',message:'请先打开合法的作品，再生成媒体。'}};
-      const epoch=sessionEpoch;
+      const epoch=sessionEpoch;let write;
       try{
-        requireProject('work.manage','ai.use');const source=classroomSource(requireExistingProject(projectId));
+        projectWriter(projectId,expectedEpoch,expectedGeneration);requireProject('ai.use');
+        const source=classroomSource(requireExistingProject(projectId));write=registerPendingWrite(projectId);
         if(source)await validateProjectClassroom(source,epoch,{needsQuota:true});
-        ensureSameSession(epoch,'work.manage','ai.use');requireExistingProject(projectId);
+        ensureSameSession(epoch,'work.manage','ai.use');projectWriter(projectId,epoch,expectedGeneration);requireExistingProject(projectId);
         body={...body};delete body.meeting_id;
         if(source)body.meeting_id=source.meetingId;
+        return await cloudFetch(method,apiPath,body);
       }catch(e){return epoch!==sessionEpoch?changedSession():classroomFailure(e);}
+      finally{if(write)pendingProjectWrites.delete(write);}
     }
     return cloudFetch(method,apiPath,body);
   });
@@ -1106,10 +1276,11 @@ function registerIpc() {
   // ---- projects ----
   ipcMain.handle('projects:list', () => {
     requireProject('work.read');
+    const blocked=new Set(checkpointIdle()?recoverAccountCheckpoints(activeAccount).blocked.map(x=>x.projectId):[]);
     const list = [];
     try {
       for (const entry of fs.readdirSync(projectPath(projectsRoot,{mustExist:true}), { withFileTypes: true })) {
-        if (!entry.isDirectory() || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(entry.name)) continue;
+        if (!entry.isDirectory() || !/^[a-z0-9][a-z0-9-]{0,63}$/.test(entry.name)||blocked.has(entry.name)) continue;
         try{const meta=readMeta(entry.name);if(meta)list.push({...meta,files:listProjectFiles(entry.name).map(f=>f.path)});}catch{/* 跳过不安全的项目路径 */}
       }
     } catch { /* empty */ }
@@ -1117,7 +1288,7 @@ function registerIpc() {
   });
   ipcMain.handle('projects:create', async (_e, { title, meetingId,expectedEpoch } = {}) => {
     requireExpectedEpoch(expectedEpoch);
-    requireProject('work.manage');
+    requireProject('work.manage');rejectCheckpointWriter();
     const epoch=sessionEpoch;
     // 普通新会话永远不猜测当前课堂；仅显式 meetingId 才查服务器并固定课堂来源。
     let classroom=null;
@@ -1125,7 +1296,7 @@ function registerIpc() {
       const context=await currentClassroom(epoch);
       classroom=classroomFromContext(context,meetingId,session.org.id);
     }
-    ensureSameSession(epoch,'work.manage');
+    ensureSameSession(epoch,'work.manage');rejectCheckpointWriter();
     const clean = String(title || '').trim().slice(0, 40) || classroom?.title.slice(0,40) || '我的新创意';
     const id = `p-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
     const ts = nowIso();
@@ -1133,26 +1304,27 @@ function registerIpc() {
     const dir = projectDir(id); fs.mkdirSync(dir, { recursive: true });
     writeMeta(id, meta);
     atomicWrite(projectPath(path.join(dir,'chats.json')),'[]');
-    return { meta, messages: [], files: [] };
+    return { meta, messages: [], files: [],fileGeneration:generationFor(id) };
   });
   ipcMain.handle('projects:get', (_e, { id,expectedEpoch } = {}) => {
     requireExpectedEpoch(expectedEpoch);
     requireProject('work.read');
     const meta = readMeta(id);
     if (!meta) throw new Error('项目不存在或已被删除');
-    return { meta, messages: readChats(id), files: listProjectFiles(safeProjectId(id)) };
+    return { meta, messages: readChats(id), files: listProjectFiles(safeProjectId(id)),fileGeneration:generationFor(id) };
   });
-  ipcMain.handle('projects:rename', (_e, { id, title } = {}) => {
-    requireProject('work.manage');
+  ipcMain.handle('projects:rename', (_e, { id, title,expectedEpoch,expectedGeneration } = {}) => {
+    projectWriter(id,expectedEpoch,expectedGeneration);
     const meta = readMeta(id); if (!meta) throw new Error('项目不存在');
     const clean = String(title || '').trim().slice(0, 40) || meta.title;
     meta.title = clean; meta.updatedAt = nowIso(); writeMeta(id, meta);
     return meta;
   });
-  ipcMain.handle('projects:delete', async (_e, { id } = {}) => {
-    requireProject('work.manage');
+  ipcMain.handle('projects:delete', async (_e, { id,expectedEpoch,expectedGeneration } = {}) => {
+    projectWriter(id,expectedEpoch,expectedGeneration);
     const epoch=sessionEpoch;
     safeProjectId(id);requireExistingProject(id);
+    const pending=registerPendingWrite(id);try{
     stopProjectRunsForProject(id);
     const runtime=hermesRuntime;
     if (runtime) {
@@ -1160,13 +1332,14 @@ function registerIpc() {
       ensureSameSession(epoch,'work.manage');
       if(hermesRuntime===runtime)runtime.forgetProject(id);
     }
-    ensureSameSession(epoch,'work.manage');
-    moveProjectToTrash(id);
+    ensureSameSession(epoch,'work.manage');projectWriter(id,epoch,expectedGeneration);
+    moveProjectToTrash(id);projectGenerations.delete(id);
     return { ok: true };
+    }finally{pendingProjectWrites.delete(pending);}
   });
   ipcMain.handle('projects:files', (_e, { id } = {}) => {requireProject('work.read');requireExistingProject(id);return listProjectFiles(safeProjectId(id));});
-  ipcMain.handle('projects:delete-file', (_e, { id, path: rel } = {}) => {
-    requireProject('work.manage');
+  ipcMain.handle('projects:delete-file', (_e, { id, path: rel,expectedEpoch,expectedGeneration } = {}) => {
+    projectWriter(id,expectedEpoch,expectedGeneration);
     const rid = safeProjectId(id); const meta = readMeta(rid); if (!meta) throw new Error('项目不存在或已被删除');
     const r = safeRel(rel);
     if (!listProjectFiles(rid).some((f) => f.path === r)) throw new Error('工作区里没有这个文件，可能已经被删除');
@@ -1175,8 +1348,8 @@ function registerIpc() {
     meta.updatedAt = nowIso(); writeMeta(rid, meta);
     return { ...result, updatedAt: meta.updatedAt };
   });
-  ipcMain.handle('projects:run-file', (_e, { id, path: rel, runId } = {}) => {
-    requireProject('work.manage');
+  ipcMain.handle('projects:run-file', (_e, { id, path: rel,runId,expectedEpoch,expectedGeneration } = {}) => {
+    projectWriter(id,expectedEpoch,expectedGeneration);
     const rid = safeProjectId(id);requireExistingProject(rid);const r=safeRel(rel);
     if (!/\.py$/i.test(r)) throw new Error('目前支持在内置终端直接运行 Python（.py）文件');
     if (!/^[A-Za-z0-9_-]{12,100}$/.test(String(runId || ''))) throw new Error('非法的运行任务标识');
@@ -1256,8 +1429,8 @@ function registerIpc() {
     if (stat.size > 2 * 1024 * 1024) throw new Error('文件超过 2MB，编辑器暂不支持打开这么大的文件');
     return { path: r, content: fs.readFileSync(abs, 'utf8'), size: stat.size };
   });
-  ipcMain.handle('projects:write', (_e, { id, path: rel, content } = {}) => {
-    requireProject('work.manage');
+  ipcMain.handle('projects:write', (_e, { id, path: rel,content,expectedEpoch,expectedGeneration } = {}) => {
+    projectWriter(id,expectedEpoch,expectedGeneration);
     const rid = safeProjectId(id); const meta = readMeta(rid); if (!meta) throw new Error('项目不存在');
     const r = safeRel(rel); if (Buffer.byteLength(String(content ?? ''), 'utf8') > 2 * 1024 * 1024) throw new Error('文件太大啦（最多 2MB）');
     const abs = resolveIn(projectDir(rid), r);
@@ -1266,31 +1439,31 @@ function registerIpc() {
     meta.updatedAt = nowIso(); writeMeta(rid, meta);
     return { ok: true, path: r, savedAt: meta.updatedAt };
   });
-  ipcMain.handle('projects:save-media', async (_e, { id, kind, url,expectedEpoch } = {}) => {
-    requireExpectedEpoch(expectedEpoch);
-    requireProject('work.manage','ai.use');
+  ipcMain.handle('projects:save-media', async (_e, { id, kind,url,expectedEpoch,expectedGeneration } = {}) => {
+    projectWriter(id,expectedEpoch,expectedGeneration);requireProject('ai.use');
     const rid = safeProjectId(id); const meta = readMeta(rid); if (!meta) throw new Error('项目不存在');
     if (!['image', 'audio', 'video'].includes(kind)) throw new Error('不支持的媒体类型');
     if (typeof url !== 'string' || url.length > 750 * 1024 * 1024) throw new Error('生成媒体数据过大，未保存');
-    const epoch=sessionEpoch;
+    const epoch=sessionEpoch,pending=registerPendingWrite(rid);try{
     const asset = url.startsWith('data:') ? decodeMediaDataUrl(kind, url) : await downloadMediaUrl(kind, url);
-    ensureSameSession(epoch,'work.manage','ai.use');
+    ensureSameSession(epoch,'work.manage','ai.use');projectWriter(id,epoch,expectedGeneration);
     const currentMeta=requireExistingProject(rid);
     const root=projectDir(rid);projectPath(path.join(root,'assets'));
     const saved=saveMediaAsset(root,kind,asset);
     currentMeta.updatedAt=nowIso();writeMeta(rid,currentMeta);
     return {ok:true,...saved,updatedAt:currentMeta.updatedAt};
+    }finally{pendingProjectWrites.delete(pending);}
   });
-  ipcMain.handle('projects:mkdir', (_e, { id, path: rel } = {}) => {
-    requireProject('work.manage');
+  ipcMain.handle('projects:mkdir', (_e, { id, path: rel,expectedEpoch,expectedGeneration } = {}) => {
+    projectWriter(id,expectedEpoch,expectedGeneration);
     const rid = safeProjectId(id); const meta = readMeta(rid); if (!meta) throw new Error('项目不存在');
     const r = safeRel(rel); const abs = resolveIn(projectDir(rid), r);
     fs.mkdirSync(abs, { recursive: true });
     meta.updatedAt = nowIso(); writeMeta(rid, meta);
     return { ok: true, path: r };
   });
-  ipcMain.handle('projects:saveMessages', (_e, { id, messages } = {}) => {
-    requireProject('work.manage');
+  ipcMain.handle('projects:saveMessages', (_e, { id, messages,expectedEpoch,expectedGeneration } = {}) => {
+    projectWriter(id,expectedEpoch,expectedGeneration);
     const rid = safeProjectId(id); const meta = readMeta(rid); if (!meta) throw new Error('项目不存在');
     const clean = (Array.isArray(messages) ? messages : []).slice(-200).map((m) => ({
       role: m.role === 'user' ? 'user' : 'assistant', content: String(m.content || '').slice(0, 20000), at: typeof m.at === 'string' ? m.at : nowIso(),
@@ -1299,9 +1472,8 @@ function registerIpc() {
     meta.updatedAt = nowIso(); writeMeta(rid, meta);
     return { ok: true, updatedAt: meta.updatedAt };
   });
-  ipcMain.handle('projects:setCloud', (_e, { id, cloudWorkId, cloudRevision, cloudPublishedRevision, cloudStatus,expectedEpoch } = {}) => {
-    requireExpectedEpoch(expectedEpoch);
-    requireProject('work.manage');
+  ipcMain.handle('projects:setCloud', (_e, { id, cloudWorkId, cloudRevision, cloudPublishedRevision, cloudStatus,expectedEpoch,expectedGeneration } = {}) => {
+    projectWriter(id,expectedEpoch,expectedGeneration,{allowSync:true});
     const rid = safeProjectId(id); const meta = readMeta(rid); if (!meta) throw new Error('项目不存在');
     if (cloudWorkId === null || typeof cloudWorkId === 'number') meta.cloudWorkId = cloudWorkId;
     if (typeof cloudRevision === 'number') meta.cloudRevision = cloudRevision;
@@ -1310,9 +1482,9 @@ function registerIpc() {
     meta.updatedAt = nowIso(); writeMeta(rid, meta);
     return meta;
   });
-  ipcMain.handle('projects:read-snapshot', (_e, { id,expectedEpoch } = {}) => {
-    requireExpectedEpoch(expectedEpoch);
-    requireProject('work.read','work.manage');
+  ipcMain.handle('projects:read-snapshot', (_e, { id,expectedEpoch,expectedGeneration,lockId } = {}) => {
+    projectWriter(id,expectedEpoch,expectedGeneration,{allowSync:true});requireProject('work.read');
+    const lease=syncLeases.has(id)||lockId!==undefined?checkedSyncLease(id,expectedEpoch,lockId,'sync'):null;
     // 读取一个项目里适合上传的文本文件（<=8MB/个，总计<=24MB）
     const rid=safeProjectId(id);requireExistingProject(rid);const root=projectDir(rid);
     const files = []; let total = 0;
@@ -1322,8 +1494,23 @@ function registerIpc() {
       total += stat.size; if (total > 24 * 1024 * 1024) break;
       files.push({ path: f.path, size: stat.size, content: fs.readFileSync(abs, 'utf8') });
     }
+    if(lease){if(lease.inflight||lease.workId)throw checkpointError('同步过程中不能重新读取快照。','project_sync_busy');lease.snapshotHash=syncSnapshotHash(files);}
     return files;
   });
+
+  ipcMain.handle('projects:begin-sync',(_e,{id,expectedEpoch,expectedGeneration,operation='sync'}={})=>{
+    try{
+      if(!['sync','publish','unpublish'].includes(operation)||!Number.isSafeInteger(expectedEpoch)||expectedEpoch!==sessionEpoch)throw checkpointError('需要当前登录会话和明确云端操作。','sync_lock_required',400);
+      requireCheckpointIdle();projectWriter(id,expectedEpoch,expectedGeneration);requireProject('work.read');requireExistingProject(id);
+      const lease={id,epoch:expectedEpoch,generation:generationFor(id),operation,lockId:crypto.randomBytes(20).toString('hex'),inflight:false,ended:false,snapshotHash:null,workId:null};
+      syncLeases.set(id,lease);return {ok:true,data:{lockId:lease.lockId}};
+    }catch(e){return checkpointFailure(e);}
+  });
+  ipcMain.handle('projects:end-sync',(_e,{id,expectedEpoch,lockId}={})=>{
+    const l=syncLeases.get(id);if(!l||l.epoch!==expectedEpoch||l.epoch!==sessionEpoch||l.lockId!==lockId)return {ok:false,error:{code:'sync_lock_required',message:'同步锁已失效。'}};
+    endLease(l);return {ok:true};
+  });
+  for(const action of ['list','create','preview','restore'])ipcMain.handle('checkpoints:'+action,(_e,envelope)=>checkpointRequest(action,envelope));
 
   // ---- owner-only reviewed public sharing ----
   for(const operation of ['list','request','preview','issue','revoke'])ipcMain.handle('sharing:'+operation,(_e,envelope)=>sharingRequest(operation,envelope));
@@ -1382,7 +1569,7 @@ function registerIpc() {
     if(!Number.isSafeInteger(expectedEpoch)||expectedEpoch!==sessionEpoch)return {ok:false,code:'session_changed',error:'登录会话已变更，请重新确认引用。'};
     if(!signedIn('knowledge.search')||!signedIn('ai.use')||!signedIn('work.manage'))return {ok:false,code:'forbidden',error:'当前账号未开通知识引用或 AI 创作权限。'};
     if(typeof projectId!=='string'||!/^[a-z0-9][a-z0-9-]{0,63}$/.test(projectId)||typeof requestId!=='string'||!/^[-A-Za-z0-9._:]{1,120}$/.test(requestId))return {ok:false,code:'project_required',error:'请在当前作品中明确选择引用。'};
-    if(engineStartOperation||refreshingModels||modelSelectionOperation||hermesRuntime?.active)return {ok:false,code:'engine_busy',error:'请先完成正在进行的创作或模型切换。'};
+    if(checkpointOperation||engineStartOperation||refreshingModels||modelSelectionOperation||hermesRuntime?.active)return {ok:false,code:'engine_busy',error:'请先完成正在进行的创作或模型切换。'};
     const epoch=sessionEpoch,op={epoch,projectId,requestId,cancelled:false,kind:'knowledge'};engineStartOperation=op;
     const current=()=>engineStartOperation===op&&!op.cancelled&&epoch===sessionEpoch&&signedIn('knowledge.search')&&signedIn('ai.use')&&signedIn('work.manage');
     const stopped=()=>({ok:false,code:epoch===sessionEpoch?'cancelled':'session_changed',error:'引用问答已停止；已发送的请求无法保证撤回。'});
@@ -1429,11 +1616,12 @@ function registerIpc() {
 
   // ---- engine ----
   ipcMain.handle('engine:status', () => currentEngineStatus());
-  ipcMain.handle('engine:start', async (_e, { projectId, instruction, requestId,expectedEpoch } = {}) => {
+  ipcMain.handle('engine:start', async (_e, { projectId,instruction,requestId,expectedEpoch,expectedGeneration } = {}) => {
     if(expectedEpoch!=null&&expectedEpoch!==sessionEpoch)return {ok:false,code:'session_changed',error:'登录会话已变更，已停止操作。'};
     if(!signedIn('ai.use')||!signedIn('work.manage'))return aiDenied();
     if(cloudModelCatalog.source==='unavailable'&&preferredModelId!==CODE_MODEL_ID)return {ok:false,code:'models_unavailable',error:'尚未取得云端模型权限配置，刷新模型后重试。'};
-    if(engineStartOperation||refreshingModels||modelSelectionOperation||hermesRuntime?.active)return {ok:false,code:'engine_busy',error:'阿飞正在处理上一个创作任务，请稍等。'};
+    if(checkpointOperation||engineStartOperation||refreshingModels||modelSelectionOperation||hermesRuntime?.active)return {ok:false,code:'engine_busy',error:'阿飞正在处理上一个创作任务，请稍等。'};
+    try{projectWriter(projectId,expectedEpoch,expectedGeneration);}catch(e){return {ok:false,code:e.code||'project_unavailable',error:e.message};}
     const op={epoch:sessionEpoch,projectId,requestId:typeof requestId==='string'&&requestId.length<=120?requestId:null,cancelled:false};
     engineStartOperation=op;
     const current=()=>engineStartOperation===op&&!op.cancelled&&op.epoch===sessionEpoch&&signedIn('ai.use')&&signedIn('work.manage');
@@ -1457,7 +1645,15 @@ function registerIpc() {
       const changed=runtimeMeetingId!==desired;runtimeMeetingId=desired;
       // 模型的 URL 在启动时写入配置，因此课堂切换必须结束旧网关；
       // 每个真实模型工具续轮自然走同一条严格服务端课堂路径。
-      if(real&&(changed||preferredModelId===CODE_MODEL_ID&&runtimeSignature(effectiveModelConfig())!==appliedModelSignature)){
+      if(deferredRuntime){
+        const drained=await restartRuntimePipeline({start:false});
+        if(!current())return stopped();
+        if(!drained.ok)return {ok:false,code:'runtime_exit_unconfirmed',error:drained.error};
+        deferredRuntime=false;await initRuntimePipeline();
+        if(!current())return stopped();
+        if(source)await validateProjectClassroom(source,op.epoch,{needsQuota:real});
+        if(!current())return stopped();
+      }else if(real&&(changed||preferredModelId===CODE_MODEL_ID&&runtimeSignature(effectiveModelConfig())!==appliedModelSignature)){
         const r=await restartRuntimePipeline();
         if(!r.ok||!current())return stopped();
         if(pipelinePromise)await pipelinePromise;
@@ -1496,6 +1692,7 @@ function registerIpc() {
     return hermesRuntime.interrupt(taskId);
   });
   ipcMain.handle('engine:restart', async () => {
+    if(checkpointOperation)return {ok:false,code:'checkpoint_busy',error:'检查点恢复正在进行，请稍候。'};
     if(engineStartOperation||modelSelectionOperation||refreshingModels||hermesRuntime?.active)return {ok:false,code:'engine_busy',error:'请先停止正在进行的创作或模型切换。'};
     const epoch=sessionEpoch,selection={epoch};modelSelectionOperation=selection;
     try {
@@ -1508,6 +1705,7 @@ function registerIpc() {
     finally{if(modelSelectionOperation===selection)modelSelectionOperation=null;}
   });
   ipcMain.handle('engine:set-model', async (_e, { modelId } = {}) => {
+    if(checkpointOperation)return {ok:false,code:'checkpoint_busy',error:'检查点恢复正在进行，请稍候。'};
     if(!signedIn('ai.use'))return aiDenied();
     const epoch=sessionEpoch;
     if(modelSelectionOperation||refreshingModels)return {ok:false,code:'models_busy',error:'正在更新模型，请稍候。'};
@@ -1541,6 +1739,7 @@ function registerIpc() {
     finally{if(modelSelectionOperation===selection)modelSelectionOperation=null;}
   });
   ipcMain.handle('engine:set-reasoning', async (_e, { thinking, effort } = {}) => {
+    if(checkpointOperation)return {ok:false,code:'checkpoint_busy',error:'检查点恢复正在进行，请稍候。'};
     if(!signedIn('ai.use'))return aiDenied();
     const epoch=sessionEpoch;
     if(modelSelectionOperation||refreshingModels)return {ok:false,code:'models_busy',error:'正在更新模型，请稍候。'};
@@ -1585,6 +1784,7 @@ function registerIpc() {
     finally{if(modelSelectionOperation===selection)modelSelectionOperation=null;}
   });
   ipcMain.handle('engine:refresh-models', async () => {
+    if(checkpointOperation)return {ok:false,code:'checkpoint_busy',error:'检查点恢复正在进行，请稍候。'};
     if(!signedIn('ai.use'))return aiDenied();
     const epoch=sessionEpoch;
     try {
@@ -1619,7 +1819,7 @@ function registerProjectProtocol() {
     if(!signedIn('work.read')||!['GET','HEAD'].includes(request.method))return denied();
     try {
       const u = new URL(request.url);
-      const id=safeProjectId(u.hostname);requireExistingProject(id);
+      const id=safeProjectId(u.hostname);requireExistingProject(id);const fileGeneration=generationFor(id),sameFileGeneration=()=>generationFor(id)===fileGeneration&&!checkpointOperation;
       let rel; try { rel = decodeURIComponent(u.pathname || '/index.html'); } catch { rel = '/index.html'; }
       rel = rel.replace(/^\/+/, '') || 'index.html';
       const norm = path.posix.normalize(rel);
@@ -1629,7 +1829,7 @@ function registerProjectProtocol() {
       const realRoot=await fsp.realpath(root);const realAbs=await fsp.realpath(abs);
       if(!realAbs.startsWith(realRoot+path.sep))return denied();
       const stat = await fsp.stat(realAbs);
-      if(epoch!==sessionEpoch||storage!==activeAccount||!signedIn('work.read'))return denied();
+      if(epoch!==sessionEpoch||storage!==activeAccount||!signedIn('work.read')||!sameFileGeneration())return denied();
       safeAccountPath(storage,realAbs,{mustExist:true});
       if (!stat.isFile()) return new Response('文件不存在', { status: 404, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
       const headers = { 'Content-Type': mimeOf(abs), 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
@@ -1648,13 +1848,13 @@ function registerProjectProtocol() {
         if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || start >= stat.size || end < start) return new Response(null, { status: 416, headers: { ...headers, 'Content-Range': `bytes */${stat.size}` } });
         const length = end - start + 1; const chunk = Buffer.alloc(length); const handle=await fsp.open(realAbs,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW);
         try { await handle.read(chunk, 0, length, start); } finally { await handle.close(); }
-        if(epoch!==sessionEpoch||!signedIn('work.read'))return denied();
+        if(epoch!==sessionEpoch||!signedIn('work.read')||!sameFileGeneration())return denied();
         return new Response(chunk, { status: 206, headers: { ...headers, 'Content-Range': `bytes ${start}-${end}/${stat.size}`, 'Content-Length': String(length) } });
       }
       if (request.method === 'HEAD') return new Response(null, { status: 200, headers: { ...headers, 'Content-Length': String(stat.size) } });
       const handle=await fsp.open(realAbs,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW);
       let data;try{data=await handle.readFile();}finally{await handle.close();}
-      if(epoch!==sessionEpoch||!signedIn('work.read'))return denied();
+      if(epoch!==sessionEpoch||!signedIn('work.read')||!sameFileGeneration())return denied();
       return new Response(data, { status: 200, headers: { ...headers, 'Content-Length': String(data.length) } });
     } catch {
       return new Response('作品文件不可用', { status: 404, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
@@ -1722,6 +1922,6 @@ app.on('before-quit', () => {
   pipelineGeneration += 1;
   stopProjectRunsForProject();
   try { bootstrapRuntime?.cancel(); } catch { /* ignore */ }
-  try { hermesRuntime?.shutdown(); } catch { /* ignore */ }
+  try { Promise.resolve(hermesRuntime?.shutdown()).catch(()=>{}); } catch { /* ignore */ }
 });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });

@@ -58,6 +58,7 @@ class HermesRuntime {
     this.version = '0.18.21';
     this.modelProcess = null;
     this.hermesProcess = null;
+    this.retiringChildren=new Map(); // keep actual handles until OS reports exit
     this.modelPort = null;
     this.hermesPort = null;
     this.token = null;
@@ -571,15 +572,42 @@ class HermesRuntime {
 
   _stopChildren() {
     for (const child of [this.modelProcess, this.hermesProcess]) {
-      if (!child) continue;
-      try { child.kill('SIGTERM'); } catch { /* ignore */ }
-      setTimeout(() => { try { if (child.exitCode === null) child.kill('SIGKILL'); } catch { /* ignore */ } }, 1200).unref?.();
+      if (!child || child.exitCode!=null || child.signalCode!=null || this.retiringChildren.has(child)) continue;
+      const rec={timer:null};
+      const done=()=>{
+        if(rec.timer)clearTimeout(rec.timer);
+        child.removeListener('exit',done);child.removeListener('close',done);
+        this.retiringChildren.delete(child);
+      };
+      this.retiringChildren.set(child,rec);child.once('exit',done);child.once('close',done);
+      // Signal only the ChildProcess handle we launched. A successful kill
+      // call is not evidence that the process has stopped writing files.
+      try { child.kill('SIGTERM'); } catch { /* wait for actual exit */ }
+      if(this.retiringChildren.has(child)){
+        rec.timer=setTimeout(()=>{try{if(child.exitCode==null&&child.signalCode==null)child.kill('SIGKILL');}catch{/* wait for actual exit */}},1200);
+        rec.timer.unref?.();
+      }
     }
     this.modelProcess = null;
     this.hermesProcess = null;
   }
 
-  async shutdown() {
+  async _waitForChildExit(timeoutMs){
+    const end=Date.now()+timeoutMs;
+    while(this.retiringChildren.size){
+      for(const child of this.retiringChildren.keys()){
+        if(child.exitCode!=null||child.signalCode!=null){
+          const rec=this.retiringChildren.get(child);if(rec?.timer)clearTimeout(rec.timer);
+          this.retiringChildren.delete(child);
+        }
+      }
+      if(!this.retiringChildren.size)return;
+      if(Date.now()>=end)throw Object.assign(new Error('无法确认 Hermes 子进程已经退出；为保护作品，不能继续文件恢复。'),{code:'runtime_exit_unconfirmed'});
+      await sleep(Math.min(40,Math.max(1,end-Date.now())));
+    }
+  }
+
+  async shutdown({exitTimeoutMs=5000}={}) {
     this.stopping = true;
     this.state = 'stopping';
     if (this.active) {
@@ -591,7 +619,13 @@ class HermesRuntime {
     this.ws = null; this.wsOpen = false;
     for (const [, p] of this.pending) { clearTimeout(p.timer); p.reject(new Error('应用正在退出')); }
     this.pending.clear();
+    this.sessions.clear();this.sessionProjects.clear();
     this._stopChildren();
+    // Startup checks stopping before every spawn; any already launched child
+    // remains tracked even if an earlier startup error initiated termination.
+    // Do not return while a real child can still write into a restored tree.
+    for(const [child,rec] of this.retiringChildren){if(!rec.timer)try{child.kill('SIGKILL');}catch{/* still unconfirmed */}}
+    await this._waitForChildExit(Math.max(40,Math.min(15000,Number(exitTimeoutMs)||5000)));
   }
 }
 

@@ -3,6 +3,7 @@ const fs=require('node:fs');
 const path=require('node:path');
 const crypto=require('node:crypto');
 const {desktopAllowed}=require('./session-policy.cjs');
+const verifiedAccountStorages=new WeakSet();
 
 function serverIdentity(apiBase){
   let u;
@@ -63,7 +64,9 @@ function accountStorage(userData,apiBase,user,org){
   const projects=ensureDirectory(anchor,path.join(root,'projects'));
   const trash=ensureDirectory(anchor,path.join(root,'trash'));
   const runtime=ensureDirectory(anchor,path.join(root,'hermes-runtime'));
-  return Object.freeze({anchor,root,projects,trash,runtime});
+  const storage=Object.freeze({anchor,root,projects,trash,runtime});
+  verifiedAccountStorages.add(storage);
+  return storage;
 }
 function safeAccountPath(storage,target,{mustExist=false}={}){
   if(!storage)throw new Error('当前无已验证的本机账号目录');
@@ -91,4 +94,5 @@ function legacyProjectsPresent(userData){
     return !st.isDirectory()||st.isSymbolicLink()||fs.readdirSync(old).length>0;
   }catch(e){return e.code!=='ENOENT';}
 }
-module.exports={serverIdentity,accountStorage,safeAccountPath,assertCleanTree,anonymousRuntime,legacyProjectsPresent};
+function isVerifiedAccountStorage(storage){return !!storage&&verifiedAccountStorages.has(storage);}
+module.exports={serverIdentity,accountStorage,isVerifiedAccountStorage,safeAccountPath,assertCleanTree,anonymousRuntime,legacyProjectsPresent};
