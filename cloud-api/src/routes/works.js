@@ -31,7 +31,7 @@ export default async function worksRoutes(app, { db, cloudDir }) {
     'SELECT 1 AS ok FROM classes cl JOIN class_members cm ON cm.class_id=cl.id WHERE cl.id=? AND cl.org_id=? AND cl.teacher_id=? AND cm.user_id=?',[w.class_id,w.org_id,req.user.id,w.user_id]));
   const handoffClass = req => req.auth?.scope === 'meeting' ? row(db,'SELECT class_id FROM meetings WHERE id=? AND org_id=?',[req.auth.meeting_id,orgOf(req)])?.class_id : null;
   const assertHandoffWork = (req,w) => {
-    if (req.auth?.scope === 'meeting' && (!isOwner(req,w) || Number(w.class_id) !== Number(handoffClass(req)))) throw new HttpError(403,'课堂令牌仅允许访问本课堂的本人作品','forbidden');
+    if (req.auth?.scope === 'meeting' && (!isOwner(req,w) || w.meeting_id !== req.auth.meeting_id || w.class_id !== handoffClass(req))) throw new HttpError(403,'课堂令牌仅允许访问本课堂的本人作品','forbidden');
   };
   const classFor = (req, value) => {
     const forced = handoffClass(req);
@@ -46,6 +46,39 @@ export default async function worksRoutes(app, { db, cloudDir }) {
         || (req.user.role === 'student' && !row(db,'SELECT 1 AS ok FROM class_members WHERE class_id=? AND user_id=?',[cls?.id,req.user.id])))
       throw new HttpError(400,'班级不存在或不属于本人','invalid_class');
     return cls.id;
+  };
+
+  // Only a student with recorded attendance and a current active class membership
+  // can create or sync an explicitly classroom-linked work. Ended meetings keep
+  // historical attendance, so previously joined students can still upload their work.
+  const meetingFor = (req, value, suppliedClass) => {
+    if (req.auth?.scope === 'meeting') {
+      if (value !== undefined && value !== req.auth.meeting_id) throw new HttpError(403,'课堂令牌只能关联本课堂','forbidden');
+      value = req.auth.meeting_id;
+    }
+    if (value === undefined || value === null) return null;
+    if (!Number.isSafeInteger(value) || value < 1) throw new HttpError(400,'课堂编号不合法','invalid_meeting');
+    if (req.user.role !== 'student') throw new HttpError(403,'仅已签到学员可关联课堂作品','forbidden');
+    const m = row(db,`SELECT m.id,m.class_id,m.state,c.status AS class_status
+      FROM meetings m LEFT JOIN classes c ON c.id=m.class_id AND c.org_id=m.org_id
+      WHERE m.id=? AND m.org_id=?`, [value,orgOf(req)]);
+    if (!m) throw new HttpError(404,'课堂不存在','not_found');
+    if (suppliedClass !== undefined && suppliedClass !== m.class_id) throw new HttpError(403,'班级与实际课堂不一致','forbidden');
+    const member = row(db,`SELECT 1 AS ok FROM meeting_members mm
+      JOIN class_members cm ON cm.class_id=? AND cm.user_id=mm.user_id
+      JOIN users u ON u.id=mm.user_id AND u.org_id=? AND u.role='student' AND u.status='active'
+      WHERE mm.meeting_id=? AND mm.user_id=?`,[m.class_id,orgOf(req),m.id,req.user.id]);
+    if (req.auth?.scope === 'meeting' && m.state !== 'live') throw new HttpError(401,'课堂交接会话已结束，请正常登录','session_revoked');
+    if (!member || m.class_status !== 'active' || !['live','ended'].includes(m.state)) throw new HttpError(403,'未签到或已不属于有效班级，不能同步课堂作品','forbidden');
+    return m;
+  };
+  const associationConflict = () => { throw new HttpError(409,'已有作品不能更改课堂或班级关联，请使用新的项目','work_meeting_conflict'); };
+  const assertAssociationUpdate = (w,b) => {
+    if (b.meeting_id !== undefined && b.meeting_id !== w.meeting_id) associationConflict();
+    if (w.meeting_id !== null && b.class_id !== undefined && b.class_id !== w.class_id) associationConflict();
+  };
+  const assertClassroomSync = (req,w) => {
+    if (w.meeting_id !== null) meetingFor(req,w.meeting_id,w.class_id);
   };
 
   const workDto = (w, extra = {}) => {
@@ -74,8 +107,8 @@ export default async function worksRoutes(app, { db, cloudDir }) {
   const canReadFiles = (req, w) => isOwner(req,w) || isTeachingWork(req,w);
   const canReadMetadata = (req,w) => canReadFiles(req,w) || req.user.role === 'org_admin';
   const moderationDto = w => {
-    const {id,org_id,user_id,class_id,title,kind,status,views,created_at,updated_at,published_at,takedown_reason,user_name,class_name,revision_count} = w;
-    return {id,org_id,user_id,class_id,title,kind,status,views,created_at,updated_at,published_at,takedown_reason,user_name,class_name,revision_count,can_edit:false};
+    const {id,org_id,user_id,class_id,meeting_id,title,kind,status,views,created_at,updated_at,published_at,takedown_reason,user_name,class_name,revision_count} = w;
+    return {id,org_id,user_id,class_id,meeting_id,title,kind,status,views,created_at,updated_at,published_at,takedown_reason,user_name,class_name,revision_count,can_edit:false};
   };
 
   // ======================= 我的云端作品 =======================
@@ -85,7 +118,13 @@ export default async function worksRoutes(app, { db, cloudDir }) {
     const where = ['w.org_id = ?']; const params = [orgId];
     if (scope !== 'org' || !isStaff(req) || req.auth?.scope === 'meeting') { where.push('w.user_id = ?'); params.push(req.user.id); }
     else if (req.user.role === 'teacher') { where.push(`(w.user_id=? OR ${teachingSql})`); params.push(req.user.id,req.user.id); }
-    if (req.auth?.scope === 'meeting') { where.push('w.class_id=?'); params.push(handoffClass(req)); }
+    if (req.auth?.scope === 'meeting') { where.push('w.meeting_id=? AND w.class_id=?'); params.push(req.auth.meeting_id,handoffClass(req)); }
+    if (q.meeting_id !== undefined) {
+      if (typeof q.meeting_id !== 'string' || !/^[1-9][0-9]*$/.test(q.meeting_id) || !Number.isSafeInteger(Number(q.meeting_id))) throw new HttpError(400,'课堂编号不合法','invalid_meeting');
+      const id = Number(q.meeting_id);
+      if (req.auth?.scope === 'meeting' && id !== req.auth.meeting_id) throw new HttpError(403,'课堂令牌仅允许访问本课堂的本人作品','forbidden');
+      where.push('w.meeting_id=?'); params.push(id);
+    }
     if (q.status && q.status !== 'all') { where.push('w.status = ?'); params.push(q.status); }
     if (q.kind && q.kind !== 'all') { where.push('w.kind = ?'); params.push(q.kind); }
     if (q.project_id) { where.push('w.project_id = ?'); params.push(q.project_id); }
@@ -100,25 +139,38 @@ export default async function worksRoutes(app, { db, cloudDir }) {
     const projectId = String(b.project_id || 'default').trim().slice(0, 120) || 'default';
     const kind = COMMENT_KINDS.includes(b.kind) ? b.kind : 'web';
     const title = String(b.title || '').trim().slice(0, 120) || '未命名作品';
-    const existing = row(db, 'SELECT * FROM works WHERE org_id = ? AND user_id = ? AND project_id = ?', [orgId, req.user.id, projectId]);
-    if (existing) {
-      assertHandoffWork(req,existing);
-      if (existing.status === 'taken_down') throw new HttpError(409, '该作品已被平台下架，暂不能同步', 'work_taken_down');
-      const data = { title, kind, updated_at: now() };
-      if (b.description !== undefined) data.description = String(b.description).slice(0, 2000);
-      if (b.cover !== undefined) data.cover = String(b.cover || '');
-      if (b.class_id !== undefined) data.class_id = classFor(req,b.class_id);
-      updateRow(db, 'works', existing.id, data);
-      return { data: workDto(row(db, 'SELECT * FROM works WHERE id = ?', [existing.id]), { created: false }) };
-    }
-    // 没有明确关联时创建个人作品，而不是猜测机构的第一班。
-    const classId = classFor(req,b.class_id);
-    const id = insertRow(db, 'works', {
-      org_id: orgId, user_id: req.user.id, class_id: classId, project_id: projectId, title, kind,
-      description: String(b.description || '').slice(0, 2000), cover: String(b.cover || ''), status: 'draft',
-      current_revision_id: null, published_revision_id: null, views: 0, created_at: now(), updated_at: now(),
+    // The ownership lookup, attendance validation and write are one transaction.
+    // This also prevents duplicate rows from concurrent attempts with the same project ID.
+    const result = tx(db, () => {
+      const meeting = meetingFor(req,b.meeting_id,b.class_id);
+      const meetingId = meeting?.id ?? null;
+      const candidates = rows(db, 'SELECT * FROM works WHERE org_id=? AND user_id=? AND project_id=? LIMIT 2', [orgId,req.user.id,projectId]);
+      if (candidates.length > 1) associationConflict(); // Do not guess which legacy duplicate is authoritative.
+      const existing = candidates[0];
+      if (existing) {
+        if (existing.meeting_id !== meetingId) associationConflict();
+        assertHandoffWork(req,existing);
+        assertAssociationUpdate(existing,b);
+        assertClassroomSync(req,existing);
+        if (existing.status === 'taken_down') throw new HttpError(409, '该作品已被平台下架，暂不能同步', 'work_taken_down');
+        const data = { title, kind, updated_at: now() };
+        if (b.description !== undefined) data.description = String(b.description).slice(0, 2000);
+        if (b.cover !== undefined) data.cover = String(b.cover || '');
+        if (meetingId === null && b.class_id !== undefined) data.class_id = classFor(req,b.class_id);
+        updateRow(db, 'works', existing.id, data);
+        return workDto(row(db,'SELECT * FROM works WHERE id=?',[existing.id]),{created:false});
+      }
+      // 没有明确关联时创建个人作品，而不是猜测机构的第一班。
+      const classId = meeting ? meeting.class_id : classFor(req,b.class_id);
+      const id = insertRow(db, 'works', {
+        org_id: orgId, user_id: req.user.id, class_id: classId, meeting_id: meetingId, project_id: projectId, title, kind,
+        description: String(b.description || '').slice(0, 2000), cover: String(b.cover || ''), status: 'draft',
+        current_revision_id: null, published_revision_id: null, views: 0, created_at: now(), updated_at: now(),
+      });
+      if (meeting) auditAction(db,req,{action:'work.classroom.create',target_type:'work',target_id:id,org_id:orgId,detail:{meeting_id:meeting.id,class_id:classId}});
+      return workDto(row(db,'SELECT * FROM works WHERE id=?',[id]),{created:true});
     });
-    return reply.code(201).send({ data: workDto(row(db, 'SELECT * FROM works WHERE id = ?', [id]), { created: true }) });
+    return reply.code(result.created ? 201 : 200).send({data:result});
   });
 
   app.get('/api/org/cloud/works/:id', { preHandler: orgAny }, async (req) => {
@@ -130,19 +182,23 @@ export default async function worksRoutes(app, { db, cloudDir }) {
   });
 
   app.put('/api/org/cloud/works/:id', { preHandler: orgWrite }, async (req) => {
-    const w = loadWork(req, req.params.id); assertOwner(req, w);
-    if (w.status === 'taken_down') throw new HttpError(409, '作品已被下架，暂不能修改', 'work_taken_down');
-    const b = req.body || {}; const data = {};
-    if (b.title !== undefined) { data.title = String(b.title).trim().slice(0, 120) || w.title; }
-    if (b.description !== undefined) data.description = String(b.description).slice(0, 2000);
-    if (b.cover !== undefined) data.cover = String(b.cover || '');
-    if (b.kind !== undefined && COMMENT_KINDS.includes(b.kind)) data.kind = b.kind;
-    if (b.class_id !== undefined) {
-      data.class_id = classFor(req,b.class_id);
-    }
-    data.updated_at = now();
-    updateRow(db, 'works', w.id, data);
-    return { data: workDto(row(db, 'SELECT * FROM works WHERE id = ?', [w.id])) };
+    return tx(db, () => {
+      const w = loadWork(req, req.params.id); assertOwner(req, w);
+      if (w.status === 'taken_down') throw new HttpError(409, '作品已被下架，暂不能修改', 'work_taken_down');
+      const b = req.body || {}; const data = {};
+      assertAssociationUpdate(w,b);
+      assertClassroomSync(req,w);
+      if (b.title !== undefined) { data.title = String(b.title).trim().slice(0, 120) || w.title; }
+      if (b.description !== undefined) data.description = String(b.description).slice(0, 2000);
+      if (b.cover !== undefined) data.cover = String(b.cover || '');
+      if (b.kind !== undefined && COMMENT_KINDS.includes(b.kind)) data.kind = b.kind;
+      if (w.meeting_id === null && b.class_id !== undefined) {
+        data.class_id = classFor(req,b.class_id);
+      }
+      data.updated_at = now();
+      updateRow(db, 'works', w.id, data);
+      return { data: workDto(row(db, 'SELECT * FROM works WHERE id = ?', [w.id])) };
+    });
   });
 
   app.delete('/api/org/cloud/works/:id', { preHandler: orgWrite }, async (req) => {
@@ -161,6 +217,8 @@ export default async function worksRoutes(app, { db, cloudDir }) {
   app.post('/api/org/cloud/works/:id/revisions', { preHandler: orgWrite }, async (req, reply) => {
     const w = loadWork(req, req.params.id); assertOwner(req, w);
     if (w.status === 'taken_down') throw new HttpError(409, '作品已被下架，暂不能同步', 'work_taken_down');
+    assertAssociationUpdate(w,req.body || {});
+    assertClassroomSync(req,w);
     const files = Array.isArray(req.body?.files) ? req.body.files : null;
     if (!files || !files.length) throw new HttpError(400, '快照至少包含一个文件', 'empty_files');
     if (files.length > MAX_FILES) throw new HttpError(400, `单次快照最多 ${MAX_FILES} 个文件`, 'too_many_files');
@@ -192,6 +250,7 @@ export default async function worksRoutes(app, { db, cloudDir }) {
     let revId;
     try {
       tx(db, () => {
+        assertClassroomSync(req,w);
         revId = insertRow(db, 'work_revisions', { work_id: w.id, number, manifest_json: JSON.stringify(manifest), note: String(req.body?.note || '').slice(0, 300), storage_dir: relDir, size_bytes: total, created_at: now() });
         run(db, 'UPDATE works SET current_revision_id = ?, updated_at = ? WHERE id = ?', [revId, now(), w.id]);
       });
@@ -258,8 +317,11 @@ export default async function worksRoutes(app, { db, cloudDir }) {
     if (!key) throw new HttpError(400, 'key 不能为空', 'invalid_key');
     const value = JSON.stringify(req.body?.value ?? null);
     if (value.length > 256 * 1024) throw new HttpError(413, 'value 过大', 'value_too_large');
-    run(db, `INSERT INTO cloud_kv (work_id, key, value_json, updated_at) VALUES (?,?,?,?)
-      ON CONFLICT(work_id, key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`, [w.id, key, value, now()]);
+    tx(db,()=>{
+      assertClassroomSync(req,w);
+      run(db, `INSERT INTO cloud_kv (work_id, key, value_json, updated_at) VALUES (?,?,?,?)
+        ON CONFLICT(work_id, key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`, [w.id, key, value, now()]);
+    });
     return { data: { work_id: w.id, key, value: JSON.parse(value), updated_at: now() } };
   });
   app.get('/api/org/cloud/works/:id/kv', { preHandler: orgAny }, async (req) => {

@@ -485,7 +485,10 @@ class HermesRuntime {
     this._emit({ type: 'error', task: a.taskId, projectId: a.projectId, sessionId: a.sessionId, message });
   }
 
-  async submit({ projectId, projectPath, title, text }) {
+  async submit({ projectId, projectPath, title, text, shouldContinue = () => true }) {
+    const canceled=()=>!shouldContinue()||this.stopping;
+    const canceledResult=()=>({ok:false,code:"cancelled",error:"本次创作已取消。"});
+    if(canceled())return canceledResult();
     if (this.state !== 'ready' || !this.wsOpen) {
       if (this.startPromise) {
         const st = await this.startPromise;
@@ -498,6 +501,7 @@ class HermesRuntime {
         return { ok: false, error: 'Hermes 引擎正在启动，请稍候…' };
       }
     }
+    if(canceled())return canceledResult();
     if (this.active) return { ok: false, error: '阿飞正在完成上一个作品，请等它做完或先点停止。', code: 'engine_busy' };
     const instruction = String(text || '').trim();
     if (!instruction) return { ok: false, error: '先告诉阿飞你想做什么吧。' };
@@ -510,15 +514,18 @@ class HermesRuntime {
         // 过期的工作目录（项目被删）需要清理映射
         const r = await this._rpc('session.create', { title: String(title || '我的新创意').slice(0, 40), cwd: projectPath }, 30000);
         if (!r || !r.session_id) throw new Error('Hermes 未返回会话 ID');
+        if(canceled())return canceledResult();
         sess = { sessionId: r.session_id, cwd: projectPath };
         this.sessions.set(projectId, sess);
         this.sessionProjects.set(sess.sessionId, projectId);
         created = true;
       }
+      if(canceled())return canceledResult();
       const taskId = `${projectId}-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
       this.active = { taskId, projectId, sessionId: sess.sessionId, text: instruction, liveText: '', startedAt: nowIso(), interrupted: false, thinkingNoticeShown: false };
       const modelMeta = this._modelMeta();
       this._emit({ type: 'started', task: taskId, projectId, sessionId: sess.sessionId, mode: 'hermes-agent', ...modelMeta });
+      if(canceled()){this.active=null;return canceledResult();}
       const r = await this._rpc('prompt.submit', { session_id: sess.sessionId, text: instruction }, 30000);
       if (!r || !['streaming', 'ok', 'queued'].includes(r.status)) {
         // 有些版本返回 queued/ok，若没有明确错误则继续等事件

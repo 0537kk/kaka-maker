@@ -11,6 +11,7 @@ const { RuntimeBootstrap } = require('./runtime-bootstrap.cjs');
 const { decodeMediaDataUrl, downloadMediaUrl, saveMediaAsset } = require('./media-assets.cjs');
 const { capabilitiesFromMe, identityValid, desktopAllowed, sessionFailure } = require('./session-policy.cjs');
 const {accountStorage,safeAccountPath,assertCleanTree,anonymousRuntime,legacyProjectsPresent}=require('./account-storage.cjs');
+const {classroomSource,classroomFromContext,checkClassroomContext,meetingGatewayPath}=require('./classroom-project.cjs');
 
 const APP_ROOT = path.join(__dirname, '..');
 const RENDERER_DIST = path.join(APP_ROOT, 'dist');
@@ -44,6 +45,8 @@ let cloudModelCatalog = { mode: 'demo', source: 'local', default_model: 'kaka-lo
 let preferredModelId = null;
 let reasoningPreferences = {};
 let appliedModelSignature = null;
+let runtimeMeetingId=null; // 全部真实模型续轮使用检查过的课堂路径，下一次个人创作先恢复默认路径。
+let engineStartOperation=null;
 let refreshingModels = false;
 const engineDir = () => process.env.KAKA_ENGINE_DIR || (app.isPackaged ? path.join(activeRuntimeEnv?.engineRoot || path.join(userData || '', 'runtime-env', 'engine'), 'kaka') : path.join(DEV_ENGINE_ROOT, 'kaka'));
 const engineRootDir = () => process.env.KAKA_ENGINE_ROOT || (app.isPackaged ? (activeRuntimeEnv?.engineRoot || path.join(userData || '', 'runtime-env', 'engine')) : DEV_ENGINE_ROOT);
@@ -271,6 +274,7 @@ function clearSession() {
   sessionVerified = false;
   activeAccount=null;projectsRoot=null;
   sessionEpoch+=1;stopProjectRunsForProject(null);
+  runtimeMeetingId=null;engineStartOperation=null;
   session = { token: null, user: null, org: null };
   cloudModelCatalog = localModelCatalog('signed-out');
   preferredModelId = null;
@@ -296,11 +300,28 @@ function requireProject(...caps){
   if(!activeAccount||!projectsRoot||!caps.every(cap=>signedIn(cap)))throw new Error('当前账号没有本机作品访问权限，请重新登录或联系机构管理员。');
   projectPath(projectsRoot,{mustExist:true});
 }
+function requireExpectedEpoch(expected){
+  if(expected!=null&&expected!==sessionEpoch)throw Object.assign(new Error('登录会话已变更，已停止操作。'),{code:'session_changed',status:409});
+}
 function ensureSameSession(epoch,...caps){
   if(epoch!==sessionEpoch)throw new Error('登录会话已变更，已停止操作。');
   requireProject(...caps);
 }
 function changedSession(){return {ok:false,status:409,error:{message:'登录会话已变更，旧请求已丢弃',code:'session_changed'}};}
+async function currentClassroom(epoch){
+  if(session.user?.role!=='student')throw Object.assign(new Error('只有学生可以创建或使用课堂作品。'),{code:'forbidden',status:403});
+  requireProject('meeting.read','work.manage');
+  const r=await cloudFetch('GET','/api/org/meetings/current');
+  ensureSameSession(epoch,'meeting.read','work.manage');
+  if(!r.ok)throw Object.assign(new Error(r.error?.message||'无法确认当前课堂'),{code:r.error?.code||'meeting_unavailable',status:r.status||409});
+  return r.data?.data;
+}
+async function validateProjectClassroom(source,epoch,{needsQuota=true}={}){
+  const ctx=await currentClassroom(epoch);
+  ensureSameSession(epoch,'work.manage','ai.use','meeting.read');
+  return checkClassroomContext(ctx,source,session.org.id,{needsQuota});
+}
+const classroomFailure=e=>({ok:false,status:e.status||409,error:{code:e.code||'meeting_unavailable',message:e.message||'暂时不能确认课堂。'}});
 function aiDenied() { return {ok:false,code:'forbidden',error:'当前账号没有 AI 创作权限，或登录状态已失效。'}; }
 function applyVerifiedMe(me) {
   if (!identityValid(me?.user,me?.org||null)) return false;
@@ -312,6 +333,7 @@ function applyVerifiedMe(me) {
   activeAccount=sessionVerified&&activeAccount?.root===nextStorage?.root?activeAccount:nextStorage;projectsRoot=activeAccount?.projects||null;
   session.user=nextUser;session.org=nextOrg;sessionVerified=true;
   if(!signedIn('work.manage'))stopProjectRunsForProject(null);
+  if(!signedIn('ai.use')||session.user?.role!=='student')runtimeMeetingId=null;
   return true;
 }
 
@@ -498,7 +520,7 @@ function effectiveModelConfig() {
   return {
     mode: provider, provider, id: opt.id, label: opt.label, upstreamModel,
     supportsReasoning, reasoning: supportsReasoning ? activeReasoningPreference(upstreamModel) : null,
-    gatewayBaseUrl: `${API_BASE}${cloudModelCatalog.gateway_path || '/api/org/ai/hermes/v1'}`, token: session.token,
+    gatewayBaseUrl: `${API_BASE}${runtimeMeetingId===null?(cloudModelCatalog.gateway_path || '/api/org/ai/hermes/v1'):meetingGatewayPath(runtimeMeetingId)}`, token: session.token,
   };
 }
 
@@ -779,9 +801,26 @@ function registerIpc() {
   });
 
   // ---- cloud proxy ----
-  ipcMain.handle('cloud:request', async (_e, {method,path:apiPath,body}={}) => {
+  ipcMain.handle('cloud:request', async (_e, {method,path:apiPath,body,projectId,expectedEpoch}={}) => {
+    if(expectedEpoch!=null&&expectedEpoch!==sessionEpoch)return changedSession();
     if(!signedIn())return {ok:false,status:session.token?403:401,error:{message:'当前账号不能访问机构桌面服务',code:session.token?'forbidden':'unauthorized'}};
     if(!String(apiPath).startsWith('/api/org/')) return {ok:false,status:403,error:{message:'桌面端只能访问机构服务，请在管理后台操作',code:'forbidden'}};
+    // 仅对真实项目媒体生成绑定已存的课堂来源；不能由渲染层改写课堂 ID。
+    let endpoint;
+    try{endpoint=decodeURIComponent(new URL(String(apiPath),'http://localhost').pathname).replace(/\/+$/,'');}
+    catch{return {ok:false,status:400,error:{code:'invalid_path',message:'接口地址不正确。'}};}
+    const mediaCreate=['/api/org/ai/image-generate','/api/org/ai/video-generate','/api/org/ai/audio-generate'].includes(endpoint)&&String(method).toUpperCase()==='POST';
+    if(mediaCreate){
+      if(typeof projectId!=='string'||!/^[a-z0-9][a-z0-9-]{0,63}$/.test(projectId))return {ok:false,status:400,error:{code:'project_required',message:'请先打开合法的作品，再生成媒体。'}};
+      const epoch=sessionEpoch;
+      try{
+        requireProject('work.manage','ai.use');const source=classroomSource(requireExistingProject(projectId));
+        if(source)await validateProjectClassroom(source,epoch,{needsQuota:true});
+        ensureSameSession(epoch,'work.manage','ai.use');requireExistingProject(projectId);
+        body={...body};delete body.meeting_id;
+        if(source)body.meeting_id=source.meetingId;
+      }catch(e){return epoch!==sessionEpoch?changedSession():classroomFailure(e);}
+    }
     return cloudFetch(method,apiPath,body);
   });
 
@@ -797,18 +836,28 @@ function registerIpc() {
     } catch { /* empty */ }
     return list.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
   });
-  ipcMain.handle('projects:create', (_e, { title } = {}) => {
+  ipcMain.handle('projects:create', async (_e, { title, meetingId,expectedEpoch } = {}) => {
+    requireExpectedEpoch(expectedEpoch);
     requireProject('work.manage');
-    const clean = String(title || '').trim().slice(0, 40) || '我的新创意';
+    const epoch=sessionEpoch;
+    // 普通新会话永远不猜测当前课堂；仅显式 meetingId 才查服务器并固定课堂来源。
+    let classroom=null;
+    if(meetingId!==undefined){
+      const context=await currentClassroom(epoch);
+      classroom=classroomFromContext(context,meetingId,session.org.id);
+    }
+    ensureSameSession(epoch,'work.manage');
+    const clean = String(title || '').trim().slice(0, 40) || classroom?.title.slice(0,40) || '我的新创意';
     const id = `p-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
     const ts = nowIso();
-    const meta = { id, title: clean, createdAt: ts, updatedAt: ts, cloudWorkId: null, cloudRevision: 0, cloudStatus: 'local' };
+    const meta = { id, title: clean, createdAt: ts, updatedAt: ts, cloudWorkId: null, cloudRevision: 0, cloudStatus: 'local', ...(classroom?{classroom}:{}) };
     const dir = projectDir(id); fs.mkdirSync(dir, { recursive: true });
     writeMeta(id, meta);
     atomicWrite(projectPath(path.join(dir,'chats.json')),'[]');
     return { meta, messages: [], files: [] };
   });
-  ipcMain.handle('projects:get', (_e, { id } = {}) => {
+  ipcMain.handle('projects:get', (_e, { id,expectedEpoch } = {}) => {
+    requireExpectedEpoch(expectedEpoch);
     requireProject('work.read');
     const meta = readMeta(id);
     if (!meta) throw new Error('项目不存在或已被删除');
@@ -938,7 +987,8 @@ function registerIpc() {
     meta.updatedAt = nowIso(); writeMeta(rid, meta);
     return { ok: true, path: r, savedAt: meta.updatedAt };
   });
-  ipcMain.handle('projects:save-media', async (_e, { id, kind, url } = {}) => {
+  ipcMain.handle('projects:save-media', async (_e, { id, kind, url,expectedEpoch } = {}) => {
+    requireExpectedEpoch(expectedEpoch);
     requireProject('work.manage','ai.use');
     const rid = safeProjectId(id); const meta = readMeta(rid); if (!meta) throw new Error('项目不存在');
     if (!['image', 'audio', 'video'].includes(kind)) throw new Error('不支持的媒体类型');
@@ -970,7 +1020,8 @@ function registerIpc() {
     meta.updatedAt = nowIso(); writeMeta(rid, meta);
     return { ok: true, updatedAt: meta.updatedAt };
   });
-  ipcMain.handle('projects:setCloud', (_e, { id, cloudWorkId, cloudRevision, cloudPublishedRevision, cloudStatus } = {}) => {
+  ipcMain.handle('projects:setCloud', (_e, { id, cloudWorkId, cloudRevision, cloudPublishedRevision, cloudStatus,expectedEpoch } = {}) => {
+    requireExpectedEpoch(expectedEpoch);
     requireProject('work.manage');
     const rid = safeProjectId(id); const meta = readMeta(rid); if (!meta) throw new Error('项目不存在');
     if (cloudWorkId === null || typeof cloudWorkId === 'number') meta.cloudWorkId = cloudWorkId;
@@ -980,7 +1031,8 @@ function registerIpc() {
     meta.updatedAt = nowIso(); writeMeta(rid, meta);
     return meta;
   });
-  ipcMain.handle('projects:read-snapshot', (_e, { id } = {}) => {
+  ipcMain.handle('projects:read-snapshot', (_e, { id,expectedEpoch } = {}) => {
+    requireExpectedEpoch(expectedEpoch);
     requireProject('work.read','work.manage');
     // 读取一个项目里适合上传的文本文件（<=8MB/个，总计<=24MB）
     const rid=safeProjectId(id);requireExistingProject(rid);const root=projectDir(rid);
@@ -996,48 +1048,88 @@ function registerIpc() {
 
   // ---- engine ----
   ipcMain.handle('engine:status', () => currentEngineStatus());
-  ipcMain.handle('engine:start', async (_e, { projectId, instruction } = {}) => {
+  ipcMain.handle('engine:start', async (_e, { projectId, instruction, requestId,expectedEpoch } = {}) => {
+    if(expectedEpoch!=null&&expectedEpoch!==sessionEpoch)return {ok:false,code:'session_changed',error:'登录会话已变更，已停止操作。'};
     if(!signedIn('ai.use')||!signedIn('work.manage'))return aiDenied();
     if(cloudModelCatalog.source==='unavailable')return {ok:false,code:'models_unavailable',error:'尚未取得云端模型权限配置，刷新模型后重试。'};
+    if(engineStartOperation||refreshingModels||hermesRuntime?.active)return {ok:false,code:'engine_busy',error:'阿飞正在处理上一个创作任务，请稍等。'};
+    const op={epoch:sessionEpoch,projectId,requestId:typeof requestId==='string'&&requestId.length<=120?requestId:null,cancelled:false};
+    engineStartOperation=op;
+    const current=()=>engineStartOperation===op&&!op.cancelled&&op.epoch===sessionEpoch&&signedIn('ai.use')&&signedIn('work.manage');
+    const stopped=()=>({ok:false,code:op.epoch===sessionEpoch?'cancelled':'session_changed',error:'本次创作已停止，请在当前作品中重新发送。'});
     try {
-      const rid = safeProjectId(projectId);
-      const meta = readMeta(rid);
-      if (!meta) return { ok: false, error: '项目不存在或已被删除' };
+      const rid=safeProjectId(projectId),meta=requireExistingProject(rid),source=classroomSource(meta);
+      const desired=source?.meetingId??null;
+      const real=isRealProviderMode(effectiveModelConfig().mode);
+      if(source)await validateProjectClassroom(source,op.epoch,{needsQuota:real});
+      if(!current())return stopped();
+      const changed=runtimeMeetingId!==desired;runtimeMeetingId=desired;
+      // 模型的 URL 在启动时写入配置，因此课堂切换必须结束旧网关；
+      // 每个真实模型工具续轮自然走同一条严格服务端课堂路径。
+      if(changed&&real){
+        const r=await restartRuntimePipeline();
+        if(!r.ok||!current())return stopped();
+        if(pipelinePromise)await pipelinePromise;
+        if(!current())return stopped();
+        if(source)await validateProjectClassroom(source,op.epoch,{needsQuota:true});
+        if(!current())return stopped();
+      }
       if (!hermesRuntime) {
-        const s = currentEngineStatus();
-        return { ok: false, code: 'runtime_not_ready', error: s.error || '本机 Hermes 运行环境还在准备中，请稍候再试。' };
+        const s=currentEngineStatus();
+        return {ok:false,code:'runtime_not_ready',error:s.error||'本机 Hermes 运行环境还在准备中，请稍候再试。'};
       }
       const runtime=hermesRuntime,epoch=sessionEpoch;
+      // 不接受启动中途的模型替换或错误的旧网关配置。
+      if(runtimeSignature(effectiveModelConfig())!==appliedModelSignature)return {ok:false,code:'runtime_not_ready',error:'课堂网关尚未就绪，请稍候重试。'};
       const workdir=assertCleanTree(activeAccount,projectDir(rid));
-      const result=await runtime.submit({projectId:rid,projectPath:workdir,title:meta.title,text:instruction});
-      if(epoch!==sessionEpoch||runtime!==hermesRuntime||!signedIn('ai.use')||!signedIn('work.manage')){
+      const result=await runtime.submit({projectId:rid,projectPath:workdir,title:meta.title,text:instruction,shouldContinue:()=>current()&&runtime===hermesRuntime});
+      if(!current()||epoch!==sessionEpoch||runtime!==hermesRuntime){
         if(result?.taskId)runtime.interrupt(result.taskId).catch(()=>{});
-        return {ok:false,code:'session_changed',error:'会话已变更，旧创作任务已停止。'};
+        return stopped();
       }
       return result;
-    } catch (e) { return { ok: false, error: e.message }; }
+    } catch(e) {return current()?{ok:false,code:e.code||'engine_error',error:e.message}:stopped();}
+    finally{if(engineStartOperation===op)engineStartOperation=null;}
   });
-  ipcMain.handle('engine:cancel', async (_e,{taskId}={})=>{
-    if(!signedIn('ai.use')||!signedIn('work.manage')||typeof taskId!=='string'||!taskId||hermesRuntime?.active?.taskId!==taskId)return {ok:true,ignored:true};
+  ipcMain.handle('engine:cancel', async (_e,{taskId,requestId,expectedEpoch}={})=>{
+    if(expectedEpoch!=null&&expectedEpoch!==sessionEpoch)return {ok:true,ignored:true};
+    if(!signedIn('ai.use')||!signedIn('work.manage'))return aiDenied();
+    const op=engineStartOperation;
+    if(op&&op.epoch===sessionEpoch&&op.requestId&&requestId===op.requestId){
+      op.cancelled=true;
+      const active=hermesRuntime?.active;
+      if(active&&active.projectId===op.projectId&&(!taskId||taskId===active.taskId))return hermesRuntime.interrupt(active.taskId);
+      return {ok:true};
+    }
+    if(!taskId||!hermesRuntime?.active||hermesRuntime.active.taskId!==taskId)return {ok:true,ignored:true};
     return hermesRuntime.interrupt(taskId);
   });
   ipcMain.handle('engine:restart', async () => {
-    try { const epoch=sessionEpoch;await refreshCloudModelCatalog();if(epoch!==sessionEpoch)return changedSession();return await restartRuntimePipeline(); } catch (e) { return { ok: false, error: String(e?.message || e) }; }
+    if(engineStartOperation||hermesRuntime?.active)return {ok:false,code:'engine_busy',error:'请先停止正在进行的创作。'};
+    try {
+      const epoch=sessionEpoch;await refreshCloudModelCatalog();
+      if(epoch!==sessionEpoch)return changedSession();
+      if(engineStartOperation||hermesRuntime?.active)return {ok:false,code:'engine_busy',error:'请先停止正在进行的创作。'};
+      // 恢复网关不启动创作。即使之前的严格课堂路由已经结束，也可以恢复个人空闲网关。
+      runtimeMeetingId=null;return await restartRuntimePipeline();
+    } catch (e) { return { ok: false, error: String(e?.message || e) }; }
   });
   ipcMain.handle('engine:set-model', async (_e, { modelId } = {}) => {
     if(!signedIn('ai.use'))return aiDenied();
     const epoch=sessionEpoch;
     try {
       if (typeof modelId !== 'string' || !MODEL_ID_RE.test(modelId)) return { ok: false, code: 'invalid_model', error: '模型标识不正确。' };
-      if (hermesRuntime?.active) return { ok: false, code: 'engine_busy', error: '阿飞正在创作作品，请等它完成或先停止，再切换模型。' };
+      if (engineStartOperation||hermesRuntime?.active) return { ok: false, code: 'engine_busy', error: '阿飞正在创作作品，请等它完成或先停止，再切换模型。' };
       await refreshCloudModelCatalog();
       if(epoch!==sessionEpoch)return changedSession();
       if(!signedIn('ai.use'))return aiDenied();
+      if(engineStartOperation||hermesRuntime?.active)return {ok:false,code:'engine_busy',error:'请先停止正在进行的创作。'};
       if(cloudModelCatalog.source==='unavailable')return {ok:false,code:'models_unavailable',error:'无法确认云端模型权限配置，请稍后重试。'};
       const option = cloudModelCatalog.models.find(m => m.id === modelId);
       if (!option) return { ok: false, code: 'model_unavailable', error: '这个模型当前不可用，请刷新模型列表或检查管理后台配置。' };
       if (option.demo && isRealProviderMode(cloudModelCatalog.mode) && !cloudModelCatalog.allow_demo_fallback) return { ok: false, code: 'demo_disabled', error: `平台管理员未开放离线演示模型，请选择 ${REAL_PROVIDER_LABELS[cloudModelCatalog.mode]} 模型。` };
       const previous = preferredModelId;
+      runtimeMeetingId=null;
       preferredModelId = modelId;
       savePreferredModel(modelId);
       try { await applyModelRouting({ forceRestart: true }); }
@@ -1054,10 +1146,11 @@ function registerIpc() {
       if (typeof thinking !== 'boolean') return { ok: false, code: 'invalid_reasoning', error: '思考开关参数不正确。' };
       const selectedEffort = typeof effort === 'string' ? effort.trim().toLowerCase() : '';
       if (!REASONING_EFFORTS.includes(selectedEffort)) return { ok: false, code: 'invalid_reasoning', error: '推理强度不可用，请选择 最小、低、中、高 或 最高。' };
-      if (hermesRuntime?.active) return { ok: false, code: 'engine_busy', error: '阿飞正在创作作品，请等它完成或先停止，再修改思考设置。' };
+      if (engineStartOperation||hermesRuntime?.active) return { ok: false, code: 'engine_busy', error: '阿飞正在创作作品，请等它完成或先停止，再修改思考设置。' };
       await refreshCloudModelCatalog();
       if(epoch!==sessionEpoch)return changedSession();
       if(!signedIn('ai.use'))return aiDenied();
+      if(engineStartOperation||hermesRuntime?.active)return {ok:false,code:'engine_busy',error:'请先停止正在进行的创作。'};
       const current = effectiveModelConfig();
       if (current.mode !== 'deepseek' || !current.supportsReasoning) return { ok: false, code: 'reasoning_unavailable', error: '当前模型不支持思考设置。' };
       const upstream = current.upstreamModel;
@@ -1066,6 +1159,7 @@ function registerIpc() {
       if (current.reasoning?.thinking === next.thinking && current.reasoning?.effort === next.effort) {
         return { ok: true, reasoning: next, supportsReasoning: true, restarted: false };
       }
+      runtimeMeetingId=null;
       reasoningPreferences = { ...reasoningPreferences, [upstream]: next };
       saveReasoningPreferences();
       try { await applyModelRouting({ forceRestart: true }); }
@@ -1083,13 +1177,15 @@ function registerIpc() {
     if(!signedIn('ai.use'))return aiDenied();
     const epoch=sessionEpoch;
     try {
-      if (hermesRuntime?.active) return { ok: false, code: 'engine_busy', error: '阿飞正在创作作品，请等它完成或先停止，再刷新模型。' };
+      if (engineStartOperation||hermesRuntime?.active) return { ok: false, code: 'engine_busy', error: '阿飞正在创作作品，请等它完成或先停止，再刷新模型。' };
       if (refreshingModels) return { ok: false, code: 'models_busy', error: '正在更新模型配置，请稍候。' };
       refreshingModels = true;
       await refreshCloudModelCatalog();
       if(epoch!==sessionEpoch)return changedSession();
       if(!signedIn('ai.use'))return aiDenied();
       if(cloudModelCatalog.source==='unavailable')return {ok:false,code:'models_unavailable',error:'尚未取得云端模型权限配置，请稍后重试。'};
+      if(engineStartOperation||hermesRuntime?.active)return {ok:false,code:'engine_busy',error:'请先停止正在进行的创作。'};
+      runtimeMeetingId=null;
       const beforeSig = appliedModelSignature;
       const nextCfg = effectiveModelConfig();
       const nextSig = runtimeSignature(nextCfg);

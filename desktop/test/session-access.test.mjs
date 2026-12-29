@@ -63,3 +63,8 @@ test('教师专属工作台和课堂入口严格按角色与已验证能力开�
   assert.equal(desktopAccess(normalizeSession(server('teacher',['class.read','course.read','meeting.read']))).teacherClassroom,true);
   const deny=desktopAccess(normalizeSession(server('teacher',[])));assert.equal(deny.teacherPrep,false);assert.equal(deny.teacherClassroom,false);
 });
+test('学生课堂入口只对已验证学生且 meeting.read 开放，包括课堂交接令牌',()=>{
+  const s=desktopAccess(normalizeSession(server('student',['meeting.read','work.manage'])));assert.equal(s.studentClassroom,true);
+  assert.equal(desktopAccess(normalizeSession(server('student',['class.read','work.manage']))).studentClassroom,false);
+  for(const role of ['teacher','org_admin','platform_admin'])assert.equal(desktopAccess(normalizeSession(server(role,['meeting.read','work.manage']))).studentClassroom,false);
+});

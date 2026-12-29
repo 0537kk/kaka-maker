@@ -55,7 +55,7 @@ CREATE TABLE IF NOT EXISTS billing_packages (id INTEGER PRIMARY KEY AUTOINCREMEN
 CREATE TABLE IF NOT EXISTS student_orders (id INTEGER PRIMARY KEY AUTOINCREMENT, org_id INTEGER, student_id INTEGER, package_id INTEGER, kind TEXT DEFAULT 'package', months INTEGER DEFAULT 1, amount REAL DEFAULT 0, status TEXT DEFAULT 'draft', scope_json TEXT DEFAULT '{}', note TEXT, created_at TEXT DEFAULT (datetime('now')), activated_at TEXT);
 CREATE TABLE IF NOT EXISTS recharge_orders (id INTEGER PRIMARY KEY AUTOINCREMENT, org_id INTEGER, user_id INTEGER, amount REAL DEFAULT 0, points INTEGER DEFAULT 0, status TEXT DEFAULT 'pending', pay_method TEXT DEFAULT 'wechat', channel TEXT DEFAULT 'mock', out_trade_no TEXT, created_at TEXT DEFAULT (datetime('now')), paid_at TEXT);
 CREATE TABLE IF NOT EXISTS works (
-  id INTEGER PRIMARY KEY AUTOINCREMENT, org_id INTEGER, user_id INTEGER, class_id INTEGER, project_id TEXT, title TEXT NOT NULL, kind TEXT DEFAULT 'web', description TEXT, cover TEXT,
+  id INTEGER PRIMARY KEY AUTOINCREMENT, org_id INTEGER, user_id INTEGER, class_id INTEGER, meeting_id INTEGER, project_id TEXT, title TEXT NOT NULL, kind TEXT DEFAULT 'web', description TEXT, cover TEXT,
   status TEXT DEFAULT 'draft', current_revision_id INTEGER, published_revision_id INTEGER, views INTEGER DEFAULT 0,
   created_at TEXT DEFAULT (datetime('now')), updated_at TEXT, published_at TEXT, takedown_reason TEXT
 );

@@ -61,7 +61,7 @@ function migrateRbac(db) {
   db.exec('BEGIN IMMEDIATE');
   try {
     const version = Number(db.prepare('PRAGMA user_version').get().user_version);
-    if (version > 1) throw new Error('数据库版本超出当前服务端支持范围');
+    if (version > 2) throw new Error('数据库版本超出当前服务端支持范围');
     db.exec(fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8'));
     if (version === 0) {
       const columns = new Set(db.prepare('PRAGMA table_info(handoffs)').all().map(c => c.name));
@@ -70,6 +70,24 @@ function migrateRbac(db) {
       const issues = rbacIntegrityIssues(db);
       if (issues.length) throw new Error('RBAC integrity preflight failed: ' + issues.map(i => i.relationship + '=' + i.count).join(', ') + '；请先核查备份并人工确认归属');
       db.exec('PRAGMA user_version = 1');
+    }
+    if (version < 2) {
+      // Version 2: explicit classroom work ownership. Legacy class-only works stay unbound.
+      const columns = new Set(db.prepare('PRAGMA table_info(works)').all().map(c => c.name));
+      if (!columns.has('meeting_id')) db.exec('ALTER TABLE works ADD COLUMN meeting_id INTEGER');
+      const bad = Number(db.prepare(`SELECT COUNT(*) AS n FROM works w
+        LEFT JOIN meetings m ON m.id=w.meeting_id
+        LEFT JOIN classes c ON c.id=w.class_id
+        LEFT JOIN users u ON u.id=w.user_id
+        LEFT JOIN orgs o ON o.id=w.org_id
+        LEFT JOIN meeting_members mm ON mm.meeting_id=w.meeting_id AND mm.user_id=w.user_id
+        WHERE w.meeting_id IS NOT NULL AND (
+          m.id IS NULL OR c.id IS NULL OR u.id IS NULL OR o.id IS NULL OR mm.user_id IS NULL
+          OR m.org_id IS NOT w.org_id OR m.class_id IS NOT w.class_id
+          OR c.org_id IS NOT w.org_id OR u.org_id IS NOT w.org_id)`).get().n);
+      if (bad) throw new Error('Classroom work integrity preflight failed: works_meeting=' + bad + '；请先核查备份并人工确认归属');
+      db.exec('CREATE INDEX IF NOT EXISTS idx_works_org_meeting ON works(org_id, meeting_id, user_id)');
+      db.exec('PRAGMA user_version = 2');
     }
     db.exec('COMMIT');
   } catch (err) {

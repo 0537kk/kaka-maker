@@ -10,15 +10,17 @@ import Courses from './pages/Courses.jsx';
 import Hackathon from './pages/Hackathon.jsx';
 import TeacherPrep from './pages/TeacherPrep.jsx';
 import TeacherClassroom from './pages/TeacherClassroom.jsx';
+import StudentClassroom from './pages/StudentClassroom.jsx';
 
 const NAV = [
+  { key: 'studentClassroom', label: '我的课堂', icon: 'book' },
   { key: 'teacherPrep', label: '教师工作台', icon: 'users' },
   { key: 'teacherClassroom', label: '课堂管理', icon: 'clock' },
   { key: 'community', label: '作品社区', icon: 'community' },
   { key: 'hackathon', label: '黑客松', icon: 'rocket' },
   { key: 'courses', label: '课程中心', icon: 'book' },
 ];
-const PAGE_META = { teacherPrep: '教师工作台', teacherClassroom: '课堂管理', workspace: '创意工坊', community: '作品社区', hackathon: '黑客松', courses: '课程中心' };
+const PAGE_META = { studentClassroom:'我的课堂', teacherPrep: '教师工作台', teacherClassroom: '课堂管理', workspace: '创意工坊', community: '作品社区', hackathon: '黑客松', courses: '课程中心' };
 const PROVIDER_LABELS = { deepseek: 'DeepSeek', doubao: '豆包' };
 const isCloudModel = (engine) => ['deepseek', 'doubao'].includes(engine?.mode) && engine?.demo !== true;
 const providerLabel = (engine) => PROVIDER_LABELS[engine?.provider || engine?.mode] || '云端';
@@ -206,6 +208,21 @@ export default function App() {
     toastTimer.current = setTimeout(() => setToast(null), 4200);
   }
 
+  async function createClassroomWork({meetingId,draft,title}={}) {
+    const before=sessionRef.current;
+    const a=desktopAccess(before);
+    if(!a.studentClassroom||!a.workspace)throw new Error('当前账号没有课堂创作权限。');
+    const id=Number(meetingId);
+    if(!Number.isSafeInteger(id)||id<1)throw new Error('课堂编号无效，请重新加入。');
+    const created=await k.projects.create({title,meetingId:id,expectedEpoch:before.epoch??undefined});
+    const after=sessionRef.current;
+    if(!after||after.user?.id!==before.user?.id||after.org?.id!==before.org?.id||after.epoch!==before.epoch)throw new Error('登录会话已变更，已停止课堂创作。');
+    if(!created?.meta?.id)throw new Error('未能创建课堂作品，请刷新课堂状态。');
+    setOpenRequest({id:created.meta.id,nonce:Date.now(),draft:typeof draft==='string'?draft:''});
+    setPage('workspace');
+    return created;
+  }
+
   async function logout() {
     if (!window.confirm('退出当前账号吗？本机上的作品不会丢失，下次登录还能继续。')) return;
     resetSession();
@@ -300,6 +317,7 @@ export default function App() {
           {access.workspace&&<div className="km-workspace-holder" style={{display:activePage==='workspace'?'flex':'none'}}>
             <Workspace key={String(sessionId)+':'+String(sessionEpoch)} session={session} access={access} user={user} notify={notify} engine={engine} onModelChange={setEngine} onOpenCommunity={access.community?()=>setPage('community'):null} onProjectsChange={(list,cid)=>{setProjects(list);setCurrentId(cid);}} newSessionNonce={newSessionNonce} openRequest={openRequest}/>
           </div>}
+          {activePage==='studentClassroom'&&access.studentClassroom&&<div className="km-legacy-page"><StudentClassroom key={`${sessionId}:${sessionEpoch}`} session={session} notify={notify} onCreateClassroomWork={access.workspace?createClassroomWork:null}/></div>}
           {activePage==='teacherPrep'&&access.teacherPrep&&<div className="km-legacy-page"><TeacherPrep key={`${sessionId}:${sessionEpoch}`} session={session} notify={notify} onOpenClassroom={access.teacherClassroom?(selection)=>{setClassroomSelection({...selection,nonce:Date.now()});setPage('teacherClassroom');}:null}/></div>}
           {activePage==='teacherClassroom'&&access.teacherClassroom&&<div className="km-legacy-page"><TeacherClassroom key={`${sessionId}:${sessionEpoch}:${classroomSelection?.nonce||0}`} session={session} notify={notify} initialSelection={classroomSelection}/></div>}
           {activePage==='community'&&access.community&&<div className="km-legacy-page"><Community notify={notify} canCreate={access.workspace}/></div>}

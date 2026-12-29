@@ -3,6 +3,7 @@ import { Icon } from '../components/Icons.jsx';
 import Mascot from '../components/Mascot.jsx';
 import { cloudRequest, k } from '../cloud.js';
 import { canUseWork } from '../session-access.mjs';
+import {classroomSyncFields,workMatchesClassroom,initialDraftFor,requestProjectMedia,requestWorkspaceCloud} from '../classroom-work.mjs';
 
 const GREETING_PROMPTS = [
   { text: '帮我做一个贪吃蛇', prompt: '做一个贪吃蛇大冒险游戏，名字叫「贪吃蛇大冒险」' },
@@ -87,6 +88,8 @@ export default function Workspace({ user, session, access, notify, engine, onMod
   const rightScrollRef = useRef(null);
   const prevNewNonce = useRef(newSessionNonce);
   const prevOpenNonce = useRef(0);
+  const openRequestRef=useRef(openRequest);openRequestRef.current=openRequest;
+  const syncLockRef=useRef(false);
   const mountedRef = useRef(true);
   const handleRunEventRef = useRef(null);
   const runRef = useRef(null);
@@ -139,7 +142,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
       mediaSeqRef.current+=1;
       const run = runningRef.current;
       runningRef.current = null;
-      k.engine.cancel({ taskId: run?.taskId }).catch(() => {});
+      k.engine.cancel({ taskId: run?.taskId,requestId:run?.requestId,expectedEpoch:session?.epoch }).catch(() => {});
       const scriptRun = runRef.current;
       if (isRunBusy(scriptRun)) k.projects.stopRun({ runId: scriptRun.runId }).catch(() => {});
     };
@@ -161,10 +164,12 @@ export default function Workspace({ user, session, access, notify, engine, onMod
     (async () => {
       try {
         let list = await k.projects.list();
-        if (!list.length) { await k.projects.create({ title: '新会话' }); list = await k.projects.list(); }
+        if (!list.length&&!openRequestRef.current?.id&&!openSeqRef.current) { await k.projects.create({ title: '新会话' }); list = await k.projects.list(); }
         if (!alive) return;
+        // 显式打开请求（尤其课堂创建）优先，首载不得晚到并覆盖新项目草稿。
+        if(openRequestRef.current?.id||openSeqRef.current){await refreshProjectList();return;}
         setProjects(list);
-        await openProject(list[0].id, true);
+        if(list.length)await openProject(list[0].id, true);
       } catch (e) { if (alive) setLoadError(e.message || '本地工作区加载失败'); }
       finally { if (alive) setLoading(false); }
     })();
@@ -207,7 +212,9 @@ export default function Workspace({ user, session, access, notify, engine, onMod
   useEffect(() => {
     if (openRequest?.nonce && openRequest.nonce !== prevOpenNonce.current) {
       prevOpenNonce.current = openRequest.nonce;
-      if (openRequest.id && openRequest.id !== currentIdRef.current) openProject(openRequest.id);
+      if (openRequest.id && (openRequest.id !== currentIdRef.current || typeof openRequest.draft==='string')) {
+        openProject(openRequest.id,false,openRequest).then(()=>refreshProjectList()).catch(()=>{});
+      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openRequest?.nonce]);
@@ -228,7 +235,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
   }
 
   async function persistCloud(pid, patch) {
-    const updatedMeta = await k.projects.setCloud({ id: pid, ...patch });
+    const updatedMeta = await k.projects.setCloud({ id: pid, ...patch,expectedEpoch:session?.epoch });
     const cur = projectRef.current;
     if (cur && cur.meta.id === pid) setCurrentProject({ ...cur, meta: { ...cur.meta, ...updatedMeta } });
     await refreshProjectList();
@@ -240,10 +247,10 @@ export default function Workspace({ user, session, access, notify, engine, onMod
     if(!access.workRead){setBindingAccess(old=>({...old,[pid]:'denied'}));return false;}
     setBindingAccess(old=>({...old,[pid]:'checking'}));
     try {
-      const r=await cloudRequest(`/api/org/cloud/works/${meta.cloudWorkId}`);
+      const r=await requestWorkspaceCloud(k,`/api/org/cloud/works/${meta.cloudWorkId}`,{expectedEpoch:session?.epoch});
       const w=r.data||{};
       if(!mountedRef.current)return false;
-      if(!canUseWork(session,w)||Number(w.id)!==Number(meta.cloudWorkId)){
+      if(!canUseWork(session,w)||Number(w.id)!==Number(meta.cloudWorkId)||!workMatchesClassroom(meta,w)){
         setBindingAccess(old=>({...old,[pid]:'denied'}));return false;
       }
       const statusMap={draft:'synced',published:'published',taken_down:'taken_down'};
@@ -266,7 +273,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
     const partial = liveRef.current.trim();
     runningRef.current = null;
     setRunning(null); setStatusText(''); setToolInfo(null); setLiveAssistantText('');
-    k.engine.cancel({ taskId: run.taskId }).catch(() => {});
+    k.engine.cancel({ taskId: run.taskId,requestId:run.requestId,expectedEpoch:session?.epoch }).catch(() => {});
     if (partial) commitAssistant(run.projectId, partial, { interrupted: true, modelLabel: run.modelLabel || modelShort });
     if (!silent) notify('已让阿飞停下来啦，想继续时再告诉我就好', 'info');
   }
@@ -494,7 +501,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
     if (!mediaTool || mediaBusy) return;
     const seq = mediaSeqRef.current;
     const prompt = mediaPrompt.trim();
-    const pid = currentIdRef.current;
+    const pid = projectRef.current?.meta?.id;
     if (!mediaReady) { setMediaError(`管理员尚未给 ${mediaTool.slot} 绑定豆包真实模型，请先在模型配置中启用`); return; }
     if (!prompt) { setMediaError('请先填写生成内容'); return; }
     if (!pid) { setMediaError('请先打开一个作品'); return; }
@@ -502,7 +509,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
     try {
       let info;
       if (mediaTool.kind === 'video') {
-        const res = await cloudRequest('/api/org/ai/video-generate', { method: 'POST', body: { prompt, model: mediaTool.slot } });
+        const res = await requestProjectMedia(k,'/api/org/ai/video-generate',pid,{prompt,model:mediaTool.slot},session?.epoch);
         const task = res?.data || {};
         info = task;
         if (task.status === 'succeeded' && task.url) {
@@ -515,7 +522,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
             await new Promise((resolve) => setTimeout(resolve, 3000));
             if (seq !== mediaSeqRef.current) return;
             try {
-              const polled = await cloudRequest(`/api/org/ai/video-generate/${encodeURIComponent(task.task_id)}`);
+              const polled = await requestWorkspaceCloud(k,`/api/org/ai/video-generate/${encodeURIComponent(task.task_id)}`,{expectedEpoch:session?.epoch});
               finalTask = polled?.data || {};
               lastError = '';
             } catch (e) {
@@ -538,16 +545,18 @@ export default function Workspace({ user, session, access, notify, engine, onMod
             if (i === 359) throw new Error(lastError || '等待视频生成超时。任务可能仍在处理中，请稍后查看积分明细');
           }
         }
-        setMediaStatus('视频已生成，正在保存到作品素材…');
+        if(seq!==mediaSeqRef.current)return;
+      setMediaStatus('视频已生成，正在保存到作品素材…');
       } else {
         const endpoint = mediaTool.kind === 'image' ? '/api/org/ai/image-generate' : '/api/org/ai/audio-generate';
-        const res = await cloudRequest(endpoint, { method: 'POST', body: { prompt, model: mediaTool.slot } });
+        const res = await requestProjectMedia(k,endpoint,pid,{prompt,model:mediaTool.slot},session?.epoch);
         info = res?.data || {};
         if (!info.url) throw new Error('上游没有返回可保存的媒体数据，请查看积分明细是否已退回');
+        if(seq!==mediaSeqRef.current)return;
         setMediaStatus('内容已生成，正在保存到作品素材…');
       }
       if (seq !== mediaSeqRef.current) return;
-      const saved = await k.projects.saveMedia({ id: pid, kind: mediaTool.kind, url: info.url });
+      const saved = await k.projects.saveMedia({ id: pid, kind: mediaTool.kind, url: info.url,expectedEpoch:session?.epoch });
       if (seq !== mediaSeqRef.current) return;
       await refreshFiles(pid);
       if (seq !== mediaSeqRef.current) return;
@@ -583,32 +592,36 @@ export default function Workspace({ user, session, access, notify, engine, onMod
     } catch { /* ignore */ }
   }
 
-  async function openProject(id, initial = false) {
+  async function openProject(id, initial = false, request=null) {
+    const seq=++openSeqRef.current;
+    const current=()=>mountedRef.current&&seq===openSeqRef.current;
+    // 切换作品后，旧媒体对话框/轮询不再作用于新作品。
+    mediaSeqRef.current++;setMediaTool(null);setMediaBusy(false);
     if (runningRef.current) await stopActive(true);
     if (isRunBusy(runRef.current)) {
       const oldRun = runRef.current;
       updateRun(oldRun.runId, { status: 'stopping', stopping: true });
       try { await k.projects.stopRun({ runId: oldRun.runId }); } catch { /* ignore */ }
     }
-    const seq = ++openSeqRef.current;
+    if(!current())return;
     currentIdRef.current = id;
     setCurrentId(id); setOpening(true); setLoadError('');
     try {
-      const data = await k.projects.get({ id });
-      if (seq !== openSeqRef.current) return;
+      const data = await k.projects.get({ id,expectedEpoch:session?.epoch });
+      if (!current()) return;
       if (!data.meta) throw new Error('项目不存在');
       data.messages = Array.isArray(data.messages) ? data.messages : [];
       data.files = Array.isArray(data.files) ? data.files : [];
       setCurrentProject(data);
       const preferredFile = data.files.some((f) => f.path === 'index.html') ? 'index.html' : (data.files.find((f) => isTextFilePath(f.path))?.path || data.files[0]?.path || null);
       resetRunState();
-      setStage('chat'); setDraft(''); setSelectedFile(preferredFile);
+      setStage('chat'); setDraft(initialDraftFor(id,request)); setSelectedFile(preferredFile);
       setCode(''); setCodeDirty(false); codeDirtyRef.current = false; setCodeStale(false); setCodeError(''); setPreviewVersion((v) => v + 1);
       setPlusOpen(false); setModelOpen(false);
       if (data.meta.cloudWorkId) reconcileCloud(data.meta, id);
     } catch (e) {
-      if (seq === openSeqRef.current) { setLoadError(e.message || '项目加载失败'); setCurrentProject(null); }
-    } finally { if (seq === openSeqRef.current) setOpening(false); if (initial) setLoading(false); }
+      if (current()) { setLoadError(e.message || '项目加载失败'); setCurrentProject(null); }
+    } finally { if(current()){setOpening(false);if(initial)setLoading(false);} }
   }
 
   handleEventRef.current = (evt) => {
@@ -683,18 +696,19 @@ export default function Workspace({ user, session, access, notify, engine, onMod
     setCurrentProject(withUser);
     k.projects.saveMessages({ id: pid, messages: withUser.messages }).catch(() => {});
     if (typeof instructionArg !== 'string' || instructionArg === draft.trim()) setDraft('');
-    const run = { projectId: pid, taskId: null, sessionId: null, instruction: text, modelLabel: modelShort };
+    const run = { projectId: pid, requestId:'request-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2), taskId: null, sessionId: null, instruction: text, modelLabel: modelShort };
     runningRef.current = run; setRunning({ projectId: pid, taskId: null });
     setStatusText('阿飞正在思考…'); setToolInfo(null); setLiveAssistantText(''); setStage('chat'); setPlusOpen(false); setModelOpen(false);
     let res;
-    try { res = await k.engine.start({ projectId: pid, instruction: text }); }
+    try { res = await k.engine.start({ projectId: pid, instruction: text,requestId:run.requestId,expectedEpoch:session?.epoch }); }
     catch (e) { res = { ok: false, error: e.message || '本机 Hermes 引擎没有响应' }; }
     if (runningRef.current !== run) { if (res?.ok && res.taskId) k.engine.cancel({ taskId: res.taskId }).catch(() => {}); return; }
     if (!res || !res.ok) {
       const msg = res?.error || 'Hermes 引擎暂时不可用，请稍后再试。';
       runningRef.current = null; setRunning(null); setStatusText(''); setToolInfo(null);
       commitAssistant(pid, `⚠️ 哎呀，阿飞现在开不了工：${msg}`, { error: true, modelLabel: run.modelLabel || modelShort });
-      notify('Hermes 引擎没有成功响应', 'error'); return;
+      if(cur.meta.classroom&&['meeting_unavailable','meeting_ended','meeting_cap_reached','meeting_usage_unknown','not_in_class','not_joined','invalid_classroom'].includes(res?.code))setDraft(text);
+      notify(msg, 'error'); return;
     }
     run.taskId = res.taskId; run.sessionId = res.sessionId || null;
     run.modelLabel = res.modelLabel || modelShort;
@@ -707,8 +721,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
       const c = await k.projects.create({ title: '新会话' });
       await refreshProjectList();
       await openProject(c.meta.id);
-      setStage('chat'); setDraft('');
-      setTimeout(() => textareaRef.current?.focus(), 80);
+      if(mountedRef.current&&currentIdRef.current===c.meta.id)setTimeout(() => textareaRef.current?.focus(), 80);
     } catch (e) { notify('创建失败：' + (e.message || '未知错误'), 'error'); }
   }
 
@@ -728,21 +741,23 @@ export default function Workspace({ user, session, access, notify, engine, onMod
 
   async function syncToCloud() {
     if(!access.workManage){notify('当前账号没有同步作品权限。','error');return;}
-    if (syncing) return;
+    if (syncLockRef.current) return;
     const cur = projectRef.current; if (!cur) return;
     if (runningRef.current) { notify('等阿飞写完再同步吧，或者先点「停止」', 'info'); return; }
     if (cur.meta.cloudStatus === 'taken_down') { notify('这个作品已被平台下架，暂时不能同步', 'error'); return; }
     if (!(cur.files || []).some((f) => f.path === 'index.html')) { notify('还没有作品文件，先和阿飞一起做一个吧', 'info'); return; }
-    setSyncing(true);
+    syncLockRef.current=true;setSyncing(true);
     try {
       if(cur.meta.cloudWorkId && !await reconcileCloud(cur.meta,cur.meta.id))throw new Error('当前账号无法修改此云端绑定，请确认作品归属。');
-      const snapshot = await k.projects.readSnapshot({ id: cur.meta.id });
+      const snapshot = await k.projects.readSnapshot({ id: cur.meta.id,expectedEpoch:session?.epoch });
       if (!snapshot.some((f) => f.path === 'index.html')) throw new Error('没有找到 index.html');
       const title = cur.meta.title || '我的创意作品';
-      const worksRes = await cloudRequest('/api/org/cloud/works', { method: 'POST', body: { project_id: cur.meta.id, title, kind: 'web', ...(cur.meta.cloudWorkId ? {} : { description: '在咔咔创客里和阿飞一起完成的创意网页作品。' }) } });
+      const worksRes = await requestWorkspaceCloud(k,'/api/org/cloud/works', { method: 'POST',expectedEpoch:session?.epoch, body: { project_id: cur.meta.id, title, kind: 'web', ...classroomSyncFields(cur.meta), ...(cur.meta.cloudWorkId ? {} : { description: '在咔咔创客里和阿飞一起完成的创意网页作品。' }) } });
       if(!canUseWork(session,worksRes.data)||(cur.meta.cloudWorkId&&Number(worksRes.data.id)!==Number(cur.meta.cloudWorkId)))throw new Error('服务器没有确认当前账号是作品所有者。');
+      if(!workMatchesClassroom(cur.meta,worksRes.data))throw new Error('服务器未确认课堂作品来源一致，已停止上传文件。');
+      if(!mountedRef.current)return;
       const workId = worksRes.data.id;
-      const revRes = await cloudRequest(`/api/org/cloud/works/${workId}/revisions`, { method: 'POST', body: { files: snapshot.map((f) => ({ path: f.path, content: f.content, encoding: 'utf8' })), note: `来自本机项目《${cur.meta.title}》` } });
+      const revRes = await requestWorkspaceCloud(k,`/api/org/cloud/works/${workId}/revisions`, { method: 'POST',expectedEpoch:session?.epoch, body: { files: snapshot.map((f) => ({ path: f.path, content: f.content, encoding: 'utf8' })), note: `来自本机项目《${cur.meta.title}》` } });
       const number = revRes.revision?.number ?? revRes.data?.current_revision?.number ?? 0;
       const statusMap = { draft: 'synced', published: 'published', taken_down: 'taken_down' };
       await persistCloud(cur.meta.id, { cloudWorkId: workId, cloudRevision: number, cloudPublishedRevision: revRes.data?.published_revision?.number ?? null, cloudStatus: statusMap[revRes.data?.status] || 'synced' });
@@ -751,7 +766,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
     } catch (e) {
       if (e.code === 'work_taken_down') await persistCloud(cur.meta.id, { cloudStatus: 'taken_down' }).catch(() => {});
       notify(`同步失败：${e.message}`, 'error');
-    } finally { setSyncing(false); }
+    } finally { syncLockRef.current=false;if(mountedRef.current)setSyncing(false); }
   }
 
   async function publish() {
@@ -762,7 +777,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
     setPublishing(true);
     try {
       if(!await reconcileCloud(cur.meta,cur.meta.id))throw new Error('服务器未确认当前账号可以发布该作品。');
-      const r = await cloudRequest(`/api/org/cloud/works/${cur.meta.cloudWorkId}/publish`, { method: 'POST', body: {} });
+      const r = await requestWorkspaceCloud(k,`/api/org/cloud/works/${cur.meta.cloudWorkId}/publish`, { method: 'POST',expectedEpoch:session?.epoch, body: {} });
       const pubNo = r.data?.published_revision?.number ?? cur.meta.cloudRevision;
       await persistCloud(cur.meta.id, { cloudStatus: 'published', cloudPublishedRevision: pubNo, cloudRevision: r.data?.current_revision?.number ?? cur.meta.cloudRevision });
       notify(`已发布到机构作品社区（r${pubNo}）🎉`, 'success');
@@ -779,7 +794,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
     setPublishing(true);
     try {
       if(!await reconcileCloud(cur.meta,cur.meta.id))throw new Error('服务器未确认当前账号可以撤回该作品。');
-      await cloudRequest(`/api/org/cloud/works/${cur.meta.cloudWorkId}/unpublish`, { method: 'POST', body: {} });
+      await requestWorkspaceCloud(k,`/api/org/cloud/works/${cur.meta.cloudWorkId}/unpublish`, { method: 'POST',expectedEpoch:session?.epoch, body: {} });
       await persistCloud(cur.meta.id, { cloudStatus: 'synced', cloudPublishedRevision: null });
       notify('已从社区撤回，现在只有云端草稿啦', 'success');
     } catch (e) { notify(`撤回失败：${e.message}`, 'error'); }
@@ -873,6 +888,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
         <div className="km-docbar">
           <div className="km-doc-id">
             <span className="km-doc-name" title={meta.title}>{meta.title || '新会话'}</span>
+            {meta.classroom&&<span className="km-cloud-pill synced" aria-label="课堂作品来源" title={meta.classroom.title}>课堂作品 · {meta.classroom.className}</span>}
             {(meta.cloudWorkId || cloudStatus !== 'local') && <span className={`km-cloud-pill ${STATUS_META[cloudStatus] || 'local'}`}><i />{statusLabel}</span>}
             {runningHere && <span className="km-working"><span className="km-spin" />阿飞正在创作</span>}
           </div>
@@ -1115,6 +1131,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
           <div className="km-cloud-card">
             <div className="km-cloud-head"><div className="km-cloud-title"><span className={`km-cloud-icon ${STATUS_META[cloudStatus] || 'local'}`}><Icon name="cloud" size={15} /></span><div><b>云空间</b><small>{meta.cloudWorkId ? `云端作品 #${meta.cloudWorkId}` : '还没有同步'}</small></div></div><span className={`km-cloud-pill ${STATUS_META[cloudStatus] || 'local'}`}><i />{statusLabel}</span></div>
             <p className="km-cloud-desc">{cloudStatus === 'local' ? '作品先安心保存在这台电脑。同步到云端 = 做一份云端备份；发布到社区 = 让机构的同学也能试玩。' : isPublished ? (newerPublished ? `社区正在展示 r${pubRev}；本机最新 r${curRev} 还没有发布。同步并发布新版本后，社区才会更新。` : `机构作品社区正在展示 r${pubRev}。新同学打开就能直接试玩这个已发布版本。`) : cloudStatus === 'taken_down' ? '这个作品已被平台下架，暂时不能同步或发布。可以在「作品社区」查看其他作品，或联系机构管理员。' : `云端草稿 r${curRev} 已保存，但还没有发布到社区。只有作品作者可管理文件；教师按任教班级查看教学作品，机构管理员可监管作品信息。`}</p>
+            {meta.classroom&&<div className="km-cloud-warn"><Icon name="book" size={14}/><span>课堂作品 · {meta.classroom.title}（{meta.classroom.className}）。同步后仅授权任教老师可查看教学作品。下课后仍可本机编辑；有效班级成员可以补同步，课堂 AI 不会自动切为个人计费。{activeIsDemo?'本地演示不联网，不消耗云端课堂次数。':''}</span></div>}
             {meta.cloudWorkId&&!bindingAllowed&&<div className="km-cloud-warn"><Icon name="lock" size={14}/>{statusLabel}。不会自动解绑或改为当前账号的云端作品。</div>}
             {cloudStatus === 'taken_down' && <div className="km-cloud-warn"><Icon name="alert" size={14} />平台已下架，暂不能同步/发布</div>}
             <div className="km-cloud-revs"><div><small>本机最新</small><b>{curRev ? `r${curRev}` : '—'}</b></div><div><small>社区展示</small><b>{isPublished && pubRev ? `r${pubRev}` : '未发布'}</b></div><div><small>数据位置</small><b>{isPublished ? '云端 + 本机' : curRev ? '云端 + 本机' : '仅本机'}</b></div></div>

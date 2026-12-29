@@ -92,6 +92,11 @@ export default async function aiRoutes(app, { db }) {
     if (!row(db, 'SELECT 1 AS ok FROM meeting_members WHERE meeting_id = ? AND user_id = ?', [m.id, req.user.id])) throw new HttpError(403, '请先加入课堂', 'not_joined');
     const cls=row(db,'SELECT * FROM classes WHERE id=? AND org_id=? AND status=?',[m.class_id,orgOf(req),'active']);
     if(!cls) throw new HttpError(403,'班级已不可用','forbidden');
+    // 真实课时不可见时停止课堂AI，严格课堂URL不接受无课时的历史占位记录。
+    if(m.lesson_id!=null||req.params?.meetingId!==undefined){
+      const course=row(db,`SELECT c.source,c.org_id,c.status,c.plaza_status,l.status AS lesson_status FROM lessons l JOIN course_series c ON c.id=l.series_id WHERE l.id=?`,[m.lesson_id]);
+      if(!course||course.lesson_status!=='published'||course.status!=='published'||!(course.source==='official'||course.source==='school'&&Number(course.org_id)===orgOf(req)||['school','plaza'].includes(course.source)&&course.plaza_status==='approved'))throw new HttpError(403,'该课堂课时已不可见','course_unavailable');
+    }
     if(req.user.role==='teacher'&&Number(cls.teacher_id)!==Number(req.user.id))throw new HttpError(403,'无权使用他班课堂','forbidden');
     if (req.user.role === 'student') {
       if(!row(db,'SELECT 1 AS ok FROM class_members WHERE class_id=? AND user_id=?',[m.class_id,req.user.id]))throw new HttpError(403,'你不在该班级','not_in_class');
@@ -112,11 +117,20 @@ export default async function aiRoutes(app, { db }) {
     if(req.user.role==='student'){
       const active=rows(db,`SELECT m.id FROM meetings m JOIN classes c ON c.id=m.class_id AND c.org_id=m.org_id AND c.status='active'
         JOIN meeting_members mm ON mm.meeting_id=m.id JOIN class_members cm ON cm.class_id=c.id AND cm.user_id=mm.user_id
-        WHERE m.org_id=? AND mm.user_id=? AND m.state='live' ORDER BY m.id DESC`,[orgOf(req),req.user.id]);
+        WHERE m.org_id=? AND mm.user_id=? AND m.state='live' ORDER BY m.started_at DESC,m.id DESC`,[orgOf(req),req.user.id]);
       if(active.length&&provided&&Number(body.meeting_id)!==active[0].id)throw new HttpError(403,'当前课堂已确定，不能切换计费课堂','forbidden');
       if(active.length)return checkMeeting(active[0].id,req);
     }
     return provided?checkMeeting(Number(body.meeting_id),req):null;
+  };
+
+  // URL绑定课堂供 Hermes 工具续轮使用；即使后续请求不带 meeting_id，也不能退回个人计费。
+  const classroomRouteBody=(req,body={})=>{
+    if(req.params?.meetingId===undefined)return body;
+    const value=String(req.params.meetingId),id=Number(value);
+    if(!/^[1-9]\d*$/.test(value)||!Number.isSafeInteger(id))throw new HttpError(400,'课堂编号不正确','invalid_meeting');
+    if(body.meeting_id!=null&&Number(body.meeting_id)!==id)throw new HttpError(403,'请求课堂与网关课堂不一致','forbidden');
+    return {...body,meeting_id:id};
   };
 
   app.get('/api/org/ai/models', { preHandler: orgAny }, async (req) => {
@@ -132,11 +146,14 @@ export default async function aiRoutes(app, { db }) {
     return { data: runtimeConfigForClient(db) };
   });
 
-  app.get('/api/org/ai/hermes/v1/models', { preHandler: orgAny }, async (req) => {
+  const hermesModels=async req=>{
     orgOf(req);
-    const cfg = runtimeConfigForClient(db);
-    return { object: 'list', data: cfg.models.map(m => ({ id: m.id, object: 'model', owned_by: m.demo ? 'kaka-local' : m.provider })) };
-  });
+    if(req.params?.meetingId!==undefined)contextMeeting(req,classroomRouteBody(req));
+    const cfg=runtimeConfigForClient(db);
+    return {object:'list',data:cfg.models.map(m=>({id:m.id,object:'model',owned_by:m.demo?'kaka-local':m.provider}))};
+  };
+  app.get('/api/org/ai/hermes/v1/models',{preHandler:orgAny},hermesModels);
+  app.get('/api/org/ai/hermes/meetings/:meetingId/v1/models',{preHandler:orgAny},hermesModels);
 
   app.post('/api/org/ai/chat', { preHandler: orgAny }, async (req) => {
     const orgId = orgOf(req); const b = req.body || {};
@@ -220,10 +237,12 @@ export default async function aiRoutes(app, { db }) {
   // ---------- Hermes Agent 的真实模型代理（OpenAI Chat Completions 兼容） ----------
   // Hermes 的 model provider=custom/base_url 指向这里，Authorization 是它登录时拿到的云端令牌。
   // 上游地址、API Key 和真实供应商的响应细节不离开云端；返回的只包括模型输出与用量。
-  app.post('/api/org/ai/hermes/v1/chat/completions', { preHandler: orgAny }, async (req, reply) => {
-    const orgId = orgOf(req);
-    const body = (req.body && typeof req.body === 'object') ? req.body : {};
-    const rt = getActiveRuntime(db);
+  const hermesChat=async (req,reply)=>{
+    const orgId=orgOf(req);
+    const body=classroomRouteBody(req,(req.body&&typeof req.body==='object')?req.body:{});
+    // 在查供应商或请求上游之前就确认严格课堂；旧接口保持兼容。
+    const boundMeeting=req.params?.meetingId!==undefined?contextMeeting(req,body):null;
+    const rt=getActiveRuntime(db);
     if (!rt.active) {
       return reply.code(503).send({ error: { message: rt.reason === 'not_configured' ? '真实模型尚未配置：请平台管理员在管理后台填写供应商 API Key 并启用。' : '真实模型当前不可用，请联系平台管理员检查供应商配置。', type: 'provider_unavailable', code: 'provider_not_configured' } });
     }
@@ -235,7 +254,7 @@ export default async function aiRoutes(app, { db }) {
     if (!modelRow) return reply.code(400).send({ error: { message: '模型不存在或未启用', type: 'invalid_request_error', code: 'model_not_found' } });
     const messages=Array.isArray(body.messages)?body.messages:null;
     if(!messages||!messages.length||messages.length>60)return reply.code(400).send({error:{message:'messages 不能为空或超过60条',type:'invalid_request_error',code:'invalid_messages'}});
-    const meeting=contextMeeting(req,body);
+    const meeting=boundMeeting||contextMeeting(req,body);
     const maxOut=maxOutput(body);
     const inputHint=roughTokens(JSON.stringify(messages));
     const toolHint=body.tools?roughTokens(JSON.stringify(body.tools)):0;
@@ -328,7 +347,9 @@ export default async function aiRoutes(app, { db }) {
     settle(inTok,outTok,{stream:true,aborted,tool_call_chars:toolArgs.length});
     return reply;
     } finally { release(); }
-  });
+  };
+  app.post('/api/org/ai/hermes/v1/chat/completions',{preHandler:orgAny},hermesChat);
+  app.post('/api/org/ai/hermes/meetings/:meetingId/v1/chat/completions',{preHandler:orgAny},hermesChat);
 
   app.post('/api/org/ai/image-generate', { preHandler: orgAny }, async (req) => {
     const orgId = orgOf(req); const b = req.body || {};
