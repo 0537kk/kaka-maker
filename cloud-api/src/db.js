@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const DATA_DIR = process.env.KAKA_DATA_DIR || path.resolve(__dirname, '..', 'data');
 export const CLOUD_DIR = path.join(DATA_DIR, 'cloud');
-export const CURRENT_SCHEMA_VERSION = 19;
+export const CURRENT_SCHEMA_VERSION = 20;
 
 export function openDb(dbPath = process.env.KAKA_DB || path.join(DATA_DIR, 'kaka.sqlite')) {
   fs.mkdirSync(path.dirname(dbPath), { recursive: true });
@@ -252,6 +252,16 @@ function migrateRbac(db) {
       // Legacy scope rows/settings remain intact and are interpreted
       // conservatively at runtime. Never infer prior traffic or counters.
       db.exec('PRAGMA user_version = 19');
+    }
+    if(version<20){
+      // Legacy accounts remain unchanged. Do not invent TOTP enrollment,
+      // password-change obligations or persistent login failures.
+      for(const table of ['login_failure_buckets','auth_mfa_accounts','auth_mfa_enrollments','auth_mfa_recovery_codes','auth_mfa_challenges']){
+        if(Number(db.prepare('SELECT COUNT(*) n FROM '+table).get().n)>0)throw new Error('认证安全迁移发现未核对的历史凭证：'+table);
+      }
+      const columns=new Set(db.prepare('PRAGMA table_info(users)').all().map(c=>c.name));
+      if(!columns.has('must_change_password'))db.exec('ALTER TABLE users ADD COLUMN must_change_password INTEGER NOT NULL DEFAULT 0 CHECK(must_change_password IN (0,1))');
+      db.exec('PRAGMA user_version = 20');
     }
     db.exec('COMMIT');
   } catch (err) {

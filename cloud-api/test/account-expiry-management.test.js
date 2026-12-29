@@ -16,8 +16,8 @@ async function fixture(t) {
  const db=openDb(':memory:');let seq=0;
  const org=(name)=>insertRow(db,'orgs',{name,code:name,seats_teacher:2,seats_student:1});
  const a=org('Fixture A'),b=org('Fixture B');
- const candidate=(role,org_id,status='active')=>({phone:'1399010'+String(++seq).padStart(4,'0'),name:'Expiry fixture '+seq,role,org_id,status});
- const user=(role,org_id,status='active')=>insertRow(db,'users',{...candidate(role,org_id,status),password_hash:'synthetic fixture'});
+ const candidate=(role,org_id,status='active')=>({phone:'1399010'+String(++seq).padStart(4,'0'),name:'Expiry fixture '+seq,role,org_id,status,password:'Synthetic-Temp-Pw!2026'});
+ const user=(role,org_id,status='active')=>insertRow(db,'users',{...(({password,...fields})=>fields)(candidate(role,org_id,status)),password_hash:'synthetic fixture'});
  const platform=user('platform_admin',null),otherPlatform=user('platform_admin',null),manager=user('org_admin',a),foreignManager=user('org_admin',b),teacher=user('teacher',a),student=user('student',a),foreignStudent=user('student',b);
  const app=await buildApp({db});t.after(async()=>{await app.close();db.close()});
  const get=id=>row(db,'SELECT * FROM users WHERE id=?',[id]);
@@ -57,7 +57,7 @@ test('all normal CRUD and dedicated platform admin creation paths store independ
  const orgCreated=data(await f.req(f.manager,'POST','/api/org/accounts',{...f.candidate('teacher',f.a,'disabled'),account_expires_at:FUTURE}),201);assert.equal(orgCreated.account_expires_at,FUTURE);
  const pa=data(await f.req(f.platform,'POST','/api/admin/users',{...f.candidate('platform_admin',null),account_expires_at:FUTURE}),201);assert.equal(pa.account_expires_at,FUTURE);
  const oa=data(await f.req(f.platform,'POST','/api/admin/orgs/'+f.a+'/admins',{...f.candidate('org_admin',f.a),account_expires_at:FUTURE}),201);assert.equal(oa.account_expires_at,FUTURE);
- const quick=f.candidate('org_admin',null),newOrg=data(await f.req(f.platform,'POST','/api/admin/orgs',{name:'New org fixture',admin_phone:quick.phone,admin_name:quick.name,admin_account_expires_at:FUTURE}),201);
+ const quick=f.candidate('org_admin',null),newOrg=data(await f.req(f.platform,'POST','/api/admin/orgs',{name:'New org fixture',admin_phone:quick.phone,admin_name:quick.name,admin_password:'Synthetic-Temp-Pw!2026',admin_account_expires_at:FUTURE}),201);
  assert.equal(row(f.db,'SELECT account_expires_at FROM users WHERE org_id=? AND role=?',[newOrg.id,'org_admin']).account_expires_at,FUTURE);
  const unlimited=data(await f.req(f.platform,'POST','/api/admin/users',f.candidate('org_admin',f.a)),201);assert.equal(unlimited.account_expires_at,null);
  assert.equal(data(await f.req(f.platform,'GET','/api/admin/users/'+created.id)).account_expires_at,FUTURE);

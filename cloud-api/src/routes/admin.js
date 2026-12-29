@@ -3,6 +3,7 @@ import { rows, row, run, tx, now, insertRow, updateRow, parseJson, addPoints } f
 import { guard, hashPassword, publicUser, validNewPassword } from '../auth.js';
 import { ROLE_PERMISSIONS, ACCOUNT_STATUSES, ORG_STATUSES, auditAction } from '../permissions.js';
 import { HttpError, registerCrud, boolInt } from '../crud.js';
+import {retireAuthTickets} from '../auth-mfa.js';
 import { publicProviderConfig, saveProviderConfig, saveModelBinding, testProviderConnection, discoverProviderModels, ensureProvider, validateCodePrice } from '../ai-provider.js';
 
 import {publicAsrConfig,saveAsrConfig} from '../asr-service.js';
@@ -18,7 +19,7 @@ export default async function adminRoutes(app, { db }) {
   const admin = guard(db, ['platform_admin'], 'platform.manage');
   ensureProvider(db);
   const passwordHash = (supplied) => {
-    const password = supplied === undefined && process.env.NODE_ENV !== 'production' ? '123456' : supplied;
+    const password = supplied;
     if (!validNewPassword(password)) throw new HttpError(400, '请设置符合安全要求的密码', 'weak_password');
     return hashPassword(password);
   };
@@ -102,7 +103,7 @@ export default async function adminRoutes(app, { db }) {
         const adminPhone = req.body?.admin_phone;
         if (adminPhone) {
           if (row(db, 'SELECT id FROM users WHERE phone = ?', [adminPhone])) throw new HttpError(409, '管理员手机号已存在', 'phone_taken');
-          const aid=insertRow(db, 'users', { phone: adminPhone, name: req.body?.admin_name || `${org.name} 管理员`, role: 'org_admin', org_id: org.id, password_hash: passwordHash(req.body?.admin_password), status: 'active', account_expires_at:Object.hasOwn(req.body||{},'admin_account_expires_at')?normalizeAccountExpiry(req.body.admin_account_expires_at):null, created_at: now() });
+          const aid=insertRow(db, 'users', { phone: adminPhone, name: req.body?.admin_name || `${org.name} 管理员`, role: 'org_admin', org_id: org.id, password_hash: passwordHash(req.body?.admin_password), must_change_password:1, status: 'active', account_expires_at:Object.hasOwn(req.body||{},'admin_account_expires_at')?normalizeAccountExpiry(req.body.admin_account_expires_at):null, created_at: now() });
           auditAction(db,req,{action:'account.create',target_type:'user',target_id:aid,org_id:org.id,detail:{role:'org_admin'}});
         }
         auditAction(db,req,{action:'org.create',target_type:'org',target_id:org.id,org_id:org.id});
@@ -144,7 +145,7 @@ export default async function adminRoutes(app, { db }) {
     const id=tx(db,()=>{
       validatePhone(phone);
       const expiry=Object.hasOwn(req.body||{},'account_expires_at')?normalizeAccountExpiry(req.body.account_expires_at):null;
-      const candidate={phone,name:name || `${org.name} 管理员`,role:'org_admin',org_id:org.id,status:'active',account_expires_at:expiry,password_hash:passwordHash(password),created_at:now()};
+      const candidate={phone,name:name || `${org.name} 管理员`,role:'org_admin',org_id:org.id,status:'active',account_expires_at:expiry,password_hash:passwordHash(password),must_change_password:1,created_at:now()};
       validateAccount(candidate);
       const id=insertRow(db,'users',candidate);
       auditAction(db,req,{action:'account.create',target_type:'user',target_id:id,org_id:org.id,detail:{role:'org_admin'}});
@@ -190,7 +191,7 @@ export default async function adminRoutes(app, { db }) {
         validatePackageAccountFields(db,b,data,null,data.org_id);
         validateAccount(data);
         assertAccountSeatChange(db,null,data);
-        data.password_hash=passwordHash(b.password); data.created_at=now();
+        data.password_hash=passwordHash(b.password);data.must_change_password=1;data.created_at=now();
         if (data.status==='deleted') data.deleted_at=now();
         return data;
       },
@@ -218,7 +219,7 @@ export default async function adminRoutes(app, { db }) {
           }
         }
         assertAccountSeatChange(db,existing,next);
-        if (req.body?.password!==undefined) data.password_hash=passwordHash(req.body.password);
+        if (req.body?.password!==undefined){data.password_hash=passwordHash(req.body.password);data.must_change_password=1;}
         if (data.password_hash!==undefined || changedOrg || changedRole || next.status!==existing.status || next.phone!==existing.phone || next.account_expires_at!==existing.account_expires_at) data.token_version=Number(existing.token_version||0)+1;
         if (next.status==='deleted' && existing.status!=='deleted') data.deleted_at=now();
         else if (next.status!=='deleted' && existing.status==='deleted') data.deleted_at=null;
@@ -227,12 +228,14 @@ export default async function adminRoutes(app, { db }) {
       beforeDelete(existing,req) {
         assertAdminPreserved(existing,{...existing,status:'deleted'},req);
         run(db,'UPDATE users SET token_version=token_version+1 WHERE id=?',[existing.id]);
+        retireAuthTickets(db,existing.id);
       },
       afterCreate(created,req) {
         auditAction(db,req,{action:'account.create',target_type:'user',target_id:created.id,org_id:created.org_id,detail:{role:created.role,status:created.status}});
       },
       afterUpdate(updated,req,previous) {
         const retired=retireAccountExpiryCredentials(db,previous,updated,req.user.id);
+        if(Number(updated.token_version||0)!==Number(previous.token_version||0))retireAuthTickets(db,updated.id);
         auditAction(db,req,{action:'account.update',target_type:'user',target_id:updated.id,org_id:updated.org_id,detail:{previous_role:previous.role,role:updated.role,previous_org:previous.org_id,org:updated.org_id,previous_status:previous.status,status:updated.status,credentials_changed:req.body?.password!==undefined,package_changed:updated.package_id!==previous.package_id||updated.package_expire_at!==previous.package_expire_at,...retired}});
       },
       afterDelete(existing,req) {

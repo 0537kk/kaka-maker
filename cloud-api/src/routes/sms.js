@@ -3,6 +3,7 @@
 import {row,run,tx,insertRow} from '../db.js';
 import {guard,verifyPassword,hashPassword,validNewPassword} from '../auth.js';
 import {identityError,auditAction} from '../permissions.js';
+import {retireAuthTickets} from '../auth-mfa.js';
 import {HttpError} from '../crud.js';
 import {smsConfig,publicSmsStatus,SMS_LIMITS,SMS_EXPIRES,smsDigest,smsOtpDigest,safeOtpEqual,randomOtp,randomChallenge,deliverTencentSms,sameSmsConfig} from '../sms-service.js';
 const BODY_LIMIT=4096,PHONE=/^1\d{10}$/,CODE=/^\d{6}$/,CHALLENGE=/^[a-f0-9]{32}$/;
@@ -160,9 +161,10 @@ export function registerSmsRoutes(app,db){
     run(db,'UPDATE users SET phone=?,token_version=token_version+1 WHERE id=?',[phone,u.id]);
     auditAction(db,{user:u},{action:'auth.phone.bind',target_type:'user',target_id:u.id});
    }else{
-    run(db,'UPDATE users SET password_hash=?,token_version=token_version+1 WHERE id=?',[hashPassword(b.new_password),u.id]);
+    run(db,'UPDATE users SET password_hash=?,must_change_password=0,token_version=token_version+1 WHERE id=?',[hashPassword(b.new_password),u.id]);
     auditAction(db,{user:u},{action:'auth.password.reset',target_type:'user',target_id:u.id});
    }
+   retireAuthTickets(db,u.id);
    // A successful password/phone mutation invalidates all earlier challenges
    // for the account, including another purpose or recipient.
    run(db,"UPDATE sms_challenges SET status='superseded',code_digest=NULL,updated_ms=? WHERE account_id=? AND status IN ('pending','sent')",[at,u.id]);

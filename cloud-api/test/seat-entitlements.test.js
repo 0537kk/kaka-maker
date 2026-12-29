@@ -9,8 +9,8 @@ async function fixture(t) {
   let seq=0;
   const org=(name,teacher,student,extra={})=>insertRow(db,'orgs',{name,code:name,seats_teacher:teacher,seats_student:student,...extra});
   const a=org('Fixture A',1,1),b=org('Fixture B',1,0),c=org('Fixture C',3,3);
-  const candidate=(role,org_id,status='active')=>({phone:'1399000'+String(++seq).padStart(4,'0'),name:'Seat fixture '+seq,role,org_id,status});
-  const user=(role,org_id,status='active')=>insertRow(db,'users',{...candidate(role,org_id,status),password_hash:'synthetic fixture'});
+  const candidate=(role,org_id,status='active')=>({phone:'1399000'+String(++seq).padStart(4,'0'),name:'Seat fixture '+seq,role,org_id,status,password:'Synthetic-Temp-Pw!2026'});
+  const user=(role,org_id,status='active')=>insertRow(db,'users',{...(({password,...fields})=>fields)(candidate(role,org_id,status)),password_hash:'synthetic fixture'});
   const platform=user('platform_admin',null),manager=user('org_admin',a),otherManager=user('org_admin',b),teacher=user('teacher',a),student=user('student',a),foreignTeacher=user('teacher',b),freeTeacher=user('teacher',c);
   const app=await buildApp({db});
   t.after(async()=>{await app.close();db.close();});

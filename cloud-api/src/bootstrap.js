@@ -22,7 +22,7 @@ export function prepareInitialUsers(db, cloudDir, { env = process.env } = {}) {
   if (!name || name.length > 100) throw new Error('总管理员姓名格式不合法');
   const id = tx(db, () => {
     if (Number(row(db,'SELECT COUNT(*) AS n FROM users').n)) throw new Error('已有账号，拒绝重复初始化');
-    return insertRow(db,'users',{phone,name,role:'platform_admin',org_id:null,status:'active',password_hash:hashPassword(password),token_version:0,created_at:now()});
+    return insertRow(db,'users',{phone,name,role:'platform_admin',org_id:null,status:'active',password_hash:hashPassword(password),token_version:0,must_change_password:1,created_at:now()});
   });
   return { seeded:false,bootstrapped:true,user_id:id };
 }

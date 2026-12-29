@@ -38,10 +38,10 @@ test('真实主进程：MCP固定握手/list/call、实时禁用、跨项目/课
  class Runtime{constructor(){this.active=null;}async start(){}async shutdown(){}status(){return {state:'ready',ready:true};}}
  const stub={app:{isPackaged:false,setName(){},setPath(){},getVersion(){return '1.0.0'},getPath(){return dir;},whenReady(){return {then(){}}},on(){}},ipcMain:{handle:(n,f)=>handlers.set(n,f)},protocol:{registerSchemesAsPrivileged(){},handle(){}},safeStorage:{isEncryptionAvailable(){return false;}},shell:{openPath:async()=>''}};
  const context={meeting:{id:33,org_id:9,class_id:12,lesson_id:18,state:'live',title:'课堂'},class:{id:12,org_id:9,name:'班'},lesson:{id:18,title:'课'},my_usage:{used:3,cap:3,remaining:0}};
- const ctx=vm.createContext({require:n=>n==='electron'?stub:n==='./hermes-runtime.cjs'?{HermesRuntime:Runtime}:require(n),__dirname:path.dirname(mainPath),__filename:mainPath,process:{...process,env:{KAKA_USER_DATA:dir,KAKA_NO_KEYCHAIN:'1',KAKA_CLOUD_API:'http://fixture.invalid'},resourcesPath:dir},console,Buffer,URL,TextEncoder,TextDecoder,Response,Headers,AbortSignal,AbortController,setTimeout,clearTimeout,
+ const ctx=vm.createContext({require:n=>n==='electron'?stub:n==='./hermes-runtime.cjs'?{HermesRuntime:Runtime}:require(n),__dirname:path.dirname(mainPath),__filename:mainPath,process:{...process,env:{KAKA_USER_DATA:dir,KAKA_NO_KEYCHAIN:'1',KAKA_CLOUD_API:'https://fixture.invalid'},resourcesPath:dir},console,Buffer,URL,TextEncoder,TextDecoder,Response,Headers,AbortSignal,AbortController,setTimeout,clearTimeout,
  fetch:async(url,opts)=>{
    const p=new URL(url).pathname,b=opts.body?JSON.parse(opts.body):null;
-   assert.equal(new URL(url).origin,'http://fixture.invalid');requests.push({p,b,headers:opts.headers});
+   assert.equal(new URL(url).origin,'https://fixture.invalid');requests.push({p,b,headers:opts.headers});
    if(p==='/api/auth/login')return Response.json({token:'fake-testing-token-123456789'});
    if(p==='/api/auth/me')return Response.json({user:user(),org:{id:9,status:'active'},capabilities:user().capabilities});
    if(p==='/api/auth/logout')return Response.json({ok:true});

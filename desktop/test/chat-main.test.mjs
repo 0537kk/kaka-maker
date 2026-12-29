@@ -28,7 +28,7 @@ test('真实主进程与chat归档核心：当前hash/激活代际/独占锁/安
   async interrupt(){this.active=null;return {ok:true};}
  }
  const electron={app:{isPackaged:false,setName(){},setPath(){},getVersion(){return '1'},getPath(){return dir;},whenReady(){return {then(){}}},on(){}},ipcMain:{handle:(n,f)=>handlers.set(n,f)},protocol:{registerSchemesAsPrivileged(){},handle(){}},safeStorage:{isEncryptionAvailable(){return false;}},shell:{openPath:async()=>''}};
- const ctx=vm.createContext({require:n=>n==='electron'?electron:n==='./hermes-runtime.cjs'?{HermesRuntime:Runtime}:req(n),__dirname:path.dirname(mainPath),__filename:mainPath,process:{...process,env:{KAKA_USER_DATA:dir,KAKA_NO_KEYCHAIN:'1',KAKA_CLOUD_API:'http://fixture.invalid'},resourcesPath:dir},console,Buffer,URL,TextEncoder,TextDecoder,Response,Headers,AbortSignal,AbortController,setTimeout,clearTimeout,
+ const ctx=vm.createContext({require:n=>n==='electron'?electron:n==='./hermes-runtime.cjs'?{HermesRuntime:Runtime}:req(n),__dirname:path.dirname(mainPath),__filename:mainPath,process:{...process,env:{KAKA_USER_DATA:dir,KAKA_NO_KEYCHAIN:'1',KAKA_CLOUD_API:'https://fixture.invalid'},resourcesPath:dir},console,Buffer,URL,TextEncoder,TextDecoder,Response,Headers,AbortSignal,AbortController,setTimeout,clearTimeout,
  fetch:async(url,opts)=>{const p=new URL(url).pathname;requests.push({p,method:opts.method});
   if(p==='/api/auth/login')return Response.json({token:'fixture-only-token'});
   if(p==='/api/auth/me')return Response.json({user:user(),org:{id:9,status:'active'},capabilities:user().capabilities});
@@ -105,7 +105,7 @@ test('真实主进程与chat归档核心：当前hash/激活代际/独占锁/安
      const fs=require('node:fs'),path=require('node:path');
      const {accountStorage}=require(${JSON.stringify(req.resolve('./account-storage.cjs'))});
      const {startNewChat}=require(${JSON.stringify(req.resolve('./chat-archives.cjs'))});
-     const storage=accountStorage(${JSON.stringify(dir)},'http://fixture.invalid',${JSON.stringify(user())},{id:9,status:'active'});
+     const storage=accountStorage(${JSON.stringify(dir)},'https://fixture.invalid',${JSON.stringify(user())},{id:9,status:'active'});
      const rename=fs.renameSync;fs.renameSync=(src,dst,...args)=>{const r=rename(src,dst,...args);if(path.basename(dst)==='.pending')process.exit(72);return r;};
      startNewChat(storage,${JSON.stringify(p)},{label:'遗留归档',expectedCurrentHash:${JSON.stringify(saved.currentHash)}});
    `;

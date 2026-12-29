@@ -12,6 +12,10 @@ contextBridge.exposeInMainWorld('kaka', {
   },
   auth: {
     login: invoke('auth:login'),
+    continueChallenge:invoke('auth:continue-challenge'),
+    cancelChallenge:invoke('auth:cancel-challenge'),
+    changePassword:invoke('auth:change-password'),
+    revokeSessions:invoke('auth:revoke-sessions'),
     demoStatus:invoke('auth:demo-status'),
     recoveryStatus:invoke('auth:recovery-status'),
     sendResetCode:invoke('auth:send-reset-code'),

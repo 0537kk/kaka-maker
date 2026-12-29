@@ -393,7 +393,7 @@ export function CrudPage({
 }
 
 /* ---------------- 应用外壳 ---------------- */
-export function AppShell({ nav, children }) {
+export function AppShell({ nav, children, onAccountSecurity }) {
   const { user, logout } = useAuthSafe();
   const loc = useLocation();
   const [open, setOpen] = useState(false);
@@ -445,6 +445,7 @@ export function AppShell({ nav, children }) {
             <div className="topbar-title">{best?.label || brand.product_name}<span className="muted" style={{ fontWeight: 400 }}> / {user?.role === 'platform_admin' ? '平台管理端' : '机构工作台'}</span></div>
           </div>
           <div className="topbar-right">
+            {onAccountSecurity&&<Button variant="outline" size="sm" onClick={onAccountSecurity}>账号安全</Button>}
             <span className="env-pill">离线演示环境</span>
             <span>{new Date().toLocaleDateString('zh-CN', { month: 'long', day: 'numeric', weekday: 'short' })}</span>
           </div>

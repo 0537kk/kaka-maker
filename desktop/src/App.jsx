@@ -6,6 +6,7 @@ import Mascot from './components/Mascot.jsx';
 import { k, ROLE_LABEL } from './cloud.js';
 import { normalizeSession, desktopAccess, sessionFailure, firstPage, accountSessionMessage } from './session-access.mjs';
 import LoginScreen from './pages/LoginScreen.jsx';
+import AccountSecurityForm from './pages/AccountSecurityForm.jsx';
 import Workspace from './pages/Workspace.jsx';
 import Community from './pages/Community.jsx';
 import Courses from './pages/Courses.jsx';
@@ -103,6 +104,7 @@ export default function App() {
   const [classroomSelection,setClassroomSelection]=useState(null);
   const [toast, setToast] = useState(null);
   const [aboutOpen, setAboutOpen] = useState(false);
+  const [accountSecurityOpen,setAccountSecurityOpen]=useState(false);
   const [projects, setProjects] = useState([]);
   const [currentId, setCurrentId] = useState(null);
   const [newSessionNonce, setNewSessionNonce] = useState(0);
@@ -111,12 +113,12 @@ export default function App() {
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const toastTimer = useRef(null);
   function resetSession(message='') {
-    sessionRef.current=null;setSession(null);setAuthNotice(message);setInfo(old=>old?{...old,paths:{...old.paths,projects:null}}:old);setPage('workspace');setClassroomSelection(null);setProjects([]);setCurrentId(null);setOpenRequest(null);setNewSessionNonce(0);setUserMenuOpen(false);setAboutOpen(false);setToast(null);
+    sessionRef.current=null;setSession(null);setAuthNotice(message);setInfo(old=>old?{...old,paths:{...old.paths,projects:null}}:old);setPage('workspace');setClassroomSelection(null);setProjects([]);setCurrentId(null);setOpenRequest(null);setNewSessionNonce(0);setUserMenuOpen(false);setAboutOpen(false);setAccountSecurityOpen(false);setToast(null);
   }
   function adoptSession(reply,{login=false}={}) {
     const next=normalizeSession(reply);
     if(!next)return false;
-    const previous=sessionRef.current;if(previous&&(previous.epoch!==next.epoch||previous.user?.id!==next.user?.id||previous.org?.id!==next.org?.id))setAboutOpen(false);
+    const previous=sessionRef.current;if(previous&&(previous.epoch!==next.epoch||previous.user?.id!==next.user?.id||previous.org?.id!==next.org?.id)){setAboutOpen(false);setAccountSecurityOpen(false);}
     sessionRef.current=next;setSession(next);setAuthNotice('');
     if(reply.storage)setInfo(old=>old?{...old,paths:{...old.paths,projects:reply.storage.projects||null},legacy_projects_pending:Boolean(reply.storage.legacy_projects_pending)}:old);
     if(login){setClassroomSelection(null);setPage(firstPage(desktopAccess(next)));}
@@ -311,6 +313,7 @@ export default function App() {
             <button type="button" className={`km-more-btn ${userMenuOpen ? 'open' : ''}`} title="账号与设置" aria-label="账号与设置" onClick={() => setUserMenuOpen((v) => !v)}><Icon name="dots" size={18} /></button>
             {userMenuOpen && (
               <div className="km-user-menu">
+                {!access.classroomOnly&&<button type="button" onClick={()=>{setUserMenuOpen(false);setAccountSecurityOpen(true);}}><Icon name="lock" size={15}/>账号安全</button>}
                 <button type="button" onClick={openAbout}><Icon name="info" size={15} />关于与更新</button>
                 <button type="button" onClick={logout}><Icon name="logout" size={15} />退出登录</button>
               </div>
@@ -360,6 +363,7 @@ export default function App() {
         </div>
       )}
 
+      {accountSecurityOpen&&<div className="modal-overlay"><div className="about-modal" role="dialog" aria-modal="true" aria-label="账号安全"><h3>账号安全</h3><AccountSecurityForm key={session.epoch+':'+session.user.id} session={session} onCancel={()=>setAccountSecurityOpen(false)} onResult={res=>{if(res.requires_relogin)resetSession('安全操作已完成，请重新登录。');}}/></div></div>}
       {aboutOpen && (
         <div className="modal-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setAboutOpen(false); }}>
           <div className="about-modal" role="dialog" aria-modal="true" aria-label={'关于'+brand.product_name}>

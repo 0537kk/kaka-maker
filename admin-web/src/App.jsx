@@ -1,5 +1,5 @@
 import {brand,brandText,applyBrandTheme} from './brand.js';
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import {
   LayoutDashboard, Building2, Users, BookOpen, Layers, GraduationCap, FolderKanban, FileText, Trophy, Inbox,
@@ -7,7 +7,8 @@ import {
   Globe2, Activity, UserX, Gauge, Store, UserCog, BarChart3, ClipboardCheck, PackageOpen, Sparkles, KeyRound, CircleDollarSign,
   Presentation, MessagesSquare, Network, AlertTriangle, MapPinned, Share2,
 } from 'lucide-react';
-import { AuthContext, api, auth } from './api.js';
+import { AuthContext, api, auth, ApiError } from './api.js';
+import {authStage,secureAuthOrigin,fullSessionResponse,factorPayload,safeAuthError} from './pages/account-security-policy.js';
 import { canAccessRoute, filteredNav, firstAllowedRoute, normalizeSessionUser } from './permissions.js';
 import {guardianSecureTransport} from './pages/guardian-policy.js';
 import {OrgSafetyReports,AdminSafetyReports,SafetyReportSecureRequired} from './pages/SafetyReportsPage.jsx';
@@ -21,6 +22,7 @@ import {OrgInvoices,AdminInvoices} from './pages/InvoicePages.jsx';
 import PermissionAuditPage from './pages/PermissionAuditPage.jsx';
 import { bindAuth, ToastProvider, ConfirmProvider, AppShell, Loading, Button, EmptyState } from './components.jsx';
 import LoginPage from './pages/LoginPage.jsx';
+import AccountSecurityPanel from './pages/AccountSecurityPanel.jsx';
 import {
   OrgHome, OrgAccounts, OrgClasses, OrgClassDetail, OrgBillingPackages, OrgStudentOrders, OrgRecharge,
   OrgTeacherTraining, OrgTrainingDetail, OrgPromoMaterials, OrgHackathon, OrgInbox, OrgMpNotify,
@@ -142,37 +144,97 @@ const NAV_ADMIN = [
   },
 ];
 
-function AuthProvider({ children }) {
-  const [user, setUser] = useState(null);
-  const [ready, setReady] = useState(false);
-  const logout = useCallback(async () => {
-    try { await api('/auth/logout', { method: 'POST' }); } catch { /* 忽略 */ }
-    auth.clear(); setUser(null);
-  }, []);
-  const refresh = useCallback(async () => {
-    if (!auth.token) { setUser(null); setReady(true); return null; }
-    try {
-      const res = await api('/auth/me');
-      const u = normalizeSessionUser(res);
-      setUser(u); return u;
-    } catch { setUser(null); return null; } finally { setReady(true); }
-  }, []);
-  useEffect(() => { refresh(); }, [refresh]);
-  useEffect(() => {
-    const h = () => setUser(null);
-    window.addEventListener('kaka:unauthorized', h);
-    return () => window.removeEventListener('kaka:unauthorized', h);
-  }, []);
-  const login = useCallback(async (account, password) => {
-    const res = await api('/auth/login', { method: 'POST', body: { account, password } });
-    auth.set(res.token);
-    const me = await api('/auth/me');
-    const u = normalizeSessionUser(me);
-    setUser(u); return u;
-  }, []);
-  const value = useMemo(() => ({ user, ready, login, logout, refresh }), [user, ready, login, logout, refresh]);
-  return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
+function AuthProvider({children}){
+ const [user,setUser]=useState(null),[ready,setReady]=useState(false);
+ const generation=useRef(0),pending=useRef(null),transition=useRef(null),logoutDrain=useRef(null);
+ const changed=()=>new ApiError('登录会话已变更，请重新操作。',409,'session_changed');
+ const endSession=useCallback(expected=>{
+   if(typeof expected==='string'&&auth.token&&auth.token!==expected)return;
+   ++generation.current;pending.current=null;transition.current=null;auth.clear();setUser(null);
+ },[]);
+ const logout=useCallback(async()=>{
+   const oldToken=auth.token;endSession();
+   if(oldToken&&secureAuthOrigin()){const drain=api('/auth/logout',{method:'POST',temporaryToken:oldToken,signal:AbortSignal.timeout(5000)}).catch(()=>{});logoutDrain.current=drain;await drain;if(logoutDrain.current===drain)logoutDrain.current=null;}
+ },[endSession]);
+ const refresh=useCallback(async()=>{
+   const token=auth.token,epoch=generation.current;
+   if(!token){setUser(null);setReady(true);return null;}
+   if(!secureAuthOrigin()){endSession(token);auth.notice=safeAuthError('auth_https_required');setReady(true);return null;}
+   try{
+     const res=await api('/auth/me',{expectedToken:token});
+     if(epoch!==generation.current||auth.token!==token)return null;
+     const next=fullSessionResponse(res)?normalizeSessionUser(res):null;
+     if(!next){endSession(token);return null;}
+     setUser(next);return next;
+   }catch{if(epoch===generation.current&&auth.token===token)setUser(null);return null;}
+   finally{setReady(true);}
+ },[endSession]);
+ useEffect(()=>{void refresh();return()=>{++generation.current;pending.current=null;transition.current=null;};},[refresh]);
+ useEffect(()=>{
+   const h=()=>{++generation.current;pending.current=null;transition.current=null;setUser(null);};
+   window.addEventListener('kaka:unauthorized',h);return()=>window.removeEventListener('kaka:unauthorized',h);
+ },[]);
+ const finish=useCallback(async(data,op,previous=null)=>{
+   const stage=authStage(data);
+   const current=()=>generation.current===op;
+   if(!current())throw changed();
+   if(stage.stage!=='authenticated'){
+     if(previous?.kind==='mfa'&&stage.stage!=='password')throw Error('服务器未完成二次验证流程，请重新登录。');
+     const id=previous?.id??op;
+     pending.current={id,operation:op,kind:stage.stage,token:stage.token,expiresAt:Date.now()+stage.expires_in*1000};
+     return {challenge:stage.stage,challengeId:id,expires_in:stage.expires_in};
+   }
+   // Do not place even the purported normal token in shared localStorage
+   // until the server confirms the full authenticated identity.
+   const me=await api('/auth/me',{temporaryToken:stage.token});
+   if(!current())throw changed();
+   const verified=fullSessionResponse(me)?normalizeSessionUser(me):null;
+   if(!verified)throw Error('服务器未确认完整账号身份，请重新登录。');
+   pending.current=null;auth.set(stage.token);setUser(verified);return verified;
+ },[]);
+ const login=useCallback(async(account,password)=>{
+   if(!secureAuthOrigin())throw new ApiError(safeAuthError('auth_https_required'),403,'auth_https_required');
+   const op=++generation.current;pending.current=null;transition.current=op;auth.clear();setUser(null);
+   try{
+     if(logoutDrain.current)await logoutDrain.current;if(generation.current!==op)throw changed();
+     const data=await api('/auth/login',{method:'POST',body:{account,password},temporaryToken:''});
+     if(generation.current!==op)throw changed();
+     return await finish(data,op);
+   }finally{if(transition.current===op)transition.current=null;}
+ },[finish]);
+ const cancelChallenge=useCallback(id=>{
+   const old=pending.current;
+   if(!old||old.id!==id)return false;
+   ++generation.current;pending.current=null;transition.current=null;
+   // Drop this local ticket only. Server logout currently revokes the whole
+   // identity, so calling it for a cancelled ticket could revoke newer sessions.
+   // The discarded opaque ticket expires server-side.
+   return true;
+ },[]);
+ const continueLogin=useCallback(async(id,input)=>{
+   const current=pending.current;
+   if(!current||current.id!==id||generation.current!==current.operation||Date.now()>=current.expiresAt){if(current?.id===id)cancelChallenge(id);throw new ApiError(safeAuthError('challenge_expired'),401,'challenge_expired');}
+   if(transition.current!==null)throw new ApiError('验证正在进行，请等待。',409,'challenge_busy');
+   if(!secureAuthOrigin())throw new ApiError(safeAuthError('auth_https_required'),403,'auth_https_required');
+   const op=current.operation,mfa=current.kind==='mfa';
+   const body=mfa?factorPayload(input?.type,input?.code):{old_password:input?.old_password,new_password:input?.new_password};
+   if(!mfa&&(typeof body.old_password!=='string'||!body.old_password||body.old_password.length>128||typeof body.new_password!=='string'||body.new_password.length<6||body.new_password.length>128||body.old_password===body.new_password))throw Error('请输入当前密码和不同的有效新密码。');
+   transition.current=op;
+   try{
+     const res=await api(mfa?'/auth/mfa/verify':'/auth/password/change',{method:'POST',body,temporaryToken:current.token});
+     if(generation.current!==op||pending.current!==current)throw changed();
+     if(mfa)return await finish(res,op,current);
+     if(res?.ok!==true||res?.requires_relogin!==true)throw Error('服务器尚未确认密码修改，请重新登录。');
+     pending.current=null;return {requires_relogin:true};
+   }catch(e){
+     if(pending.current===current&&generation.current===op&&['session_revoked','token_expired','challenge_expired','invalid_session','invalid_token'].includes(e?.code))cancelChallenge(id);
+     throw e;
+   }finally{if(transition.current===op)transition.current=null;}
+ },[finish,cancelChallenge]);
+ const value=useMemo(()=>({user,ready,login,continueLogin,cancelChallenge,logout,endSession,refresh}),[user,ready,login,continueLogin,cancelChallenge,logout,endSession,refresh]);
+ return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
+
 bindAuth(() => React.useContext(AuthContext));
 
 function PermissionDenied() {
@@ -204,10 +266,12 @@ function DesktopOnly() {
 }
 
 function ConsoleLayout({nav}) {
-  const {user}=React.useContext(AuthContext);
+  const {user,endSession}=React.useContext(AuthContext);
+  const [securityOpen,setSecurityOpen]=useState(false);
   const location=useLocation();
   const allowed=canAccessRoute(user,location.pathname);
-  return <AppShell nav={filteredNav(user,nav)}>{allowed?<Outlet />:<PermissionDenied />}</AppShell>;
+  if(securityOpen)return <AccountSecurityPanel key={user?.id} user={user} onClose={()=>setSecurityOpen(false)} onRelogin={expected=>{setSecurityOpen(false);endSession(expected);}}/>;
+  return <AppShell nav={filteredNav(user,nav)} onAccountSecurity={()=>setSecurityOpen(true)}>{allowed?<Outlet />:<PermissionDenied />}</AppShell>;
 }
 function OrgLayout() { return <ConsoleLayout nav={NAV_ORG} />; }
 function AdminLayout() { return <ConsoleLayout nav={NAV_ADMIN} />; }

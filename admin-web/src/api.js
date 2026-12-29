@@ -4,6 +4,7 @@ import {brand,brandStorageKey} from './brand.js';
 import {institutionOperationError} from './pages/institution-entitlements.js';
 import {accountExpiryError} from './pages/account-expiry.js';
 import {rateLimitMessage,retryAfterSeconds,rateConfigError} from './pages/rate-limit-policy.js';
+import {secureAuthOrigin,isAuthSecurityPath,safeAuthError} from './pages/account-security-policy.js';
 
 const TOKEN_KEY = brandStorageKey('kaka_admin_token');
 
@@ -28,18 +29,20 @@ export function toQuery(params = {}) {
   return s ? `?${s}` : '';
 }
 
-const invalidIdentityCodes = new Set(['org_disabled','account_disabled','invalid_identity','no_org','session_revoked','org_service_not_started','org_service_expired','org_service_window_invalid','account_expired','account_expiry_invalid']);
-function apiErrorForResponse(status,payload,path,retryAfterHeader) {
+const invalidIdentityCodes = new Set(['mfa_required','password_change_required','credential_state_invalid','auth_https_required','org_disabled','account_disabled','invalid_identity','no_org','session_revoked','org_service_not_started','org_service_expired','org_service_window_invalid','account_expired','account_expiry_invalid']);
+function apiErrorForResponse(status,payload,path,retryAfterHeader,transient=false,requestToken=auth.token) {
   const code=payload?.error?.code || '';
   const original=payload?.error?.message || payload?.message || '';
   const identityInvalid=status===403&&invalidIdentityCodes.has(code);
+  const retryAfter=retryAfterSeconds(retryAfterHeader);
   let message=original||`请求失败（${status}）`;
   if(status===403&&!identityInvalid) message=/[权]|禁止|不能|仅限/.test(original)?original:'当前账号无权执行此操作，请联系管理员确认权限。';
   message=accountExpiryError({code,message:institutionOperationError({code,message})});
-  const retryAfter=retryAfterSeconds(retryAfterHeader);
   if(status===429)message=rateLimitMessage(code,retryAfter)||message;
   else if(status===400||status===409)message=rateConfigError(code)||message;
-  if(path!=='/auth/login'&&(status===401||identityInvalid)) {
+  if(isAuthSecurityPath(path))message=safeAuthError(code,status===429?retryAfter:null);
+  const wrongFactor=status===401&&code==='mfa_verification_failed'&&isAuthSecurityPath(path)&&path!=='/auth/me'&&path!=='/auth/logout';
+  if(!transient&&requestToken&&requestToken===auth.token&&path!=='/auth/login'&&((status===401&&!wrongFactor)||identityInvalid)) {
     auth.clear();
     auth.notice=identityInvalid?(message||'账号或所属机构不可用，请联系管理员。'):'登录状态已失效，请重新登录。';
     window.dispatchEvent(new CustomEvent('kaka:unauthorized'));
@@ -49,13 +52,18 @@ function apiErrorForResponse(status,payload,path,retryAfterHeader) {
   return error;
 }
 /** path 以 / 开头、不含 /api 前缀，如 '/org/accounts?role=student' */
-export async function api(path, { method = 'GET', body, signal } = {}) {
+export async function api(path,{method='GET',body,signal,temporaryToken,expectedToken}={}) {
+  const security=isAuthSecurityPath(path);
+  if(security&&!secureAuthOrigin())throw new ApiError(safeAuthError('auth_https_required'),403,'auth_https_required');
+  if(temporaryToken!==undefined&&(!['/auth/login','/auth/logout','/auth/me','/auth/mfa/verify','/auth/password/change'].includes(path)||expectedToken!==undefined))throw new ApiError('临时验证仅允许固定安全接口。',403,'invalid_auth_challenge');
+  if(expectedToken!==undefined&&(!expectedToken||expectedToken!==auth.token))throw new ApiError('登录会话已变更，请重新操作。',409,'session_changed');
   const headers = { Accept: 'application/json' };
-  if (auth.token) headers.Authorization = `Bearer ${auth.token}`;
+  const requestToken=path==='/auth/login'?'':temporaryToken===undefined?auth.token:temporaryToken;
+  if (requestToken) headers.Authorization = `Bearer ${requestToken}`;
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   let res;
   try {
-    res = await fetch(`/api${path}`, { method, headers, body: body !== undefined ? JSON.stringify(body) : undefined, signal });
+    res = await fetch(`/api${path}`, { method, headers, body: body !== undefined ? JSON.stringify(body) : undefined, signal, ...(security||temporaryToken!==undefined?{redirect:'error',cache:'no-store',credentials:'omit'}:{}) });
   } catch (e) {
     if (e?.name === 'AbortError') throw e;
     throw new ApiError(`无法连接服务器，请确认本品牌后台已启动（配置地址 ${brand.api_base}）`, 0, 'network_error');
@@ -64,15 +72,17 @@ export async function api(path, { method = 'GET', body, signal } = {}) {
   const isJson = ct.includes('application/json');
   let payload = null;
   if (isJson) { try { payload = await res.json(); } catch { payload = null; } }
-  if (!res.ok) throw apiErrorForResponse(res.status,payload,path,res.headers.get('Retry-After'));
+  if(temporaryToken===undefined&&requestToken&&requestToken!==auth.token)throw new ApiError('登录会话已变更，旧请求已丢弃。',409,'session_changed');
+  if(!res.ok)throw apiErrorForResponse(res.status,payload,path,res.headers.get('Retry-After'),temporaryToken!==undefined,requestToken);
   return isJson ? payload : payload ?? res;
 }
 
 export async function downloadFile(path, filename) {
-  const headers = {};
-  if (auth.token) headers.Authorization = `Bearer ${auth.token}`;
+  const headers = {},requestToken=auth.token;
+  if(requestToken)headers.Authorization=`Bearer ${requestToken}`;
   const res = await fetch(`/api${path}`, { headers });
-  if (!res.ok) {let payload=null;try{payload=await res.json();}catch{/* 非 JSON 响应 */}throw apiErrorForResponse(res.status,payload,path,res.headers.get('Retry-After'));}
+  if(requestToken&&requestToken!==auth.token)throw new ApiError('登录会话已变更，旧下载已丢弃。',409,'session_changed');
+  if(!res.ok){let payload=null;try{payload=await res.json();}catch{/* 非 JSON 响应 */}throw apiErrorForResponse(res.status,payload,path,res.headers.get('Retry-After'),false,requestToken);}
   const blob = await res.blob();
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');

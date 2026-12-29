@@ -6,6 +6,7 @@ export { isUnsafeProductionPassword };
 import { capabilitiesFor, hasPermission, identityError } from './permissions.js';
 import { accountExpiryError, persistedAccountExpiryMs } from './account-expiry.js';
 import { HttpError } from './crud.js';
+import {activeMfaAccount,mfaReady,validMfaChallenge} from './auth-mfa.js';
 
 export const TOKEN_TTL_SECONDS = Math.max(1,Math.trunc(Number(process.env.KAKA_TOKEN_TTL) || 7 * 24 * 3600));
 const DEV_SECRET = 'kaka-dev-secret-change-in-production';
@@ -18,10 +19,12 @@ function secret() {
   return configured || DEV_SECRET;
 }
 export function assertAuthConfig() { secret(); }
+export function authRateDigest(scope,parts){return crypto.createHmac('sha256',secret()).update('kaka-auth-rate-v1\0'+scope+'\0'+JSON.stringify(parts)).digest('hex');}
+export function mustChangePassword(user){return user?.must_change_password===1||user?.must_change_password===true;}
 
 export function validNewPassword(password) {
   const p = typeof password === 'string' ? password : '';
-  return p.length >= (isProduction() ? 10 : 6) && p.length <= 128 && (!isProduction() || !isUnsafeProductionPassword(p));
+  return p.length >= (isProduction() ? 10 : 6) && p.length <= 128 && Buffer.byteLength(p,'utf8')<=512 && p.trim().length>0 && !/[\p{Cc}\p{Cs}]/u.test(p) && (!isProduction() || !isUnsafeProductionPassword(p));
 }
 export function hashPassword(password, salt = crypto.randomBytes(16).toString('hex')) {
   const hash = crypto.scryptSync(String(password), salt, 32).toString('hex');
@@ -37,14 +40,35 @@ export function verifyPassword(password, stored = '') {
   return candidate.length === expected.length && crypto.timingSafeEqual(candidate, expected);
 }
 
-export function issueToken(user, { meeting_id, class_id } = {}) {
+const dummyLoginHash=hashPassword(crypto.randomBytes(32).toString('hex'));
+export function verifyLoginPassword(password,user){
+ // Unknown users and damaged password hashes follow the same bounded KDF path.
+ const valid=typeof password==='string'&&password.length>=1&&password.length<=128&&Buffer.byteLength(password,'utf8')<=512;
+ const stored=typeof user?.password_hash==='string'&&/^scrypt\$[^$]{1,128}\$[a-f0-9]{64}$/.test(user.password_hash)?user.password_hash:dummyLoginHash;
+ const ok=verifyPassword(valid?password:'invalid-login-credential',stored);
+ return Boolean(valid&&user&&stored!==dummyLoginHash&&ok);
+}
+export function issueToken(user, { meeting_id, class_id, scope, challenge, mfa_verified=false } = {}) {
   const at=Date.now(), seconds=Math.floor(at/1000), authError=accountExpiryError(user,at);
   if(authError)throw new HttpError(403,authError.message,authError.code);
+  if(mustChangePassword(user)&&!['password_change','mfa_pending'].includes(scope))
+    throw new HttpError(403,'请先修改临时密码','password_change_required');
+  if(scope!==undefined&&!['password_change','mfa_pending'].includes(scope))throw new HttpError(403,'登录凭据范围无效','invalid_identity');
+  if(scope&&meeting_id!==undefined)throw new HttpError(403,'登录凭据范围无效','invalid_identity');
   const accountEnd=persistedAccountExpiryMs(user.account_expires_at);
   const payload = {
     uid: Number(user.id), role: user.role, org: user.org_id ?? null,
     tv: Number(user.token_version || 0), exp: seconds + TOKEN_TTL_SECONDS,
   };
+  if(scope){
+    payload.scope=scope;payload.exp=Math.min(payload.exp,seconds+10*60);
+    if(scope==='mfa_pending'){
+      if(typeof challenge!=='string'||!/^[A-Za-z0-9_-]{43}$/.test(challenge)||mfa_verified)
+        throw new HttpError(403,'登录凭据范围无效','invalid_identity');
+      payload.challenge=challenge;
+    }
+  }
+  if(mfa_verified===true)payload.mfa=true;
   if (meeting_id !== undefined) {
     payload.scope = 'meeting'; payload.meeting_id = Number(meeting_id);
     if (class_id !== undefined) payload.class_id = Number(class_id);
@@ -77,20 +101,27 @@ export function verifyToken(token) {
     const payload = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'));
     if (!payload || !Number.isSafeInteger(payload.uid) || payload.uid <= 0 || !Number.isSafeInteger(payload.tv) || payload.tv < 0 ||
         !Number.isSafeInteger(payload.exp) || payload.exp <= Math.floor(Date.now() / 1000) ||
-        (payload.scope !== undefined && (payload.scope !== 'meeting' || !Number.isSafeInteger(payload.meeting_id) || payload.meeting_id <= 0))) return null;
+        (payload.mfa!==undefined&&payload.mfa!==true) ||
+        (payload.scope!==undefined&&!['meeting','password_change','mfa_pending'].includes(payload.scope)) ||
+        (payload.scope==='meeting'&&(!Number.isSafeInteger(payload.meeting_id)||payload.meeting_id<=0)) ||
+        (payload.scope!=='meeting'&&(payload.meeting_id!==undefined||payload.class_id!==undefined)) ||
+        (payload.scope==='mfa_pending'&&(typeof payload.challenge!=='string'||!/^[A-Za-z0-9_-]{43}$/.test(payload.challenge)||payload.mfa===true)) ||
+        (payload.scope!=='mfa_pending'&&payload.challenge!==undefined))return null;
     return payload;
   } catch { return null; }
 }
 
 export function publicUser(u, auth = {}) {
   if (!u) return null;
+  if(['mfa_pending','password_change'].includes(auth.scope))return {id:u.id,name:u.name,role:u.role,must_change_password:mustChangePassword(u),mfa_enabled:u.mfa_enabled===true,capabilities:[]};
   return {
     id: u.id, phone: u.phone, name: u.name, role: u.role, org_id: u.org_id, status: u.status,
     package_id: u.package_id, package_expire_at: u.package_expire_at, valid_until: u.valid_until, account_expires_at:u.account_expires_at??null,
-    last_login_at: u.last_login_at, created_at: u.created_at, capabilities: sessionCapabilities(u,auth),
+    last_login_at: u.last_login_at, created_at: u.created_at, must_change_password:mustChangePassword(u),mfa_enabled:u.mfa_enabled===true,capabilities: sessionCapabilities(u,auth),
   };
 }
 export function sessionCapabilities(user, auth={}) {
+  if(['mfa_pending','password_change'].includes(auth.scope))return [];
   const caps=capabilitiesFor(user);
   if (auth.scope !== 'meeting') return caps;
   return caps.filter(c=>['meeting.read','work.manage','work.read','ai.use','knowledge.search','teaching_tools.use','student_protection.read','safety_report.create'].includes(c));
@@ -120,6 +151,24 @@ export function guard(db, roles = null, permissions = null) {
     }
     const identity = identityError(db,user);
     if (identity) return deny(reply,403,identity.code,identity.message);
+    if(![0,1].includes(user.must_change_password))return deny(reply,403,'credential_state_invalid','账号安全状态异常，请联系管理员');
+    const mfa=activeMfaAccount(db,user.id);
+    user.mfa_enabled=Boolean(mfa);
+    const route=String(req.url||'').split('?')[0],post=req.method==='POST',logout=post&&route==='/api/auth/logout';
+    if(mfa&&!logout&&isProduction()&&req.protocol!=='https')return deny(reply,403,'auth_https_required','管理员二次验证需要 HTTPS');
+    if(mfa&&!logout&&!mfaReady(mfa))return deny(reply,503,'mfa_unavailable','管理员二次验证密钥暂不可用，请联系维护负责人');
+    if(payload.scope==='mfa_pending'){
+      if(!mfa||!validMfaChallenge(db,user,payload.challenge))return deny(reply,401,'mfa_verification_failed','二次验证凭据失效，请重新登录');
+      if(!logout&&!(post&&route==='/api/auth/mfa/verify'))return deny(reply,403,'mfa_required','请先完成二次验证');
+      req.user=user;req.auth=payload;return;
+    }
+    if(mfa&&!logout&&payload.mfa!==true)return deny(reply,403,'mfa_required','请先完成二次验证');
+    if(payload.scope==='password_change'){
+      if(!mustChangePassword(user))return deny(reply,401,'session_revoked','登录状态已失效');
+      if(!logout&&!(post&&route==='/api/auth/password/change'))return deny(reply,403,'password_change_required','请先修改临时密码');
+      req.user=user;req.auth=payload;return;
+    }
+    if(mustChangePassword(user)&&!logout)return deny(reply,403,'password_change_required','请先修改临时密码');
     if (roles && !roles.includes(user.role)) return deny(reply,403,'forbidden','无权访问该资源');
     const required = permissions ? (Array.isArray(permissions)?permissions:[permissions]) : [];
     if (required.some(code=>!hasPermission(user,code)||!sessionCapabilities(user,payload).includes(code))) return deny(reply,403,'forbidden','无权访问该资源');

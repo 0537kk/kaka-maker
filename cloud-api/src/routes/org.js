@@ -1,7 +1,8 @@
 // 机构工作台 /api/org/*：班级、账号、开通、充值、用量、培训、物料、站内信、提醒、黑客松、课堂
 import crypto from 'node:crypto';
 import { rows, row, run, tx, now, insertRow, updateRow, parseJson, pick, addPoints } from '../db.js';
-import { guard, hashPassword, publicUser } from '../auth.js';
+import { guard, hashPassword, publicUser,validNewPassword,mustChangePassword } from '../auth.js';
+import {activeMfaAccount,retireAuthTickets} from '../auth-mfa.js';
 import { HttpError, registerCrud } from '../crud.js';
 import { auditAction, identityError } from '../permissions.js';
 import { activateStudentOrder, validateOrderScope } from '../billing.js';
@@ -72,7 +73,8 @@ export default async function orgRoutes(app, { db }) {
         if(b.org_id!==undefined && Number(b.org_id)!==Number(req.user.org_id)) throw new HttpError(403,'不能指定其他机构','forbidden');
         validAccountStatus(b.status); validatePackageAccountFields(db,b,data,null,Number(req.user.org_id));
         data.account_expires_at=Object.hasOwn(b,'account_expires_at')?normalizeAccountExpiry(b.account_expires_at):null;
-        data.password_hash = hashPassword(String(b.password || '123456'));
+        if(!validNewPassword(b.password))throw new HttpError(400,'请明确设置符合安全要求的临时密码','weak_password');
+        data.password_hash=hashPassword(b.password);data.must_change_password=1;
         data.role = b.role; data.status = b.status && b.status !== 'deleted' ? b.status : 'active'; data.created_at = now();
         data.org_id = Number(req.user.org_id);
         assertAccountSeatChange(db,null,data);
@@ -90,8 +92,11 @@ export default async function orgRoutes(app, { db }) {
         validatePackageAccountFields(db,b,data,existing,Number(req.user.org_id)); validAccountStatus(data.status); checkRoleChange(existing,data.role);
         if(Object.hasOwn(b,'account_expires_at'))data.account_expires_at=normalizeAccountExpiry(b.account_expires_at);
         assertAccountSeatChange(db,existing,{...existing,...data});
-        if (b.password) data.password_hash = hashPassword(String(b.password));
-        if (b.password || ['role','phone','status','valid_until','account_expires_at'].some(k => data[k] !== undefined && data[k] !== existing[k])) data.token_version = Number(existing.token_version || 0) + 1;
+        if (Object.hasOwn(b,'password')){
+          if(!validNewPassword(b.password))throw new HttpError(400,'请明确设置符合安全要求的临时密码','weak_password');
+          data.password_hash=hashPassword(b.password);data.must_change_password=1;
+        }
+        if (Object.hasOwn(b,'password') || ['role','phone','status','valid_until','account_expires_at'].some(k => data[k] !== undefined && data[k] !== existing[k])) data.token_version = Number(existing.token_version || 0) + 1;
         if (data.status === 'active') data.deleted_at = null;
         if (data.status === 'deleted') data.deleted_at = now();
         return data;
@@ -99,9 +104,10 @@ export default async function orgRoutes(app, { db }) {
       beforeDelete(existing, req) {
         accountTarget(req,existing);
         run(db, 'UPDATE users SET token_version = token_version + 1 WHERE id = ?', [existing.id]);
+        retireAuthTickets(db,existing.id);
       },
       afterCreate(u, req) { audit(req,'account.create','user',u.id,{role:u.role}); },
-      afterUpdate(u, req, previous) { const retired=retireAccountExpiryCredentials(db,previous,u,req.user.id);audit(req,'account.update','user',u.id,{role:u.role,status:u.status,package_changed:u.package_id!==previous.package_id||u.package_expire_at!==previous.package_expire_at,...retired}); },
+      afterUpdate(u, req, previous) { const retired=retireAccountExpiryCredentials(db,previous,u,req.user.id);if(Number(u.token_version||0)!==Number(previous.token_version||0))retireAuthTickets(db,u.id);audit(req,'account.update','user',u.id,{role:u.role,status:u.status,package_changed:u.package_id!==previous.package_id||u.package_expire_at!==previous.package_expire_at,...retired}); },
       afterDelete(u, req) { audit(req,'account.delete','user',u.id); },
     },
   });
@@ -116,6 +122,7 @@ export default async function orgRoutes(app, { db }) {
       if(u.status!=='deleted') throw new HttpError(409,'账号不在回收站','not_deleted');
       assertAccountSeatChange(db,u,{...u,status:'active'});
       run(db,"UPDATE users SET status='active',deleted_at=NULL,token_version=COALESCE(token_version,0)+1 WHERE id=?",[uid]);
+      retireAuthTickets(db,uid);
       audit(req,'account.restore','user',u.id);
       return publicUser(row(db,'SELECT * FROM users WHERE id=?',[uid]));
     });
@@ -548,6 +555,8 @@ export default async function orgRoutes(app, { db }) {
         throw new HttpError(401,'登录状态已失效','session_revoked');
       const actorError=identityError(db,actor);
       if(actorError)throw new HttpError(403,actorError.message,actorError.code);
+      if(mustChangePassword(actor))throw new HttpError(403,'请先修改临时密码','password_change_required');
+      if(activeMfaAccount(db,actor.id)&&req.auth.mfa!==true)throw new HttpError(403,'请先完成二次验证','mfa_required');
       const m=loadMeeting(req,req.params.id);
       if(m.state!=='live'||!row(db,"SELECT 1 FROM classes WHERE id=? AND org_id=? AND status='active'",[m.class_id,m.org_id]))
         throw new HttpError(409,'课堂已结束或班级已归档','meeting_ended');
@@ -558,6 +567,8 @@ export default async function orgRoutes(app, { db }) {
       // classroom, reveal any target identity restriction to the staff member.
       const targetError=identityError(db,stu);
       if(targetError)throw new HttpError(403,targetError.message,targetError.code);
+      if(mustChangePassword(stu))throw new HttpError(403,'学员须先修改临时密码并重新登录','password_change_required');
+      if(activeMfaAccount(db,stu.id))throw new HttpError(403,'学员须通过正常登录完成二次验证','mfa_required');
       const at=Date.now(),lateError=accountExpiryError(actor,at)||accountExpiryError(stu,at);
       if(lateError)throw new HttpError(403,lateError.message,lateError.code);
       const expiresMs=Math.min(at+5*60*1000,persistedAccountExpiryMs(actor.account_expires_at)??Infinity,

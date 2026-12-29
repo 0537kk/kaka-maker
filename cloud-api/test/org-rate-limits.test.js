@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { openDb,insertRow,row,run,rows } from '../src/db.js';
+import { openDb,insertRow,row,run,rows,CURRENT_SCHEMA_VERSION } from '../src/db.js';
 import { buildApp } from '../src/app.js';
 import { signToken } from '../src/auth.js';
 const code=(r,status,error)=>{assert.equal(r.statusCode,status,r.body);assert.equal(r.json().error.code,error,r.body);};
@@ -138,7 +138,7 @@ test('v18 migration preserves legacy rules and defaults and adds empty persisten
  const id=insertRow(db,'rate_limits',{org_id:org,scope:'org',max_per_minute:17,enabled:1});
  const entry=row(db,'SELECT * FROM rate_limits WHERE id=?',[id]);
  db.exec('DROP TABLE IF EXISTS org_rate_events; DROP TABLE IF EXISTS org_rate_reports; PRAGMA user_version=18');db.close();
- db=openDb(file);assert.equal(row(db,'PRAGMA user_version').user_version,19);assert.deepEqual(row(db,'SELECT * FROM rate_limits WHERE id=?',[id]),entry);
+ db=openDb(file);assert.equal(row(db,'PRAGMA user_version').user_version,CURRENT_SCHEMA_VERSION);assert.deepEqual(row(db,'SELECT * FROM rate_limits WHERE id=?',[id]),entry);
  assert.equal(row(db,'SELECT COUNT(*) n FROM org_rate_events').n,0);db.close();
 });
 

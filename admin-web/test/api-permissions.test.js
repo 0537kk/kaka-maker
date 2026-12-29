@@ -4,7 +4,7 @@ import { api, auth } from '../src/api.js';
 test('ordinary 403 keeps valid session, identity 403 and 401 clear session for re-login',async t=>{
  const store=new Map(); const prev=globalThis.fetch; const previousStorage=globalThis.localStorage; const previousWindow=globalThis.window;
  globalThis.localStorage={getItem:k=>store.get(k),setItem:(k,v)=>store.set(k,v),removeItem:k=>store.delete(k)};
- const events=[];globalThis.window={dispatchEvent:e=>events.push(e)};
+ const events=[];globalThis.window={location:{href:'https://fixture.invalid/'},dispatchEvent:e=>events.push(e)};
  let status=403,code='forbidden';globalThis.fetch=async()=>new Response(JSON.stringify({error:{code,message:'forbidden'}}),{status,headers:{'Content-Type':'application/json'}});
  t.after(()=>{globalThis.fetch=prev;globalThis.localStorage=previousStorage;globalThis.window=previousWindow;auth.notice='';});
  auth.set('synthetic-session');

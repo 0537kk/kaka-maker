@@ -11,11 +11,37 @@ CREATE TABLE IF NOT EXISTS users (
   phone TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL, name TEXT NOT NULL,
   role TEXT NOT NULL CHECK(role IN ('platform_admin','org_admin','teacher','student')),
   org_id INTEGER, status TEXT DEFAULT 'active', package_id INTEGER, package_expire_at TEXT, valid_until TEXT,
-  account_expires_at TEXT DEFAULT NULL,
+  account_expires_at TEXT DEFAULT NULL, must_change_password INTEGER NOT NULL DEFAULT 0 CHECK(must_change_password IN (0,1)),
   deleted_at TEXT, last_login_at TEXT, token_version INTEGER DEFAULT 0, created_at TEXT DEFAULT (datetime('now'))
 );
 CREATE TABLE IF NOT EXISTS sms_codes (id INTEGER PRIMARY KEY AUTOINCREMENT, phone TEXT, code TEXT, purpose TEXT, expires_at TEXT, used INTEGER DEFAULT 0, created_at TEXT DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS login_logs (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, phone TEXT, role TEXT, org_id INTEGER, ip TEXT, ua TEXT, result TEXT, reason TEXT, created_at TEXT DEFAULT (datetime('now')));
+-- Authentication security state stores keyed digests/ciphertext only, never raw IPs, secrets or OTP/recovery codes.
+CREATE TABLE IF NOT EXISTS login_failure_buckets (
+  scope TEXT NOT NULL CHECK(scope IN ('login_pair','login_ip','mfa_pair','mfa_ip','reauth_pair','reauth_ip')),
+  digest TEXT NOT NULL, failures INTEGER NOT NULL CHECK(failures>=0), expires_ms INTEGER NOT NULL,
+  PRIMARY KEY(scope,digest)
+);
+CREATE INDEX IF NOT EXISTS idx_login_failure_expiry ON login_failure_buckets(expires_ms);
+CREATE TABLE IF NOT EXISTS auth_mfa_accounts (
+  user_id INTEGER PRIMARY KEY, secret_ciphertext TEXT NOT NULL, last_step INTEGER NOT NULL,
+  enabled_ms INTEGER NOT NULL, updated_ms INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS auth_mfa_enrollments (
+  user_id INTEGER PRIMARY KEY, token_digest TEXT NOT NULL UNIQUE, secret_ciphertext TEXT NOT NULL,
+  token_version INTEGER NOT NULL, created_ms INTEGER NOT NULL, expires_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_auth_mfa_enrollment_expiry ON auth_mfa_enrollments(expires_ms);
+CREATE TABLE IF NOT EXISTS auth_mfa_recovery_codes (
+  user_id INTEGER NOT NULL, code_digest TEXT NOT NULL, created_ms INTEGER NOT NULL, used_ms INTEGER,
+  PRIMARY KEY(user_id,code_digest)
+);
+CREATE TABLE IF NOT EXISTS auth_mfa_challenges (
+  token_digest TEXT PRIMARY KEY, user_id INTEGER NOT NULL, token_version INTEGER NOT NULL,
+  issued_ms INTEGER NOT NULL, expires_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_auth_mfa_challenge_expiry ON auth_mfa_challenges(expires_ms);
+CREATE INDEX IF NOT EXISTS idx_auth_mfa_challenge_user ON auth_mfa_challenges(user_id,issued_ms);
 CREATE TABLE IF NOT EXISTS handoffs (id INTEGER PRIMARY KEY AUTOINCREMENT, token TEXT UNIQUE, user_id INTEGER, meeting_id INTEGER, expires_at TEXT, used INTEGER DEFAULT 0, issued_by INTEGER, user_token_version INTEGER, created_at TEXT DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS account_policies (org_id INTEGER PRIMARY KEY, unified_activation INTEGER DEFAULT 0, updated_at TEXT);
 CREATE TABLE IF NOT EXISTS classes (

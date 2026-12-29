@@ -29,7 +29,7 @@ test('untouched and invalid legacy expiry is never silently cleared or rounded; 
 test('account expiry 403 clears protected Web auth and preserves explanation, but target 400/409 does not',async()=>{
  const {api,auth}=await import('../src/api.js');const oldFetch=globalThis.fetch,oldStorage=globalThis.localStorage,oldWindow=globalThis.window;const values=new Map();let notices=0;
  globalThis.localStorage={getItem:k=>values.get(k)||null,setItem:(k,v)=>values.set(k,v),removeItem:k=>values.delete(k)};
- globalThis.window={dispatchEvent:e=>{if(e.type==='kaka:unauthorized')notices++;}};
+ globalThis.window={location:{href:'https://fixture.invalid/'},dispatchEvent:e=>{if(e.type==='kaka:unauthorized')notices++;}};
  try{
   for(const [code,pattern] of [['account_expired',/到期/],['account_expiry_invalid',/有效期/]]){
    auth.set('synthetic-test-token');globalThis.fetch=async()=>Response.json({error:{code,message:'mock'}},{status:403});

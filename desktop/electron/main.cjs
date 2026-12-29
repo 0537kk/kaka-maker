@@ -25,6 +25,7 @@ const {listCheckpoints,createCheckpoint,previewCheckpoint,restoreCheckpoint,hasP
 const {EDUCATION_LIMITS,NATIVE_LIMITS,readBoundedSource,buildPythonLaunch,minimalPythonEnv,ManagedPythonRun}=require('./python-execution.cjs');
 const {CHAT_ARCHIVE_LIMITS,encodeCurrentMessages,currentChatState,readCurrentChat,listChatArchives,readChatArchive,startNewChat,hasPendingChatArchive,recoverChatArchive,recoverAccountChatArchives}=require('./chat-archives.cjs');
 const recovery=require('./password-recovery.cjs');
+const accountSecurity=require('./account-security.cjs');
 const demoStatusPolicy=require('./demo-status.cjs');
 const protection=require('./student-protection.cjs');
 const {normalizePackageEntitlement,packageModelProblem,assertPackagePaid}=require('./package-entitlement.cjs');
@@ -83,6 +84,7 @@ let sessionVerified = false;
 let studentProtection=null,studentProtectionRead=null,studentRealSelected=false;
 let sessionEpoch=0;
 let authOperation=0;
+let pendingLogin=null,pendingLoginBusy=false,accountSecurityOperation=null,logoutDrain=null;
 const loginTransitions=new Set();
 let recoveryOperation=null,recoveryChallenge=null;
 let runtimeDrain=Promise.resolve();
@@ -377,13 +379,13 @@ function matchesSessionBinding(binding){
 function persistSession() {
   if (process.env.KAKA_NO_KEYCHAIN) return;
   try {
-    if (!session.token || !safeStorage.isEncryptionAvailable()) return;
+    if(!sessionVerified||!session.token||!safeStorage.isEncryptionAvailable())return;
     const encrypted = safeStorage.encryptString(JSON.stringify({...session,binding:sessionBinding()})).toString('base64');
     atomicWrite(sessionFile(),encrypted);
   } catch { /* keychain 不可用时不落地任何明文凭证 */ }
 }
 function restoreSession() {
-  if (process.env.KAKA_NO_KEYCHAIN) return;
+  if(process.env.KAKA_NO_KEYCHAIN||!accountSecurity.secureAuthTransport(API_BASE))return;
   try {
     if (!fs.existsSync(sessionFile()) || !safeStorage.isEncryptionAvailable()) return;
     const st=fs.lstatSync(sessionFile());if(!st.isFile()||st.isSymbolicLink()||st.nlink!==1||st.size>1024*1024)return;
@@ -393,6 +395,7 @@ function restoreSession() {
   } catch { try { fs.rmSync(sessionFile(), { force: true }); } catch { /* ignore */ } }
 }
 function clearSession() {
+  pendingLogin=null;pendingLoginBusy=false;accountSecurityOperation=null;
   recoveryChallenge=null;
   studentProtection=null;studentProtectionRead=null;studentRealSelected=false;
   sessionVerified = false;
@@ -666,7 +669,7 @@ async function validateProjectClassroom(source,epoch,{needsQuota=true}={}){
 const classroomFailure=e=>({ok:false,status:e.status||409,error:{code:e.code||'meeting_unavailable',message:e.message||'暂时不能确认课堂。'}});
 function aiDenied() { return {ok:false,code:'forbidden',error:'当前账号没有 AI 创作权限，或登录状态已失效。'}; }
 function applyVerifiedMe(me) {
-  if (!identityValid(me?.user,me?.org||null)) return false;
+  if(!accountSecurity.fullSessionResponse(me)||!identityValid(me?.user,me?.org||null))return false;
   const capabilities=capabilitiesFromMe(me),nextUser={...me.user,capabilities},nextOrg=me.org||null;
   let nextStorage=null;
   try{nextStorage=accountStorage(userData,API_BASE,nextUser,nextOrg);}catch{return false;}
@@ -707,7 +710,7 @@ async function cloudFetch(method, apiPath, body, timeoutMs = 20000, authToken = 
   try { parsed = text ? JSON.parse(text) : null; } catch { parsed = text; }
   if (!res.ok) {
     const error = parsed && typeof parsed === 'object' && parsed.error ? parsed.error : { message: (typeof parsed === 'string' && parsed) || `云端请求失败（HTTP ${res.status}）`, code: 'http_error' };
-    if (requestToken && requestToken===session.token && requestEpoch===sessionEpoch && sessionFailure({status:res.status,error},p.split('?')[0])) expireSession({status:res.status,error});
+    if (requestToken && requestToken===session.token && requestEpoch===sessionEpoch && !(res.status===401&&error.code==='mfa_verification_failed'&&['/api/auth/password/change','/api/auth/sessions/revoke-all'].includes(p)) && sessionFailure({status:res.status,error},p.split('?')[0])) expireSession({status:res.status,error});
     const rateLimited=res.status===429&&error.code===ORG_RATE_CODE;
     const retry=includeRetryAfter||rateLimited?retryHeaderSeconds(res.headers?.get('retry-after')):null;
     return {ok:false,status:res.status,error:rateLimited?{code:ORG_RATE_CODE,message:orgRateMessage(retry)}:error,...(retry===null?{}:{retry_after:retry})};
@@ -1546,47 +1549,119 @@ function registerIpc() {
   ipcMain.handle('auth:recovery-status',(_e,input)=>recoveryStatus(input));
   ipcMain.handle('auth:send-reset-code',(_e,input)=>recoveryRequest('send',input));
   ipcMain.handle('auth:reset-password',(_e,input)=>recoveryRequest('reset',input));
-  ipcMain.handle('auth:login', async (_e, payload = {}) => {
-    const account=String(payload.account||'').trim(),password=String(payload.password||'');
-    if(!account||!password)return {ok:false,error:{message:'请输入账号和密码'}};
-    if(recoveryOperation?.action==='reset')return recovery.failure(recovery.recoveryError('recovery_busy','密码重置请求仍在确认，请等待结果后再登录。',409));
-    const operation=++authOperation;loginTransitions.add(operation);
-    try{
-    clearSession();
-    const epoch=sessionEpoch,stoppedPython=pythonRunDrain;
-    // 身份即将切换，先分离旧网关。即使两个账号都用本地演示也要重建运行上下文。
-    const stopped=restartRuntimePipeline({start:false}).catch(()=>{});
-    const current=()=>operation===authOperation&&epoch===sessionEpoch;
-    const r=await cloudFetch('POST','/api/auth/login',{account,password});
+  const authChallengeError=(message,code='invalid_auth_challenge',status=400)=>({ok:false,status,error:{message,code}});
+  const authSecure=()=>accountSecurity.secureAuthTransport(API_BASE);
+  const invalidHttps=()=>authChallengeError('账号安全操作需要 HTTPS 机构服务（本机开发地址除外）。','auth_https_required',403);
+  async function finishAuthResponse(data,{operation,epoch,current,stopped,stoppedPython,previous=null}){
+    let stage;try{stage=accountSecurity.authStage(data);}catch(e){return authChallengeError(e.message,'invalid_session');}
     if(!current())return changedSession();
-    if(!r.ok){await Promise.all([stopped,stoppedPython]);return current()?r:changedSession();}
-    if(typeof r.data?.token!=='string')return {ok:false,error:{message:'服务器未返回有效登录会话',code:'invalid_session'}};
-    const token=r.data.token;session={token,user:null,org:null};
-    const me=await cloudFetch('GET','/api/auth/me');
-    if(!current()||session.token!==token)return me.ok?changedSession():me;
-    if(!me.ok||!applyVerifiedMe(me.data)){
-      clearSession();
-      return me.ok?{ok:false,status:403,error:{message:'服务器未确认账号权限，请联系机构管理员',code:'invalid_identity'}}:me;
+    if(stage.stage!=='authenticated'){
+      if(previous?.challenge==='mfa'&&stage.stage!=='password')return authChallengeError('服务器未完成二次验证流程，请重新登录','invalid_session');
+      const [,pythonClosed]=await Promise.all([stopped,stoppedPython]);
+      if(!current())return changedSession();
+      if(!pythonClosed.ok)return authChallengeError('无法确认旧 Python 进程退出','run_exit_unconfirmed',409);
+      const id=previous?.id||crypto.randomBytes(16).toString('hex');
+      pendingLogin={id,token:stage.token,challenge:stage.stage,operation,epoch,expiresAt:Date.now()+stage.expires_in*1000};
+      return {ok:true,challenge:stage.stage,challenge_id:id,expires_in:stage.expires_in};
     }
-    persistSession();
-    preferredModelId=loadPreferredModel();reasoningPreferences=loadReasoningPreferences();
+    // Even a purported normal login response is not persisted or made
+    // globally accessible until an explicit authenticated /me confirms it.
+    const token=stage.token;
+    const me=await cloudFetch('GET','/api/auth/me',undefined,20000,token,{noRedirect:true});
+    if(!current())return changedSession();
+    if(!me.ok)return accountSecurity.securityRemoteFailure(me);
+    if(!accountSecurity.fullSessionResponse(me.data)||!identityValid(me.data?.user,me.data?.org||null))return authChallengeError('服务器未确认完整账号身份，请重新登录','invalid_identity',403);
     const [,pythonClosed]=await Promise.all([stopped,stoppedPython]);
-    if(!current()||session.token!==token||!sessionVerified)return changedSession();
-    if(!pythonClosed.ok){clearSession();return {ok:false,status:409,error:{code:pythonClosed.code||'run_exit_unconfirmed',message:pythonClosed.error||'无法确认旧 Python 进程退出。'}};}
+    if(!current())return changedSession();
+    if(!pythonClosed.ok)return authChallengeError('无法确认旧 Python 进程退出','run_exit_unconfirmed',409);
+    session={token,user:null,org:null};
+    if(!applyVerifiedMe(me.data)){clearSession();return authChallengeError('服务器未确认账号权限，请联系管理员','invalid_identity',403);}
+    persistSession();preferredModelId=loadPreferredModel();reasoningPreferences=loadReasoningPreferences();
     if(isStudent())await refreshStudentProtection(epoch);
     if(!current())return changedSession();
-    try{await applyModelRouting({forceRestart:true});}catch{/* 模型服务异常不阻止其他功能 */}
+    try{await applyModelRouting({forceRestart:true});}catch{/* 其它功能不依赖模型服务 */}
     if(!current()||session.token!==token||!sessionVerified)return changedSession();
+    pendingLogin=null;
     const selected=effectiveModelConfig();
     return {ok:true,user:session.user,org:session.org,capabilities:session.user.capabilities,session_epoch:epoch,storage:storageSummary(),student_protection:isStudent()?studentProtection:null,mode:selected.mode,model:selected.id,modelLabel:realModelLabel(selected)};
+  }
+  ipcMain.handle('auth:login',async(_e,payload={})=>{
+    if(!authSecure())return invalidHttps();
+    if(!payload||Object.keys(payload).sort().join(',')!=='account,password'||typeof payload.account!=='string'||typeof payload.password!=='string'||payload.account.length>32||payload.password.length>128)return authChallengeError('请输入账号和密码');
+    const account=payload.account.trim(),password=payload.password;
+    if(!account||!password)return authChallengeError('请输入账号和密码');
+    if(recoveryOperation?.action==='reset')return recovery.failure(recovery.recoveryError('recovery_busy','密码重置请求正在确认，请等待结果后再登录。',409));
+    const operation=++authOperation;loginTransitions.add(operation);
+    try{
+      clearSession();
+      const epoch=sessionEpoch,stoppedPython=pythonRunDrain,stopped=restartRuntimePipeline({start:false}).catch(()=>{});
+      const current=()=>operation===authOperation&&epoch===sessionEpoch;
+      if(logoutDrain)await logoutDrain;
+      if(!current())return changedSession();
+      const r=await cloudFetch('POST','/api/auth/login',{account,password},20000,undefined,{noRedirect:true,includeRetryAfter:true});
+      if(!current())return changedSession();
+      if(!r.ok){await Promise.all([stopped,stoppedPython]);return current()?accountSecurity.securityRemoteFailure(r):changedSession();}
+      return await finishAuthResponse(r.data,{operation,epoch,current,stopped,stoppedPython});
     }finally{loginTransitions.delete(operation);}
   });
+  ipcMain.handle('auth:cancel-challenge',(_e,input)=>{
+    const pending=pendingLogin;
+    if(!pending||input?.challenge_id!==pending.id)return {ok:true,ignored:true};
+    ++authOperation;clearSession();restartRuntimePipeline({start:false}).catch(()=>{});
+    return {ok:true};
+  });
+  ipcMain.handle('auth:continue-challenge',async(_e,input={})=>{
+    const pending=pendingLogin;
+    if(!authSecure())return invalidHttps();
+    if(!pending||input?.challenge_id!==pending.id||pending.epoch!==sessionEpoch||pending.operation!==authOperation)return authChallengeError('验证会话已变更，请重新登录','challenge_expired',401);
+    if(Date.now()>=pending.expiresAt){pendingLogin=null;return authChallengeError('验证会话已过期，请重新登录','challenge_expired',401);}
+    if(pendingLoginBusy)return authChallengeError('验证正在进行，请等待结果','challenge_busy',409);
+    const current=()=>pendingLogin===pending&&pending.epoch===sessionEpoch&&pending.operation===authOperation;
+    const mfa=pending.challenge==='mfa';let body;
+    try{
+      if(mfa){if(Object.keys(input).sort().join(',')!=='challenge_id,code,type')throw Error('验证参数不合法');body=accountSecurity.factorPayload({type:input.type,code:input.code});}
+      else{if(Object.keys(input).sort().join(',')!=='challenge_id,new_password,old_password'||typeof input.old_password!=='string'||!input.old_password||input.old_password.length>128||typeof input.new_password!=='string'||input.new_password.length<6||input.new_password.length>128||input.old_password===input.new_password)throw Error('请输入当前密码及不同的有效新密码');body={old_password:input.old_password,new_password:input.new_password};}
+    }catch(e){return authChallengeError(e.message);}
+    pendingLoginBusy=true;loginTransitions.add(pending.operation);
+    try{
+      const r=await cloudFetch('POST',mfa?'/api/auth/mfa/verify':'/api/auth/password/change',body,20000,pending.token,{noRedirect:true,includeRetryAfter:true});
+      if(!current())return changedSession();
+      if(!r.ok){if(['session_revoked','token_expired','invalid_session','invalid_token'].includes(r.error?.code))pendingLogin=null;return accountSecurity.securityRemoteFailure(r);}
+      if(!mfa){if(r.data?.ok!==true||r.data?.requires_relogin!==true)return authChallengeError('未确认密码已修改，请联系管理员');pendingLogin=null;return {ok:true,requires_relogin:true};}
+      const operation=pending.operation,epoch=pending.epoch,currentLogin=()=>authOperation===operation&&sessionEpoch===epoch;
+      return await finishAuthResponse(r.data,{operation,epoch,current:currentLogin,stopped:Promise.resolve(),stoppedPython:pythonRunDrain,previous:pending});
+    }finally{if(pending.operation===authOperation)pendingLoginBusy=false;loginTransitions.delete(pending.operation);}
+  });
+  async function securityAccountAction(action,input={}){
+    if(!signedIn()||!signedIn('class.read')||input?.expectedEpoch!==sessionEpoch)return changedSession();
+    if(!authSecure())return invalidHttps();
+    if(accountSecurityOperation)return authChallengeError('账号安全操作正在进行，请等待结果','challenge_busy',409);
+    const epoch=sessionEpoch,token=session.token,op={epoch,token};
+    const password=action==='change'?input.old_password:input.current_password;
+    if(typeof password!=='string'||!password||password.length>128)return authChallengeError('请输入当前密码');
+    const allowed=action==='change'?['old_password','new_password','expectedEpoch','factor']:['current_password','expectedEpoch','factor'];
+    if(Object.keys(input).some(k=>!allowed.includes(k)))return authChallengeError('安全请求含未知字段');
+    const body=action==='change'?{old_password:password,new_password:input.new_password}:{current_password:password};
+    if(action==='change'&&(typeof input.new_password!=='string'||input.new_password.length<6||input.new_password.length>128||input.new_password===password))return authChallengeError('请使用不同的有效新密码');
+    try{if(session.user?.mfa_enabled===true)body.factor=accountSecurity.factorPayload(input.factor);}catch(e){return authChallengeError(e.message);}
+    accountSecurityOperation=op;
+    try{
+      const r=await cloudFetch('POST',action==='change'?'/api/auth/password/change':'/api/auth/sessions/revoke-all',body,20000,token,{noRedirect:true,includeRetryAfter:true});
+      if(epoch!==sessionEpoch||session.token!==token)return changedSession();
+      if(!r.ok)return accountSecurity.securityRemoteFailure(r);
+      if(r.data?.ok!==true||r.data?.requires_relogin!==true)return authChallengeError('服务器未确认安全操作');
+      expireSession({status:401,error:{code:'session_revoked',message:action==='change'?'密码已修改，请使用新密码重新登录。':'所有会话已撤销，请重新登录。'}});return {ok:true,requires_relogin:true};
+    }finally{if(accountSecurityOperation===op)accountSecurityOperation=null;}
+  }
+  ipcMain.handle('auth:change-password',(_e,input)=>securityAccountAction('change',input));
+  ipcMain.handle('auth:revoke-sessions',(_e,input)=>securityAccountAction('revoke',input));
   ipcMain.handle('auth:me', async () => {
     const token=session.token,epoch=sessionEpoch,operation=authOperation;
+    if(!authSecure()){if(token)expireSession(invalidHttps());return invalidHttps();}
     if(!token)return {ok:false,status:401,user:null,error:{message:'请先登录',code:'unauthorized'}};
     const current=()=>operation===authOperation&&epoch===sessionEpoch&&session.token===token;
     const first=!sessionVerified,beforeAI=signedIn('ai.use');
-    const me=await cloudFetch('GET','/api/auth/me');
+    const me=await cloudFetch('GET','/api/auth/me',undefined,20000,token,{noRedirect:true});
     if(!current())return me.ok?changedSession():me;
     if(!me.ok)return {ok:false,status:me.status,error:me.error};
     if(!applyVerifiedMe(me.data)){
@@ -1616,7 +1691,7 @@ function registerIpc() {
     authOperation+=1;clearSession();
     const stoppedPython=pythonRunDrain,stopped=restartRuntimePipeline().catch(()=>{});
     // 先撤销本地权限；旧请求只用旧 token 发到服务端，不得清掉之后的新登录。
-    if(oldToken){try{await cloudFetch('POST','/api/auth/logout',undefined,3500,oldToken);}catch{/* ignore */}}
+    if(oldToken&&authSecure()){const drain=cloudFetch('POST','/api/auth/logout',undefined,3500,oldToken,{noRedirect:true}).catch(()=>{});logoutDrain=drain;await drain;if(logoutDrain===drain)logoutDrain=null;}
     const [,pythonClosed]=await Promise.all([stopped,stoppedPython]);return pythonClosed.ok?{ok:true}:pythonClosed;
   });
 

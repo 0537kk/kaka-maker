@@ -2,9 +2,11 @@ import {brand,brandText,isDefaultBrand} from '../brand.mjs';
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {localDemoEligible,verifiedDemoStatus} from '../demo-visibility.mjs';
 import {accountSessionMessage} from '../session-access.mjs';
+import {safeDesktopAuthBase,projectedLoginChallenge} from '../account-security.mjs';
 import { BrandMark, Icon } from '../components/Icons.jsx';
 import { k } from '../cloud.js';
 import PasswordRecovery from './PasswordRecovery.jsx';
+import AccountSecurityForm from './AccountSecurityForm.jsx';
 
 const DEMO_ACCOUNTS = [
   { label: '学员 · 小满', account: '13800000003', password: 'student123', tint: 'mint' },
@@ -19,9 +21,11 @@ export default function LoginScreen({ info, onLogged, notice }) {
   const [busy, setBusy] = useState(false);
   const [show, setShow] = useState(false);
   const [recover,setRecover]=useState(false);
+  const [challenge,setChallenge]=useState(null);
+  const secure=safeDesktopAuthBase(info?.apiBase);
   const [demoEnabled,setDemoEnabled]=useState(false);
   const demoSeq=useRef(0),mounted=useRef(false),inputRevision=useRef(0),demoFill=useRef(null);
-  const demoEligible=localDemoEligible(info,isDefaultBrand)&&!recover;
+  const demoEligible=localDemoEligible(info,isDefaultBrand)&&!recover&&!challenge;
   function clearAutoFill(){
     if(demoFill.current){demoFill.current=null;++inputRevision.current;setAccount('');setPassword('');}
   }
@@ -41,7 +45,7 @@ export default function LoginScreen({ info, onLogged, notice }) {
   },[refreshDemo]);
   function manualEdit(set,value){++inputRevision.current;demoFill.current=null;set(value);}
   async function pickDemo(d){
-    if(!demoEnabled||busy||recover)return;
+    if(!demoEnabled||busy||recover||challenge)return;
     const edit=++inputRevision.current;
     if(!await refreshDemo()||!mounted.current||edit!==inputRevision.current)return;
     demoFill.current={account:d.account,password:d.password};
@@ -51,15 +55,18 @@ export default function LoginScreen({ info, onLogged, notice }) {
 
   async function submit(e) {
     if (e) e.preventDefault();
-    if (busy||recover) return;
+    if(busy||recover||challenge)return;
+    if(!secure){setError('账号安全操作需要 HTTPS 机构服务（本机开发地址除外）。');return;}
     if (!account.trim() || !password) { setError('先输入账号和密码哦'); return; }
     const submittedRevision=++inputRevision.current;setBusy(true); setError('');
     try {
       if(demoFill.current?.account===account&&demoFill.current?.password===password){
         if(!await refreshDemo()||!mounted.current||submittedRevision!==inputRevision.current){setError('演示账号当前未启用，请输入已分配的账号。');return;}
       }
-      const res = await k.auth.login({ account: account.trim(), password });
-      if (!res.ok) { setError(accountSessionMessage(res.error)); return; }
+      const res=await k.auth.login({account:account.trim(),password});
+      if(!mounted.current||submittedRevision!==inputRevision.current)return;
+      if(!res?.ok){setError(accountSessionMessage(res?.error)+(Number.isInteger(res?.retry_after)&&res.retry_after>0&&res.retry_after<=86400?' 请等待 '+res.retry_after+' 秒后手动重试。':''));return;}
+      if(res.challenge){const next=projectedLoginChallenge(res);if(!next){setError('服务器未确认有效验证阶段，请重新登录。');return;}demoFill.current=null;setPassword('');setShow(false);setChallenge(next);return;}
       onLogged(res);
     } catch (err) {
       setError(err.message || '登录失败，请稍后再试');
@@ -120,27 +127,27 @@ export default function LoginScreen({ info, onLogged, notice }) {
           <div className="login-welcome">
             <div className="mini-mark"><BrandMark size={30} /></div>
             <div>
-              <h2>{recover?'找回密码':'欢迎回来，小小创客 👋'}</h2>
-              <p>{recover?'通过注册手机号验证码安全重置。':brandText('登录你的咔咔创客账号，继续上一个好点子。')}</p>
+              <h2>{challenge?'验证账户身份':recover?'找回密码':'欢迎回来，小小创客 👋'}</h2>
+              <p>{challenge?'完成验证后才能进入工作台。':recover?'通过注册手机号验证码安全重置。':brandText('登录你的咔咔创客账号，继续上一个好点子。')}</p>
             </div>
           </div>
 
-          {recover?<PasswordRecovery initialPhone={account.trim()} onBack={target=>{if(target)setAccount(target);setPassword('');setShow(false);setError('');setRecover(false);}}/>:<>
+          {challenge?<AccountSecurityForm key={challenge.challenge_id+':'+challenge.challenge} challenge={challenge} onCancel={async()=>{const id=challenge.challenge_id;setChallenge(null);setPassword('');setError('');try{await k.auth.cancelChallenge({challenge_id:id});}catch{if(mounted.current)setError('无法确认验证取消，请重新登录。');}}} onResult={res=>{if(res.challenge){const next=projectedLoginChallenge(res);if(next)setChallenge(next);else{setChallenge(null);setError('未确认后续验证阶段，请重新登录。');}return;}if(res.requires_relogin){setChallenge(null);setPassword('');setError('密码已修改，请使用新密码重新登录。');return;}onLogged(res);}}/>:recover?<PasswordRecovery initialPhone={account.trim()} onBack={target=>{if(target)setAccount(target);setPassword('');setShow(false);setError('');setRecover(false);}}/>:<>
           <form onSubmit={submit} className="login-form" autoComplete="off">
             <label className="field-label" htmlFor="login-account">账号（手机号）</label>
             <div className="input-shell">
               <Icon name="users" size={17} />
-              <input id="login-account" name="account" value={account} onChange={(e) => manualEdit(setAccount,e.target.value)} placeholder="请输入机构或老师给你的账号" inputMode="numeric" autoFocus />
+              <input id="login-account" name="account" disabled={busy||!secure} value={account} onChange={(e) => manualEdit(setAccount,e.target.value)} placeholder="请输入机构或老师给你的账号" inputMode="numeric" autoFocus />
             </div>
             <label className="field-label" htmlFor="login-password">密码</label>
             <div className="input-shell">
               <Icon name="lock" size={17} />
-              <input id="login-password" name="password" type={show ? 'text' : 'password'} value={password} onChange={(e) => manualEdit(setPassword,e.target.value)} placeholder="请输入密码" />
+              <input id="login-password" name="password" disabled={busy||!secure} type={show ? 'text' : 'password'} value={password} onChange={(e) => manualEdit(setPassword,e.target.value)} placeholder="请输入密码" />
               <button type="button" className="link-btn" onClick={() => setShow((v) => !v)}>{show ? '隐藏' : '显示'}</button>
             </div>
             <div className="login-forgot-row"><button type="button" className="link-btn" disabled={busy} onClick={()=>{++inputRevision.current;demoFill.current=null;setPassword('');setShow(false);setError('');setRecover(true);}}>忘记密码？</button></div>
-            {(error||notice) && <div className="form-error" role="alert"><Icon name="alert" size={15} /> {error||notice}</div>}
-            <button type="submit" className="primary-btn login-submit" disabled={busy}>
+            {(error||notice||!secure) && <div className="form-error" role="alert"><Icon name="alert" size={15} /> {error||notice||'账号安全操作需要 HTTPS 机构服务（本机开发地址除外）。'}</div>}
+            <button type="submit" className="primary-btn login-submit" disabled={busy||!secure}>
               {busy ? <><span className="spinner" /> 正在登录…</> : <>进入我的创意工作台 <Icon name="arrowRight" size={17} /></>}
             </button>
           </form>

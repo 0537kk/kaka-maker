@@ -26,7 +26,11 @@ test('安全反馈精确 IPC：仅本人学生提交、短时课堂只提交、�
  role='student';handoff=false;id=9;
  const secondContext=vm.createContext({...inputContext,process:{...inputContext.process,env:{...inputContext.process.env,KAKA_CLOUD_API:'http://remote-fixture.invalid'}}});
  vm.runInContext(fs.readFileSync(mainPath,'utf8')+'\nuserData='+JSON.stringify(dir)+';registerIpc();',secondContext,{filename:mainPath});
- epoch=(await login()).session_epoch;const before=count();const insecure=await req('POST',P,payload);
+ const blockedLogin=await login();assert.equal(blockedLogin.error?.code,'auth_https_required');
+ // Simulate a legacy verified in-memory token only to exercise defense in
+ // depth in the report proxy; actual new insecure login is denied above.
+ vm.runInContext(`session={token:'synthetic-legacy-only',user:null,org:null};if(!applyVerifiedMe(${JSON.stringify({user:user(),org:{id:9,status:'active'},capabilities:user().capabilities})}))throw Error('fixture legacy account');globalThis.syntheticEpoch=()=>sessionEpoch;`,secondContext);
+ epoch=secondContext.syntheticEpoch();const before=count();const insecure=await req('POST',P,payload);
  assert.equal(insecure.error?.code,'safety_https_required');assert.equal(count(),before);
  assert.equal((await req('GET',P)).error?.code,'safety_https_required');assert.equal(count(),before);
  const localContext=vm.createContext({...inputContext,process:{...inputContext.process,env:{...inputContext.process.env,KAKA_CLOUD_API:'http://127.0.0.1:8787'}}});

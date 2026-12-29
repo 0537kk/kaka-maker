@@ -165,8 +165,10 @@ test('主进程真实 IPC / kaka:// 处理器由已验证会话门禁，撤销�
   const log=hold('/api/auth/logout',Response.json({ok:true}));
   const loggingOut=call('auth:logout');
   await log.entered;assert.equal(ctx.testSignedIn(),false);await gate();assert.equal((await call('app:info')).paths.projects,null);
-  assert.equal((await call('auth:login',{account:'test4',password:'test'})).ok,true);
-  log.release();assert.equal((await loggingOut).ok,true);assert.equal(ctx.testSignedIn(),true);
+  const beforeLogin=requests.filter(x=>x.p==='/api/auth/login').length;
+  const newLogin=call('auth:login',{account:'test4',password:'test'});
+  await new Promise(r=>setTimeout(r,5));assert.equal(requests.filter(x=>x.p==='/api/auth/login').length,beforeLogin,'wait for old global logout before sending new credentials');
+  log.release();assert.equal((await loggingOut).ok,true);assert.equal((await newLogin).ok,true);assert.equal(ctx.testSignedIn(),true);
   // 两个登录并发时只保留最后一次操作。
   const slowLogin=hold('/api/auth/login',Response.json({token:'old-fixture-token',user}));
   const firstLogin=call('auth:login',{account:'old',password:'test'});

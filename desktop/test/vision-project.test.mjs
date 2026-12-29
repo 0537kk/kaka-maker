@@ -42,7 +42,7 @@ test('真实主进程 IPC：图片确认及project/epoch必填，严格课堂与
  class Runtime {constructor(o){this.o=o;this.active=null;}async start(){}async shutdown(){}status(){return {state:'ready',ready:true};}}
  const stub={app:{isPackaged:false,setName(){},setPath(){},getVersion(){return '1'},getPath(){return dir;},whenReady(){return {then(){}}},on(){}},ipcMain:{handle:(n,f)=>handlers.set(n,f)},protocol:{registerSchemesAsPrivileged(){},handle(){}},safeStorage:{isEncryptionAvailable(){return false;}},shell:{openPath:async()=>''}};
  const context={meeting:{id:33,org_id:9,class_id:12,lesson_id:18,state:'live',title:'课堂'},class:{id:12,org_id:9,name:'班级'},lesson:{id:18,title:'课'},my_usage:{used:1,cap:3,remaining:2}};
- const ctx=vm.createContext({require:n=>n==='electron'?stub:n==='./hermes-runtime.cjs'?{HermesRuntime:Runtime}:require(n),__dirname:path.dirname(mainPath),__filename:mainPath,process:{...process,env:{KAKA_USER_DATA:dir,KAKA_NO_KEYCHAIN:'1',KAKA_CLOUD_API:'http://fixture.invalid'},resourcesPath:dir},console,Buffer,URL,TextEncoder,TextDecoder,Response,Headers,AbortSignal,AbortController,setTimeout,clearTimeout,
+ const ctx=vm.createContext({require:n=>n==='electron'?stub:n==='./hermes-runtime.cjs'?{HermesRuntime:Runtime}:require(n),__dirname:path.dirname(mainPath),__filename:mainPath,process:{...process,env:{KAKA_USER_DATA:dir,KAKA_NO_KEYCHAIN:'1',KAKA_CLOUD_API:'https://fixture.invalid'},resourcesPath:dir},console,Buffer,URL,TextEncoder,TextDecoder,Response,Headers,AbortSignal,AbortController,setTimeout,clearTimeout,
  fetch:async(url,opts)=>{
    const p=new URL(url).pathname;requests.push({p,method:opts.method,b:opts.body?JSON.parse(opts.body):null});
    if(p==='/api/auth/login')return Response.json({token:'fixture-token-only-123456789'});

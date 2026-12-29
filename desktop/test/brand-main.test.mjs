@@ -26,7 +26,11 @@ test('actual main VM selects white-label storage before name, exposes compiled b
  for(const binding of [undefined,{slug:original.slug,product_id:original.product_id,server_hash:'a'.repeat(64)},{slug:clone.slug,product_id:clone.product_id,server_hash:'b'.repeat(64)}]){
    store({token:'synthetic-foreign-token',binding});vm.runInContext('session={token:null,user:null,org:null};restoreSession();',context);assert.equal(vm.runInContext('session.token',context),null);
  }
- vm.runInContext('session={token:"synthetic-own-token",user:null,org:null};persistSession();session={token:null,user:null,org:null};restoreSession();',context);
+ // First prove an unverified purported token cannot replace a persisted session.
+ vm.runInContext('session={token:"synthetic-unverified-ticket",user:null,org:null};sessionVerified=false;persistSession();',context);
+ assert.equal(JSON.parse(Buffer.from(fs.readFileSync(sessionFile,'utf8'),'base64').toString('utf8')).token,'synthetic-foreign-token');
+ // This fixture specifically exercises binding a previously verified normal session.
+ vm.runInContext('session={token:"synthetic-own-token",user:{id:7,role:"teacher",org_id:9,status:"active"},org:{id:9,status:"active"}};sessionVerified=true;persistSession();sessionVerified=false;session={token:null,user:null,org:null};restoreSession();',context);
  assert.equal(vm.runInContext('session.token',context),'synthetic-own-token');
  const persisted=JSON.parse(Buffer.from(fs.readFileSync(sessionFile,'utf8'),'base64').toString('utf8'));assert.equal(persisted.binding.slug,clone.slug);assert.equal(persisted.binding.product_id,clone.product_id);assert.equal(persisted.binding.server_hash,req('./account-storage.cjs').serverIdentity(clone.api_base));
  vm.runInContext('session={token:null,user:null,org:null};',context);

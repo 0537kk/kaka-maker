@@ -61,7 +61,13 @@ try {
   state.studentId = acc.json?.data?.id;
   assert('机构新增学员账号', acc.status === 201 && state.studentId, `HTTP ${acc.status} ${acc.text.slice(0, 160)}`);
   const loginNew = await call('POST', '/api/auth/login', null, { account: phone, password: 'test1234' });
-  assert('新学员可用初始密码登录', loginNew.status === 200 && loginNew.json?.user?.role === 'student');
+  assert('新学员初始密码仅能取得首次改密受限凭据', loginNew.status === 200 && loginNew.json?.user?.role === 'student' && loginNew.json?.auth_stage === 'password_change_required' && loginNew.json?.capabilities?.length === 0);
+  const deniedNew=await call('GET','/api/auth/me',loginNew.json.token);
+  assert('首次改密凭据不能查询普通会话',deniedNew.status===403);
+  const newChanged=await call('POST','/api/auth/password/change',loginNew.json.token,{old_password:'test1234',new_password:'test-only-new-123!'});
+  assert('首次修改独立密码成功后必须重新登录',newChanged.status===200&&newChanged.json?.requires_relogin===true);
+  const newLogin=await call('POST','/api/auth/login',null,{account:phone,password:'test-only-new-123!'});
+  assert('首次改密完成后取得正常学生会话',newLogin.status===200&&newLogin.json?.auth_stage==='authenticated');
   const ord = await call('POST', '/api/org/student-orders', org, { student_id: state.studentId, package_id: 1, months: 1, kind: 'package', note: '接口测试开通' });
   state.orderId = ord.json?.data?.id;
   assert('创建学员开通订单', ord.status === 201 && state.orderId, `HTTP ${ord.status} ${ord.text.slice(0, 200)}`);
