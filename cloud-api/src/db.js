@@ -61,7 +61,7 @@ function migrateRbac(db) {
   db.exec('BEGIN IMMEDIATE');
   try {
     const version = Number(db.prepare('PRAGMA user_version').get().user_version);
-    if (version > 9) throw new Error('数据库版本超出当前服务端支持范围');
+    if (version > 10) throw new Error('数据库版本超出当前服务端支持范围');
     db.exec(fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8'));
     if (version === 0) {
       const columns = new Set(db.prepare('PRAGMA table_info(handoffs)').all().map(c => c.name));
@@ -172,6 +172,15 @@ function migrateRbac(db) {
       db.exec("UPDATE recharge_orders SET checkout_version=0,payment_state='legacy_unverified',idempotency_digest=NULL,code_url=NULL,operation_token=NULL,operation_until_ms=NULL");
       db.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_recharge_v9_out ON recharge_orders(out_trade_no) WHERE checkout_version=1; CREATE UNIQUE INDEX IF NOT EXISTS idx_recharge_v9_request ON recharge_orders(org_id,user_id,idempotency_digest) WHERE checkout_version=1; CREATE UNIQUE INDEX IF NOT EXISTS idx_recharge_v9_transaction ON recharge_orders(transaction_id) WHERE checkout_version=1 AND transaction_id IS NOT NULL;");
       db.exec('PRAGMA user_version = 9');
+    }
+    if(version<10){
+      // A pre-v10 DB cannot establish trusted new refund/accounting history.
+      // Preserve existing recharge and ledger data; ambiguous imported partial
+      // refund records require manual backup review rather than guessing.
+      for(const t of ['recharge_refunds','refund_hold_receipts','wechat_refund_notifications']){
+        if(Number(db.prepare("SELECT COUNT(*) AS n FROM "+t).get().n)>0)throw new Error('退款迁移发现未验证的历史记录，请先人工核对备份：'+t);
+      }
+      db.exec('PRAGMA user_version = 10');
     }
     db.exec('COMMIT');
   } catch (err) {

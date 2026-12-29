@@ -264,3 +264,29 @@ CREATE TABLE IF NOT EXISTS recharge_payment_receipts (
 CREATE TABLE IF NOT EXISTS wechat_payment_notifications (
  event_id TEXT PRIMARY KEY, order_id INTEGER NOT NULL, transaction_id TEXT NOT NULL, received_at TEXT NOT NULL
 );
+
+-- v10: one full original-route refund per proven recharge; frozen points are
+-- tracked by an exact hold ledger receipt and an optional exact release.
+CREATE TABLE IF NOT EXISTS recharge_refunds (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, order_id INTEGER NOT NULL UNIQUE, org_id INTEGER NOT NULL,
+ amount_fen INTEGER NOT NULL CHECK(amount_fen>0), points INTEGER NOT NULL CHECK(points>0),
+ out_trade_no TEXT NOT NULL, transaction_id TEXT NOT NULL, app_id TEXT NOT NULL, merchant_id TEXT NOT NULL,
+ requested_by INTEGER NOT NULL, approved_by INTEGER, rejected_by INTEGER,
+ out_refund_no TEXT UNIQUE, provider_refund_id TEXT UNIQUE, provider_status TEXT,
+ status TEXT NOT NULL CHECK(status IN ('requested','rejected','processing','unknown','not_found','abnormal','completed','closed')),
+ points_state TEXT NOT NULL CHECK(points_state IN ('none','held','deducted','released')),
+ retry_blocked INTEGER NOT NULL DEFAULT 0 CHECK(retry_blocked IN (0,1)),
+ abnormal_seen INTEGER NOT NULL DEFAULT 0 CHECK(abnormal_seen IN (0,1)),
+ success_seen INTEGER NOT NULL DEFAULT 0 CHECK(success_seen IN (0,1)), closed_seen INTEGER NOT NULL DEFAULT 0 CHECK(closed_seen IN (0,1)),
+ reason TEXT, reject_reason TEXT, requested_at TEXT NOT NULL, approved_at TEXT, rejected_at TEXT,
+ completed_at TEXT, closed_at TEXT, updated_at TEXT NOT NULL,
+ operation_token TEXT, operation_until_ms INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_refunds_org_status ON recharge_refunds(org_id,status,id);
+CREATE TABLE IF NOT EXISTS refund_hold_receipts (
+ refund_id INTEGER PRIMARY KEY, org_id INTEGER NOT NULL, points INTEGER NOT NULL CHECK(points>0),
+ hold_ledger_id INTEGER NOT NULL UNIQUE, release_ledger_id INTEGER UNIQUE, created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS wechat_refund_notifications (
+ event_id TEXT PRIMARY KEY, refund_id INTEGER NOT NULL, provider_refund_id TEXT NOT NULL, event_type TEXT NOT NULL, received_at TEXT NOT NULL
+);

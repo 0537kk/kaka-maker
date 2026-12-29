@@ -135,9 +135,9 @@ test('v7 migration retires old plaintext codes and preserves user rows; v8 new s
  let db=openDb(file);const id=insertRow(db,'orgs',{name:'Preserved',code:'OLD'});
  insertRow(db,'sms_codes',{phone:'13980000099',code:'123456',purpose:'reset',expires_at:'2099-01-01',used:0});
  db.exec('PRAGMA user_version=7');db.close();db=openDb(file);
- assert.equal(row(db,'PRAGMA user_version').user_version,9);assert.equal(row(db,'SELECT name FROM orgs WHERE id=?',[id]).name,'Preserved');
+ assert.equal(row(db,'PRAGMA user_version').user_version,10);assert.equal(row(db,'SELECT name FROM orgs WHERE id=?',[id]).name,'Preserved');
  assert.deepEqual([row(db,'SELECT code FROM sms_codes').code,row(db,'SELECT used FROM sms_codes').used],[null,1]);
- db.close();db=openDb(file);assert.equal(row(db,'PRAGMA user_version').user_version,9);db.close();
+ db.close();db=openDb(file);assert.equal(row(db,'PRAGMA user_version').user_version,10);db.close();
 });
 
 test('IP/global send quotas are persistent across arbitrary phone numbers; failures count and Retry-After is numeric',async t=>{

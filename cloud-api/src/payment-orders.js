@@ -5,6 +5,7 @@ import {row,rows,run,tx,now,insertRow,parseJson,addPoints} from './db.js';
 import {HttpError} from './crud.js';
 import {auditAction} from './permissions.js';
 import {getPaymentConfig,paymentStatus,createWechatPayClient} from './wechat-pay-service.js';
+import {refundOrderSummary} from './refund-orders.js';
 const MAX_FEN=10000000,MIN_FEN=1,LEASE_MS=120000;
 const KEY=/^[A-Za-z0-9_-]{16,128}$/,TRADE_NO=/^[A-Za-z0-9_-]{6,32}$/,TRANSACTION=/^[A-Za-z0-9_-]{1,64}$/;
 const REQUEST_FIELDS=['amount','pay_method','idempotency_key'];
@@ -45,14 +46,14 @@ function validCodeUrl(value){
 }
 function isBusy(o){return Number(o.operation_until_ms||0)>Date.now();}
 function retryEligible(o){return o.status==='pending'&&retryStates.has(o.payment_state)&&!o.code_url&&!o.provider_trade_state;}
-export function rechargeDto(o,c=getPaymentConfig(),admin=false){
+export function rechargeDto(o,c=getPaymentConfig(),admin=false,db=null){
  if(!o)return null;
  const s=paymentStatus(c),real=merchantMatches(o,c),mock=o.checkout_version===1&&o.channel==='mock'&&s.mode==='dev'&&s.simulation_allowed&&process.env.NODE_ENV!=='production';
  const pending=o.status==='pending',busy=isBusy(o);
  const canRetry=real&&retryEligible(o)&&!busy;
  return {id:o.id,org_id:o.org_id,user_id:o.user_id,amount:o.amount,amount_fen:o.amount_fen??null,points:o.points,points_per_yuan:o.points_per_yuan??null,status:o.status,pay_method:o.pay_method,channel:o.channel,out_trade_no:o.out_trade_no,created_at:o.created_at,paid_at:o.paid_at,closed_at:o.closed_at??null,updated_at:o.updated_at??null,payment_state:o.checkout_version===1?o.payment_state:'legacy_unverified',provider_trade_state:o.provider_trade_state??null,transaction_id:o.checkout_version===1?o.transaction_id??null:null,
   code_url:!admin&&real&&pending&&o.payment_state==='awaiting_payment'&&validCodeUrl(o.code_url)?o.code_url:null,
-  can_simulate:mock&&pending&&!busy,can_reconcile:real&&['pending','paid'].includes(o.status)&&!busy,can_close:pending&&(real||mock)&&!busy&&o.payment_state!=='review_required',can_retry:canRetry&&!admin};
+  can_simulate:mock&&pending&&!busy,can_reconcile:real&&['pending','paid'].includes(o.status)&&!busy,can_close:pending&&(real||mock)&&!busy&&o.payment_state!=='review_required',can_retry:canRetry&&!admin,...refundOrderSummary(db,o,c,admin)};
 }
 function loadScoped(db,req,id,admin=false){
  const o=getOrder(db,allowedId(id));
@@ -67,7 +68,7 @@ export function listRechargeOrders(db,req,admin=false){
  const w=where.length?'WHERE '+where.join(' AND '):'';
  const page=Math.max(1,Math.min(1000000,Math.trunc(Number(q.page)||1))),size=Math.max(1,Math.min(200,Math.trunc(Number(q.page_size)|| (admin?50:200))));
  const list=rows(db,'SELECT * FROM recharge_orders '+w+' ORDER BY id DESC LIMIT ? OFFSET ?',[...args,size,(page-1)*size]),total=row(db,'SELECT COUNT(*) n FROM recharge_orders '+w,args).n,c=getPaymentConfig();
- return {data:list.map(o=>rechargeDto(o,c,admin)),total,page,page_size:size};
+ return {data:list.map(o=>rechargeDto(o,c,admin,db)),total,page,page_size:size};
 }
 function snapshot(db,o){
  check(o?.checkout_version===1&&o.org_id>0&&o.user_id>0&&TRADE_NO.test(o.out_trade_no||'')&&['wechat','mock'].includes(o.channel)&&o.points>0&&o.points===pointsFor(o.amount_fen,o.points_per_yuan)&&amountFen(o.amount)===o.amount_fen,409,'订单充值快照不匹配，请人工核对','payment_mismatch');
@@ -269,7 +270,7 @@ export function createPaymentManager(db,{fetchImpl}={}){
      else try{o=(await queryOrder(o,req,{retryCreate:true,token})).order;}catch{/* existing idempotent request remains recoverable */}
     }finally{release(db,o.id,token);}
    }
-   return {order:rechargeDto(getOrder(db,o.id)),fresh:found.fresh};
+   return {order:rechargeDto(getOrder(db,o.id),getPaymentConfig(),false,db),fresh:found.fresh};
   },
   async reconcile(req,id,b={},admin=false){
    check(plain(b)&&Object.keys(b).every(k=>k==='retry_create')&&(!Object.hasOwn(b,'retry_create')||typeof b.retry_create==='boolean'),400,'核对请求参数不合法','invalid_request');
@@ -277,22 +278,22 @@ export function createPaymentManager(db,{fetchImpl}={}){
    const o=loadScoped(db,req,id,admin);check(o.checkout_version===1&&o.channel==='wechat'&&o.status!=='closed',409,'仅真实待核对/已支付订单支持微信查单','invalid_state');
    clientFor(o);const token=acquire(db,o.id);check(token,409,'订单正在处理，请稍后核对','payment_operation_in_progress');
    let result;try{result=await queryOrder(o,req,{retryCreate:b.retry_create===true,token});}finally{release(db,o.id,token);}
-   return {order:rechargeDto(getOrder(db,o.id),getPaymentConfig(),admin),idempotent:result.idempotent};
+   return {order:rechargeDto(getOrder(db,o.id),getPaymentConfig(),admin,db),idempotent:result.idempotent};
   },
   async close(req,id,admin=false){
    const o=loadScoped(db,req,id,admin);check(o.checkout_version===1,409,'历史未核验订单需人工处理','invalid_state');
    check(o.status!=='paid',409,'订单已支付，不能关闭','payment_already_paid');
-   if(o.status==='closed')return rechargeDto(o,getPaymentConfig(),admin);
+   if(o.status==='closed')return rechargeDto(o,getPaymentConfig(),admin,db);
    if(o.channel==='mock'){
     const s=paymentStatus(getPaymentConfig());check(s.mode==='dev'&&s.simulation_allowed&&process.env.NODE_ENV!=='production',409,'当前未开启本地演示订单操作','simulation_unavailable');
-    return rechargeDto(markClosed(db,o,req,'simulation',null),getPaymentConfig(),admin);
+    return rechargeDto(markClosed(db,o,req,'simulation',null),getPaymentConfig(),admin,db);
    }
    clientFor(o);const token=acquire(db,o.id);check(token,409,'订单正在处理，请稍后再试','payment_operation_in_progress');
    try{await queryOrder(o,req,{closing:true,token});}finally{release(db,o.id,token);}
-   return rechargeDto(getOrder(db,o.id),getPaymentConfig(),admin);
+   return rechargeDto(getOrder(db,o.id),getPaymentConfig(),admin,db);
   },
-  simulate(req,id,admin=false){const o=loadScoped(db,req,id,admin),r=payRechargeOrder(db,o.id,req);return {order:rechargeDto(r.order,getPaymentConfig(),admin),idempotent:r.idempotent};},
-  get(req,id,admin=false){return rechargeDto(loadScoped(db,req,id,admin),getPaymentConfig(),admin);},
+  simulate(req,id,admin=false){const o=loadScoped(db,req,id,admin),r=payRechargeOrder(db,o.id,req);return {order:rechargeDto(r.order,getPaymentConfig(),admin,db),idempotent:r.idempotent};},
+  get(req,id,admin=false){return rechargeDto(loadScoped(db,req,id,admin),getPaymentConfig(),admin,db);},
   async notify(headers,raw){
    const c=getPaymentConfig(),s=paymentStatus(c);
    check(s.mode==='wechat'&&s.available,503,'微信支付未配置','payment_unavailable');

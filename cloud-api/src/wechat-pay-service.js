@@ -7,11 +7,14 @@ import {TextDecoder} from 'node:util';
 import {HttpError} from './crud.js';
 
 const ORIGIN='https://api.mch.weixin.qq.com';
-const NATIVE_PATH='/v3/pay/transactions/native',ORDER_PATH='/v3/pay/transactions/out-trade-no/';
+const NATIVE_PATH='/v3/pay/transactions/native',ORDER_PATH='/v3/pay/transactions/out-trade-no/',REFUND_PATH='/v3/refund/domestic/refunds';
 const SIGNATURE_TYPE='WECHATPAY2-SHA256-RSA2048';
 const MAX_BYTES=1024*1024,MAX_KEY_BYTES=32768,MAX_CIPHERTEXT_BYTES=768*1024,TIMEOUT_MS=10000,CLOCK_WINDOW=300;
 const ORDER=/^[A-Za-z0-9_\-|*]{6,32}$/;
 const states=new Set(['SUCCESS','REFUND','NOTPAY','CLOSED','REVOKED','USERPAYING','PAYERROR']);
+const refundStates=new Set(['SUCCESS','CLOSED','PROCESSING','ABNORMAL']);
+const refundEvents=new Set(['REFUND.SUCCESS','REFUND.CLOSED','REFUND.ABNORMAL']);
+const REFUND_NO=/^[A-Za-z0-9_\-|*@]{1,64}$/;
 const credentials=new WeakMap(),safeErrors=new WeakSet();
 const safeError=(status,message,code)=>{const e=new HttpError(status,message,code);safeErrors.add(e);return e;};
 const unavailable=()=>safeError(503,'微信支付通道尚未启用或配置不完整。','payment_unavailable');
@@ -20,14 +23,18 @@ const upstreamError=()=>safeError(502,'无法确认微信支付服务响应，�
 const invalidSignature=notify=>safeError(notify?401:502,'微信支付报文的签名或时间校验未通过。','wechat_signature_invalid');
 const invalidNotification=()=>safeError(400,'微信支付通知格式或内容校验未通过。','wechat_notification_invalid');
 const missingOrder=()=>safeError(404,'微信支付已确认该商户订单不存在。','wechat_order_not_found');
+const missingRefund=()=>safeError(404,'微信支付已确认该商户退款单不存在。','wechat_refund_not_found');
+const refundsDisabled=()=>safeError(503,'微信原路退款申请尚未启用。','wechat_refunds_disabled');
 const object=value=>value!==null&&typeof value==='object'&&!Array.isArray(value);
 const cleanText=(value,max,min=1)=>typeof value==='string'&&value.length>=min&&[...value].length<=max&&!/[\x00-\x1f\x7f]/.test(value);
 const integer=(value,min,max)=>Number.isSafeInteger(value)&&value>=min&&value<=max;
 const orderValid=value=>typeof value==='string'&&ORDER.test(value);
+const refundNoValid=value=>typeof value==='string'&&REFUND_NO.test(value);
+const providerIdValid=value=>typeof value==='string'&&/^[A-Za-z0-9_-]{1,32}$/.test(value);
 
 function publicConfig(mode,reason,metadata={}){
   const available=mode==='wechat'||mode==='dev',simulation_allowed=mode==='dev';
-  return Object.freeze({mode,available,methods:Object.freeze(mode==='wechat'?['wechat']:simulation_allowed?['wechat','alipay']:[]),simulation_allowed,reason,...metadata});
+  return Object.freeze({mode,available,methods:Object.freeze(mode==='wechat'?['wechat']:simulation_allowed?['wechat','alipay']:[]),simulation_allowed,refunds_enabled:false,reason,...metadata});
 }
 function boundedFile(file){
   if(typeof file!=='string'||!file||file.length>4096||file.includes('\0'))throw Error('invalid key path');
@@ -77,14 +84,18 @@ export function getPaymentConfig(env=process.env){
     if(!rsa2048(merchantPrivate)||!rsa2048(platformPublic)||
        crypto.createPublicKey(merchantPrivate).export({type:'spki',format:'der'}).equals(platformPublic.export({type:'spki',format:'der'})))
       throw Error('invalid RSA key');
-    const config=publicConfig('wechat','wechat_ready',{appid,mchid});
-    credentials.set(config,{merchantPrivate,platformPublic,merchantSerial:merchantSerial.toUpperCase(),platformKeyId,apiKey:Buffer.from(apiKey,'utf8'),notifyUrl});
+    // Refund notification has an independent route, derived only from the
+    // already validated merchant server origin. No request may supply it.
+    const refundNotifyUrl=new URL('/api/payments/wechat/refund-notify',notifyUrl).href;
+    const refunds_enabled=env.KAKA_WXPAY_REFUNDS_ENABLED==='true'&&refundNotifyUrl.length<=256;
+    const config=publicConfig('wechat','wechat_ready',{appid,mchid,refunds_enabled});
+    credentials.set(config,{merchantPrivate,platformPublic,merchantSerial:merchantSerial.toUpperCase(),platformKeyId,apiKey:Buffer.from(apiKey,'utf8'),notifyUrl,refundNotifyUrl});
     return config;
   }catch{return publicConfig('disabled','wechat_configuration_invalid');}
 }
 export function paymentStatus(config=getPaymentConfig()){
   const mode=config?.mode==='wechat'&&credentials.has(config)?'wechat':config?.mode==='dev'&&config?.available===true&&config?.simulation_allowed===true?'dev':'disabled';
-  return {mode,available:mode!=='disabled',methods:mode==='wechat'?['wechat']:mode==='dev'?['wechat','alipay']:[],simulation_allowed:mode==='dev',
+  return {mode,available:mode!=='disabled',methods:mode==='wechat'?['wechat']:mode==='dev'?['wechat','alipay']:[],simulation_allowed:mode==='dev',refunds_enabled:mode==='wechat'&&config.refunds_enabled===true,
     reason:mode==='wechat'?'wechat_ready':mode==='dev'?'development_simulation':['production_simulation_disabled','wechat_configuration_invalid','unsupported_payment_mode','payment_disabled'].includes(config?.reason)?config.reason:'payment_disabled'};
 }
 
@@ -200,6 +211,63 @@ function normalizeTransaction(raw,config,{requestedOrder,notify=false}={}){
   // intentionally discarded rather than copied into the order ledger.
   return result;
 }
+// Ordinary domestic refund replies intentionally omit appid/mchid. Merchant
+// identity is the authenticated outbound API context; all four identifiers
+// and the full amount must independently match the immutable local snapshot.
+// A notification instead contains mchid but no currency or refund channel.
+function normalizeRefund(raw,config,{requestedRefund,original,notify=false,eventType}={}){
+  const bad=notify?invalidNotification:upstreamError;
+  if(!object(raw)||!providerIdValid(raw.refund_id)||!refundNoValid(raw.out_refund_no)||
+     !providerIdValid(raw.transaction_id)||!orderValid(raw.out_trade_no)||
+     requestedRefund!==undefined&&raw.out_refund_no!==requestedRefund||
+     original&&(raw.out_refund_no!==original.out_refund_no||raw.transaction_id!==original.transaction_id||raw.out_trade_no!==original.out_trade_no)||
+     raw.mchid!==undefined&&raw.mchid!==config.mchid||raw.appid!==undefined&&raw.appid!==config.appid)throw bad();
+  const status=notify?raw.refund_status:raw.status;
+  if(!refundStates.has(status)||notify&&(raw.mchid!==config.mchid||eventType!=='REFUND.'+status||!refundEvents.has(eventType))||
+     (!notify||raw.channel!==undefined)&&raw.channel!=='ORIGINAL')throw bad();
+  const result={refund_id:raw.refund_id,out_refund_no:raw.out_refund_no,transaction_id:raw.transaction_id,out_trade_no:raw.out_trade_no,status};
+  if(notify)result.mchid=raw.mchid;
+  else{
+    if(!rfc3339(raw.create_time))throw bad();
+    result.channel=raw.channel;result.create_time=raw.create_time;
+  }
+  if(status==='SUCCESS'||raw.success_time!==undefined){if(!rfc3339(raw.success_time))throw bad();result.success_time=raw.success_time;}
+  const a=raw.amount;
+  if(!object(a)||!integer(a.total,1,2147483647)||a.refund!==a.total||
+     original&&a.total!==original.amount_fen||
+     !integer(a.payer_total,0,a.total)||!integer(a.payer_refund,0,a.payer_total)||
+     (!notify||a.currency!==undefined)&&a.currency!=='CNY')throw bad();
+  const amount={total:a.total,refund:a.refund,payer_total:a.payer_total,payer_refund:a.payer_refund};
+  if(!notify){
+    if(!integer(a.settlement_total,0,a.total)||!integer(a.settlement_refund,0,a.settlement_total)||!integer(a.discount_refund,0,a.refund))throw bad();
+    amount.settlement_total=a.settlement_total;amount.settlement_refund=a.settlement_refund;amount.discount_refund=a.discount_refund;amount.currency=a.currency;
+  }
+  // Do not expose the user's receiving account, funding source, or any
+  // undisclosed identity/currency fields. In particular, a refund callback
+  // cannot by itself establish the channel or currency.
+  result.amount=amount;
+  return result;
+}
+function decodeNotification(creds,headers,rawBody,now,{originalType,events,summaryMax}){
+  if(!Buffer.isBuffer(rawBody)||rawBody.length===0||rawBody.length>MAX_BYTES)throw invalidNotification();
+  verifyRaw(creds,headers,rawBody,now,true);
+  const e=strictJson(rawBody,invalidNotification),r=e.resource;
+  if(typeof e.id!=='string'||!/^[A-Za-z0-9_-]{1,36}$/.test(e.id)||!rfc3339(e.create_time)||!events.has(e.event_type)||
+     e.resource_type!=='encrypt-resource'||!cleanText(e.summary,summaryMax)||!object(r)||r.original_type!==originalType||r.algorithm!=='AEAD_AES_256_GCM'||
+     !cleanText(r.nonce,16)||Buffer.byteLength(r.nonce,'utf8')!==12||
+     r.associated_data!==undefined&&(!cleanText(r.associated_data,16,0)||Buffer.byteLength(r.associated_data,'utf8')>16))throw invalidNotification();
+  const encrypted=base64(r.ciphertext,MAX_BYTES);
+  if(!encrypted||encrypted.length<17||encrypted.length>MAX_CIPHERTEXT_BYTES)throw invalidNotification();
+  let clear;
+  try{
+    const decipher=crypto.createDecipheriv('aes-256-gcm',creds.apiKey,Buffer.from(r.nonce,'utf8'),{authTagLength:16});
+    decipher.setAAD(Buffer.from(r.associated_data??'','utf8'));
+    decipher.setAuthTag(encrypted.subarray(encrypted.length-16));
+    clear=Buffer.concat([decipher.update(encrypted.subarray(0,-16)),decipher.final()]);
+  }catch{throw invalidNotification();}
+  try{return {id:e.id,event_type:e.event_type,create_time:e.create_time,payload:strictJson(clear,invalidNotification)};}
+  finally{clear.fill(0);}
+}
 function validCodeUrl(value){
   if(typeof value!=='string'||value.length>256||!/^weixin:\/\/wxpay\/bizpayurl(?:\/up)?\?/.test(value)||/[\x00-\x20\x7f\\#]/.test(value))return false;
   try{
@@ -264,6 +332,7 @@ export function createWechatPayClient({config=getPaymentConfig(),fetchImpl=fetch
         if(response.status===200&&operation!=='close')return strictJson(raw,upstreamError);
         // Never treat an unsigned/ambiguous error as a nonexistent order.
         if(operation==='query'&&response.status===404&&strictJson(raw,upstreamError).code==='ORDER_NOT_EXIST')throw missingOrder();
+        if(operation==='refund-query'&&response.status===404&&strictJson(raw,upstreamError).code==='RESOURCE_NOT_EXISTS')throw missingRefund();
         throw upstreamError();
       };
       const timeout=new Promise((_,reject)=>{timer=setTimeout(()=>{controller.abort();reject(upstreamError());},TIMEOUT_MS);});
@@ -290,28 +359,38 @@ export function createWechatPayClient({config=getPaymentConfig(),fetchImpl=fetch
     requireWechat();if(!orderValid(out_trade_no))throw invalidRequest();
     return exchange('POST',ORDER_PATH+encodeURIComponent(out_trade_no)+'/close',{mchid:config.mchid},'close');
   }
-  function verifyNotification(headers,rawBody){
+  async function refundCreate(input){
     const c=requireWechat();
-    if(!Buffer.isBuffer(rawBody)||rawBody.length===0||rawBody.length>MAX_BYTES)throw invalidNotification();
-    verifyRaw(c,headers,rawBody,now,true);
-    const e=strictJson(rawBody,invalidNotification),r=e.resource;
-    if(typeof e.id!=='string'||!/^[A-Za-z0-9_-]{1,36}$/.test(e.id)||!rfc3339(e.create_time)||e.event_type!=='TRANSACTION.SUCCESS'||
-       e.resource_type!=='encrypt-resource'||!cleanText(e.summary,64)||!object(r)||r.original_type!=='transaction'||r.algorithm!=='AEAD_AES_256_GCM'||
-       !cleanText(r.nonce,16)||Buffer.byteLength(r.nonce,'utf8')!==12||
-       r.associated_data!==undefined&&(!cleanText(r.associated_data,16,0)||Buffer.byteLength(r.associated_data,'utf8')>16))throw invalidNotification();
-    const encrypted=base64(r.ciphertext,MAX_BYTES);
-    if(!encrypted||encrypted.length<17||encrypted.length>MAX_CIPHERTEXT_BYTES)throw invalidNotification();
-    let clear;
-    try{
-      const decipher=crypto.createDecipheriv('aes-256-gcm',c.apiKey,Buffer.from(r.nonce,'utf8'),{authTagLength:16});
-      decipher.setAAD(Buffer.from(r.associated_data??'','utf8'));
-      decipher.setAuthTag(encrypted.subarray(encrypted.length-16));
-      clear=Buffer.concat([decipher.update(encrypted.subarray(0,-16)),decipher.final()]);
-    }catch{throw invalidNotification();}
-    try{
-      const transaction=normalizeTransaction(strictJson(clear,invalidNotification),config,{notify:true});
-      return {id:e.id,event_type:e.event_type,create_time:e.create_time,transaction};
-    }finally{clear.fill(0);}
+    if(config.refunds_enabled!==true||c.refundNotifyUrl.length>256)throw refundsDisabled();
+    if(!object(input)||Object.keys(input).sort().join(',')!=='amount_fen,out_refund_no,out_trade_no,transaction_id')throw invalidRequest();
+    const original=Object.freeze({out_trade_no:input.out_trade_no,transaction_id:input.transaction_id,out_refund_no:input.out_refund_no,amount_fen:input.amount_fen});
+    if(!orderValid(original.out_trade_no)||!providerIdValid(original.transaction_id)||!refundNoValid(original.out_refund_no)||
+       !integer(original.amount_fen,1,2147483647))throw invalidRequest();
+    // WeChat requires exactly one of transaction_id and out_trade_no in
+    // the wire request; the latter is still mandatory for local matching.
+    // Support only one full original-route refund, never partial/custom
+    // accounts, caller-supplied URL, SMS, reason or arbitrary other fields.
+    const payload={transaction_id:original.transaction_id,out_refund_no:original.out_refund_no,notify_url:c.refundNotifyUrl,
+      amount:{refund:original.amount_fen,total:original.amount_fen,currency:'CNY'}};
+    const result=await exchange('POST',REFUND_PATH,payload,'refund-create');
+    // A signed 200 is acceptance, not business confirmation; only the
+    // caller's subsequent authenticated refund query can finalize accounting.
+    return normalizeRefund(result,config,{original});
   }
-  return Object.freeze({nativeCreate,query,close,verifyNotification});
+  async function queryRefund(out_refund_no){
+    requireWechat();if(!refundNoValid(out_refund_no))throw invalidRequest();
+    const result=await exchange('GET',REFUND_PATH+'/'+encodeURIComponent(out_refund_no),undefined,'refund-query');
+    return normalizeRefund(result,config,{requestedRefund:out_refund_no});
+  }
+  function verifyNotification(headers,rawBody){
+    const {id,event_type,create_time,payload}=decodeNotification(requireWechat(),headers,rawBody,now,{originalType:'transaction',events:new Set(['TRANSACTION.SUCCESS']),summaryMax:64});
+    return {id,event_type,create_time,transaction:normalizeTransaction(payload,config,{notify:true})};
+  }
+  function verifyRefundNotification(headers,rawBody){
+    // Existing refund results remain verifiable when new applications are
+    // disabled, but still require fully configured merchant credentials.
+    const {id,event_type,create_time,payload}=decodeNotification(requireWechat(),headers,rawBody,now,{originalType:'refund',events:refundEvents,summaryMax:16});
+    return {id,event_type,create_time,refund:normalizeRefund(payload,config,{notify:true,eventType:event_type})};
+  }
+  return Object.freeze({nativeCreate,query,close,verifyNotification,refundCreate,queryRefund,verifyRefundNotification});
 }
