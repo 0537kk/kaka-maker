@@ -3,6 +3,7 @@ import { createContext, useContext } from 'react';
 import {brand,brandStorageKey} from './brand.js';
 import {institutionOperationError} from './pages/institution-entitlements.js';
 import {accountExpiryError} from './pages/account-expiry.js';
+import {rateLimitMessage,retryAfterSeconds,rateConfigError} from './pages/rate-limit-policy.js';
 
 const TOKEN_KEY = brandStorageKey('kaka_admin_token');
 
@@ -35,13 +36,16 @@ function apiErrorForResponse(status,payload,path,retryAfterHeader) {
   let message=original||`请求失败（${status}）`;
   if(status===403&&!identityInvalid) message=/[权]|禁止|不能|仅限/.test(original)?original:'当前账号无权执行此操作，请联系管理员确认权限。';
   message=accountExpiryError({code,message:institutionOperationError({code,message})});
+  const retryAfter=retryAfterSeconds(retryAfterHeader);
+  if(status===429)message=rateLimitMessage(code,retryAfter)||message;
+  else if(status===400||status===409)message=rateConfigError(code)||message;
   if(path!=='/auth/login'&&(status===401||identityInvalid)) {
     auth.clear();
     auth.notice=identityInvalid?(message||'账号或所属机构不可用，请联系管理员。'):'登录状态已失效，请重新登录。';
     window.dispatchEvent(new CustomEvent('kaka:unauthorized'));
   }
   const error=new ApiError(message,status,code);
-  const retryAfter=Number(retryAfterHeader);if(typeof retryAfterHeader==='string'&&/^\d+$/.test(retryAfterHeader)&&Number.isSafeInteger(retryAfter)&&retryAfter>0&&retryAfter<=86400)error.retryAfter=retryAfter;
+  if(retryAfter!==null)error.retryAfter=retryAfter;
   return error;
 }
 /** path 以 / 开头、不含 /api 前缀，如 '/org/accounts?role=student' */

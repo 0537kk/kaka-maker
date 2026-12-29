@@ -1,6 +1,7 @@
 import {brand,brandText} from '../brand.mjs';
 import {protectedContentMessage} from '../safety-reports.mjs';
 import {packageBlock,packageNotice,packageErrorMessage} from '../package-entitlement.mjs';
+import {orgRateMessage} from '../org-rate-limit.mjs';
 import {protectionAccess,CONSENT_MESSAGE} from '../student-protection.mjs';
 import React, { useEffect, useRef, useState } from 'react';
 import { Icon } from '../components/Icons.jsx';
@@ -909,7 +910,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
       return;
     }
     if (evt.type === 'error') {
-      const partial=liveRef.current.trim();const packageDenied=packageErrorMessage(evt.code),blocked=packageDenied||protectedContentMessage(evt.code,evt.message);const msg=blocked||evt.message||'刚才卡了一下，再试一次吧。';
+      const partial=liveRef.current.trim();const packageDenied=packageErrorMessage(evt.code),rateDenied=orgRateMessage(evt.code,evt.retry_after),blocked=rateDenied||packageDenied||protectedContentMessage(evt.code,evt.message);const msg=blocked||evt.message||'刚才卡了一下，再试一次吧。';
       runningRef.current = null; setRunning(null); setStatusText(''); setToolInfo(null); setLiveAssistantText('');
       commitAssistant(run, partial ? `${partial}\n\n⚠️ ${msg}` : `⚠️ ${msg}`, { error: true, modelLabel: run.modelLabel || modelShort });
       if(blocked){setDraft(old=>old.trim()?old:run.instruction);notify(blocked,'info');if(packageDenied)setModelOpen(true);}else notify(brandText('这次没有完成，看看阿飞说了什么'), 'error');
@@ -954,7 +955,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
     if(res?.ok&&(res.projectId!==run.projectId||res.epoch!==run.epoch||res.generation!==run.generation||res.requestId!==run.requestId||run.taskId&&run.taskId!==res.taskId||run.sessionId&&run.sessionId!==res.sessionId)){
       k.engine.cancel(engineCancelPayload({...run,taskId:res.taskId})).catch(()=>{});res={ok:false,error:'创作回执与当前会话不一致，已请求停止。'};
     }
-    if(!res?.ok){const raw=typeof res?.error==='string'?res.error:res?.error?.message||'Hermes 引擎暂时不可用，请稍后再试。';const packageDenied=packageErrorMessage(res?.code||res?.error?.code),blocked=packageDenied||protectedContentMessage(res?.code||res?.error?.code,raw);const msg=blocked||raw;runningRef.current=null;setRunning(null);setStatusText('');setToolInfo(null);commitAssistant(run,`⚠️ 哎呀，${brand.persona}现在开不了工：${msg}`,{error:true,modelLabel:run.modelLabel||modelShort});if(res?.code==='student_consent_required'||blocked)setDraft(old=>old.trim()?old:text);if(res?.code==='model_unavailable'||packageDenied){if(res.status?.models)onModelChange?.(res.status);setDraft(old=>old.trim()?old:text);setModelOpen(true);}if(cur.meta.classroom&&['meeting_unavailable','meeting_ended','meeting_cap_reached','meeting_usage_unknown','not_in_class','not_joined','invalid_classroom'].includes(res?.code))setDraft(text);notify(msg,'error');return;}
+    if(!res?.ok){const raw=typeof res?.error==='string'?res.error:res?.error?.message||'Hermes 引擎暂时不可用，请稍后再试。';const code=res?.code||res?.error?.code,packageDenied=packageErrorMessage(code),rateDenied=orgRateMessage(code,res?.retry_after??res?.error?.retry_after),blocked=rateDenied||packageDenied||protectedContentMessage(code,raw);const msg=blocked||raw;runningRef.current=null;setRunning(null);setStatusText('');setToolInfo(null);commitAssistant(run,`⚠️ 哎呀，${brand.persona}现在开不了工：${msg}`,{error:true,modelLabel:run.modelLabel||modelShort});if(res?.code==='student_consent_required'||blocked)setDraft(old=>old.trim()?old:text);if(res?.code==='model_unavailable'||packageDenied){if(res.status?.models)onModelChange?.(res.status);setDraft(old=>old.trim()?old:text);setModelOpen(true);}if(cur.meta.classroom&&['meeting_unavailable','meeting_ended','meeting_cap_reached','meeting_usage_unknown','not_in_class','not_joined','invalid_classroom'].includes(res?.code))setDraft(text);notify(msg,'error');return;}
     run.taskId=res.taskId;run.sessionId=res.sessionId||null;run.modelLabel=res.modelLabel||modelShort;setRunning({projectId:c.projectId,taskId:res.taskId,sessionId:run.sessionId});
   }
 

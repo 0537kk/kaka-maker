@@ -1,3 +1,4 @@
+import { enforceOrgRate } from '../org-rate-limits.js';
 // Fixed first-party, read-only teaching tools: internal MCP 2025-06-18 JSON HTTP subset.
 // No external server, executable, arbitrary command, filesystem access or network connector is configured or invoked.
 import {row,rows,run,tx,now} from '../db.js';
@@ -236,6 +237,7 @@ export default async function teachingFeatureRoutes(app,{db}){
     if(!only(params,['name','arguments'])||typeof params.name!=='string'||!object(params.arguments===undefined?{}:params.arguments))return rpcError(reply,id,400,-32602,'工具参数不合法');
     const x=byKey.get(params.name);
     if(!x||x.type!=='tool')return rpcError(reply,id,400,-32602,'只允许固定内置只读工具');
+    if(x.key==='course_lesson_outline' && canUse(db,req,x))enforceOrgRate(db,req,'course_access');
     try{
       const data=tx(db,()=>{
         if(!canUse(db,req,x))forbidden();

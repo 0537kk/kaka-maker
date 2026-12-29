@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const DATA_DIR = process.env.KAKA_DATA_DIR || path.resolve(__dirname, '..', 'data');
 export const CLOUD_DIR = path.join(DATA_DIR, 'cloud');
-export const CURRENT_SCHEMA_VERSION = 18;
+export const CURRENT_SCHEMA_VERSION = 19;
 
 export function openDb(dbPath = process.env.KAKA_DB || path.join(DATA_DIR, 'kaka.sqlite')) {
   fs.mkdirSync(path.dirname(dbPath), { recursive: true });
@@ -247,6 +247,11 @@ function migrateRbac(db) {
         for(const [name,type] of fields)if(!columns.has(name))db.exec('ALTER TABLE '+table+' ADD COLUMN '+name+' '+type);
       }
       db.exec('PRAGMA user_version = 18');
+    }
+    if(version<19){
+      // Legacy scope rows/settings remain intact and are interpreted
+      // conservatively at runtime. Never infer prior traffic or counters.
+      db.exec('PRAGMA user_version = 19');
     }
     db.exec('COMMIT');
   } catch (err) {

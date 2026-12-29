@@ -10,6 +10,7 @@ import { normalizeAccountExpiry, persistedAccountExpiryMs, accountExpiryError } 
 import { retireAccountExpiryCredentials } from '../account-expiry-records.js';
 import { validatePackageMetadata, packageModelOptions, presentPackage, assertPackageNotReferenced, validatePackageAccountFields } from '../package-rules.js';
 import { normalizeOrderIntent, loadOrderRequest, saveOrderRequest, loadSalePackage, orderAmount, decorateStudentOrders } from '../student-order-intent.js';
+import { enforceOrgRate } from '../org-rate-limits.js';
 
 const COURSE_KINDS = ['web', 'game', 'python', 'cpp', 'arduino', 'microbit', 'image', 'video', 'audio', 'doc'];
 
@@ -393,6 +394,7 @@ export default async function orgRoutes(app, { db }) {
     const lesson = row(db, 'SELECT * FROM lessons WHERE id = ?', [m.lesson_id]);
     const course = lesson ? row(db, 'SELECT id, title, source, org_id,status,plaza_status FROM course_series WHERE id = ?', [lesson.series_id]) : null;
     if(!course || lesson.status!=='published' || course.status!=='published' || !(course.source==='official' || course.source==='school' && Number(course.org_id)===Number(req.user.org_id) || ['school','plaza'].includes(course.source) && course.plaza_status==='approved')) throw new HttpError(403,'该课堂课时已不可见','course_unavailable');
+    enforceOrgRate(db,req,'course_access');
     const opener = row(db, 'SELECT id, name FROM users WHERE id = ?', [m.opened_by]);
     const assets = lesson ? rows(db, 'SELECT id, "group" AS group_name, title, kind, url, content FROM lesson_assets WHERE lesson_id = ? ORDER BY "group", sort, id', [lesson.id]) : [];
     const note = lesson && req.user.role!=='student' && Number(m.opened_by)===Number(req.user.id) ? row(db, 'SELECT body FROM lesson_notes WHERE lesson_id = ? AND teacher_id = ?', [lesson.id, m.opened_by]) : null;
@@ -571,6 +573,7 @@ export default async function orgRoutes(app, { db }) {
   app.get('/api/org/meetings/:id/prompts', { preHandler: guard(db,['org_admin','teacher','student'],'meeting.read') }, anyWrap(async (req) => {
     const m = loadMeeting(req, req.params.id);
     if (req.user.role === 'student' && !row(db, 'SELECT 1 AS ok FROM meeting_members WHERE meeting_id = ? AND user_id = ?', [m.id, req.user.id])) throw new HttpError(403, '你尚未加入该课堂', 'forbidden');
+    enforceOrgRate(db,req,'course_access');
     const sql = req.user.role === 'student'
       ? 'SELECT p.*, u.name AS user_name FROM meeting_prompts p LEFT JOIN users u ON u.id = p.user_id WHERE p.meeting_id = ? AND p.user_id = ? ORDER BY p.id DESC LIMIT 100'
       : 'SELECT p.*, u.name AS user_name FROM meeting_prompts p LEFT JOIN users u ON u.id = p.user_id WHERE p.meeting_id = ? ORDER BY p.id DESC LIMIT 200';

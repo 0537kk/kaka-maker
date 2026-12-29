@@ -1,4 +1,5 @@
 import {brand,brandText} from '../brand.js';
+import {changedDefaultRate,RATE_PRECEDENCE,parseRateLimit} from './rate-limit-policy.js';
 // 平台管理端 · 计费与模型 / 用量记录 / 在线充值（原创本地实现）
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import CodeModelPanel from './CodeModelPanel.jsx';
@@ -42,9 +43,10 @@ export function SuperBilling() {
     setForm({
       platformName: s['platform.name'] ?? brand.product_name, points_per_yuan: s['billing.points_per_yuan'] ?? 100,
       region: Math.round(Number(s['region.warning_ratio'] ?? 0.8) * 100), seat: Math.round(Number(s['seat.warning_ratio'] ?? 0.9) * 100),
-      rate: s['access.rate_limit_default'] ?? 60, ai: s['ai.mode'] ?? 'demo', notice: s['platform.notice'] ?? '',
+      rate: Object.hasOwn(s,'access.rate_limit_default')?s['access.rate_limit_default']:60, ai: s['ai.mode'] ?? 'demo', notice: s['platform.notice'] ?? '',
     });
   }, [settingsQ.data]);
+  const rateDefaultInvalid=Boolean(settingsQ.data&&Object.hasOwn(settingsQ.data,'access.rate_limit_default')&&(()=>{try{parseRateLimit(settingsQ.data['access.rate_limit_default']);return false;}catch{return true;}})());
   const models = modelsQ.data || [];
   const legacyModels = models.filter((m) => !INDEPENDENT_MODEL_NAMES.includes(m?.name));
   const [mModal, setMModal] = useState(null); const [mf, setMf] = useState({}); const [mErr, setMErr] = useState(''); const [mBusy, setMBusy] = useState(false); const [mTesting, setMTesting] = useState(false);
@@ -120,11 +122,14 @@ export function SuperBilling() {
   const saveSettings = async () => {
     if (!form.platformName.trim()) { toast.error('平台名称不能为空'); return; }
     if (!(Number(form.points_per_yuan) > 0)) { toast.error('每元兑换积分必须大于 0'); return; }
+    if(!settingsQ.data){toast.error('请先读取平台设置再保存。');return;}
+    const old=Object.hasOwn(settingsQ.data,'access.rate_limit_default')?settingsQ.data['access.rate_limit_default']:60;
+    let changed;try{changed=changedDefaultRate(form.rate,old);}catch(e){toast.error(e);return;}
     setSaving(true);
     try {
       await api('/admin/settings', { method: 'PUT', body: { settings: {
         'platform.name': form.platformName.trim(), 'platform.notice': form.notice || '', 'billing.points_per_yuan': Number(form.points_per_yuan),
-        'region.warning_ratio': Number(form.region) / 100, 'seat.warning_ratio': Number(form.seat) / 100, 'access.rate_limit_default': Number(form.rate) || 60,
+        'region.warning_ratio': Number(form.region) / 100, 'seat.warning_ratio': Number(form.seat) / 100,...(changed===null?{}:{'access.rate_limit_default':changed}),
       } } });
       toast.success('平台设置已保存'); setSaved(true); await settingsQ.reload(true); setTimeout(() => setSaved(false), 2500);
     } catch (e) { toast.error(e); } finally { setSaving(false); }
@@ -272,7 +277,8 @@ export function SuperBilling() {
               <Field label="积分兑换比例" hint="1 元人民币可兑换多少积分（影响机构在线充值到账积分）"><Input type="number" value={form.points_per_yuan} onChange={(e) => setForm((f) => ({ ...f, points_per_yuan: e.target.value }))} /></Field>
               <Field label="区域积分预警阈值（%）" hint="区域用量达到额度的一定比例时在“区域预警”中提示"><Input type="number" value={form.region} onChange={(e) => setForm((f) => ({ ...f, region: e.target.value }))} /></Field>
               <Field label="席位使用率预警阈值（%）" hint="教师 / 学员账号接近席位上限时提示"><Input type="number" value={form.seat} onChange={(e) => setForm((f) => ({ ...f, seat: e.target.value }))} /></Field>
-              <Field label="默认课程访问限流（次/分钟）" hint="新建机构的默认限流参考值"><Input type="number" value={form.rate} onChange={(e) => setForm((f) => ({ ...f, rate: e.target.value }))} /></Field>
+              <Field label="平台默认访问限流（次/分钟）" hint={'适用于课程访问、AI 请求、作品发布，严格 1–10000 整数。'+RATE_PRECEDENCE}><Input aria-label="平台默认限流" inputMode="numeric" disabled={saving||!settingsQ.data} value={form.rate??''} onChange={e=>setForm(f=>({...f,rate:e.target.value}))}/></Field>
+              {rateDefaultInvalid?<div className="notice warn span2"><AlertTriangle size={15}/><span>原平台默认值配置异常，服务端采用安全默认 60 次/分钟。保存其它设置不会默默改动原值，请明确填写合规整数进行校正。</span></div>:null}
               <Field label="当前 AI 通道状态" hint="AI 通道由“AI 模型与计费单价”里的供应商配置控制"><Input value={`AI 通道：${provider?.active ? `${provider.label}（${provider.upstream_model}）` : 'kaka-local 本地演示'}`} disabled /></Field>
               <Field label="平台公告 / 登录页提示" className="span2"><Textarea rows={3} value={form.notice} onChange={(e) => setForm((f) => ({ ...f, notice: e.target.value }))} placeholder="展示给所有登录用户的平台提示" /></Field>
             </div>

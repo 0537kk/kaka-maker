@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { openDb, insertRow, row, rows, run } from '../src/db.js';
+import { openDb, insertRow, row, rows, run, CURRENT_SCHEMA_VERSION } from '../src/db.js';
 import { buildApp } from '../src/app.js';
 import { signToken } from '../src/auth.js';
 
@@ -152,7 +152,7 @@ test('v17 migration adds null model list and actual grant receipt fields without
  const ord=insertRow(db,'student_orders',{org_id:org,student_id:uid,package_id:pkg,status:'activated',months:1});
  for(const [table,fields] of [['billing_packages',['allowed_models']],['student_orders',['granted_points','package_expire_before','package_expire_after']]])for(const field of fields)if(db.prepare('PRAGMA table_info('+table+')').all().some(c=>c.name===field))db.exec('ALTER TABLE '+table+' DROP COLUMN '+field);
  db.exec('DROP TABLE IF EXISTS student_order_requests; PRAGMA user_version=17');db.close();db=openDb(file);
- assert.equal(row(db,'PRAGMA user_version').user_version,18);
+ assert.equal(row(db,'PRAGMA user_version').user_version,CURRENT_SCHEMA_VERSION);
  assert.equal(row(db,'SELECT allowed_models FROM billing_packages WHERE id=?',[pkg]).allowed_models,null);
  assert.equal(row(db,'SELECT features_json FROM billing_packages WHERE id=?',[pkg]).features_json,'["kaka-chat"]');
  const old=row(db,'SELECT * FROM student_orders WHERE id=?',[ord]);assert.equal(old.status,'activated');assert.equal(old.granted_points,null);assert.equal(old.package_expire_before,null);assert.equal(old.package_expire_after,null);

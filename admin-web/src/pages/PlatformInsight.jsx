@@ -1,3 +1,4 @@
+import {rateScopeLabel,parseRateLimit} from './rate-limit-policy.js';
 // 平台管理端 · 区域预警 / 机构区域账号 / 共享 IP / 访问异常（基于现有后台数据派生，原创本地实现）
 import React, { useMemo, useState } from 'react';
 import {
@@ -255,8 +256,12 @@ export function SuperAccessAnomalies() {
     for (const [ip, arr] of byIp) { if (ip === '127.0.0.1' || ip === '::1') continue; if (arr.length >= 3) { const phones = new Set(arr.map((l) => l.phone).filter(Boolean)); list.push({ id: `lf-ip-${ip}`, type: '同 IP 多次登录失败', level: phones.size >= 3 ? 'high' : 'medium', subject: `${ip}（${phones.size} 个账号）`, org: arr[0].org_id, summary: `来源 IP ${ip} 在登录中失败 ${arr.length} 次，涉及账号：${[...phones].slice(0, 4).join('、')}${phones.size > 4 ? ' 等' : ''}`, time: arr[0].created_at, advice: '可能存在撞库或暴力尝试，建议核查来源并在网关层限制该 IP 的登录频率。' }); } }
     // 2) 访问事件中的限流 / 拒绝类事件
     for (const e of events) {
-      const k = String(e.kind || ''); const txt = `${k}${e.detail || ''}`;
-      if (/rate|limit|限流|限频|block|deny|denied|forbidden|拒绝|拦截|异常/i.test(txt)) list.push({ id: `ev-${e.id}`, type: '访问限流 / 拦截', level: /block|deny|forbidden|拒绝/i.test(txt) ? 'high' : 'medium', subject: userMap[Number(e.user_id)]?.name || `用户 #${e.user_id || '—'}`, org: e.org_id, summary: `${e.detail || `触发 ${k} 事件`}${e.ip ? ` · IP ${e.ip}` : ''}${e.course_id ? ` · 课程 #${e.course_id}` : ''}`, time: e.created_at, advice: '检查对应机构的访问限流设置是否过低，或确认是否存在异常高频访问。' });
+      const k=String(e.kind||'');const txt=`${k}${e.detail||''}`;
+      if(k==='rate_limit'){
+        const match=/^scope=(course_access|ai_request|works_publish); max_per_minute=(\d{1,5})$/.exec(String(e.detail||''));
+        let detail='范围或阈值待核对';if(match){try{detail=rateScopeLabel(match[1])+' · 当时有效上限 '+parseRateLimit(match[2])+' 次/分钟';}catch{}}
+        list.push({id:`ev-${e.id}`,type:'机构限流触发代表记录',level:'medium',subject:'机构范围聚合（不归因个人）',org:e.org_id,summary:detail+'；同机构同范围每60秒最多记录1条，不代表实际拒绝次数。',time:e.created_at,advice:'核对该机构当时的有效规则与教学安排，不据此判定某个学员或老师的异常行为。'});
+      }else if(/rate|limit|限流|限频|block|deny|denied|forbidden|拒绝|拦截|异常/i.test(txt))list.push({id:`ev-${e.id}`,type:'其它访问拦截线索',level:/block|deny|forbidden|拒绝/i.test(txt)?'high':'medium',subject:userMap[Number(e.user_id)]?.name||`用户 #${e.user_id||'—'}`,org:e.org_id,summary:`${e.detail||`触发 ${k} 事件`}${e.ip?` · IP ${e.ip}`:''}${e.course_id?` · 课程 #${e.course_id}`:''}`,time:e.created_at,advice:'核对原始事件记录及实际业务原因。'});
     }
     // 3) 同一用户单小时 AI 调用 >= 20 次
     const buckets = new Map();
@@ -271,7 +276,7 @@ export function SuperAccessAnomalies() {
   const kindTone = (k) => /rate|限流|限频/i.test(k) ? 'amber' : /block|deny|forbidden|拒绝/i.test(k) ? 'red' : /login|登录/i.test(k) ? 'blue' : 'gray';
   return (
     <>
-      <PageHeader title="访问异常" icon={ShieldAlert} sub="汇总登录失败聚集、访问限流拦截与单用户 AI 高频调用等异常线索，帮助平台及时发现撞库尝试、脚本滥用或限流配置过低。" actions={<Button variant="outline" icon={RefreshCw} onClick={() => q.reload().catch(() => {})}>刷新</Button>} />
+      <PageHeader title="访问异常" icon={ShieldAlert} sub="从已加载记录提取登录失败聚集、真实机构限流代表事件与 AI 高频调用等线索。机构限流聚合不代表个人异常或逐次请求统计。" actions={<Button variant="outline" icon={RefreshCw} onClick={() => q.reload().catch(() => {})}>刷新</Button>} />
       <div className="grid g4 mb16">
         <StatCard label="异常线索总数" value={fmtNum(stats.total)} icon={ShieldAlert} tone={stats.total ? 'amber' : 'green'} hint="登录失败聚集 / 限流拦截 / AI 高频调用" />
         <StatCard label="高风险线索" value={fmtNum(stats.high)} icon={AlertTriangle} tone="red" hint="失败 ≥5 次、同 IP 多账号或明确拦截" />
@@ -287,7 +292,7 @@ export function SuperAccessAnomalies() {
         </div>
         {q.loading && !q.data ? <Loading text="正在分析访问数据…" /> : q.error && !q.data ? <EmptyState icon={AlertTriangle} title="加载失败" desc={q.error.message} action={<Button onClick={() => q.reload().catch(() => {})}>重试</Button>} /> : tab === 'anomalies' ? (
           <div style={{ padding: '0 12px 14px' }}>
-            <DataTable rows={rowsA} emptyText={anomalies.length === 0 ? '暂未发现访问异常' : '没有符合条件的线索'} emptyDesc={anomalies.length === 0 ? '系统会自动从登录日志中聚合失败聚集（同一账号或 IP 失败 ≥3 次）、从访问事件中提取限流拦截记录、并识别单用户单小时 AI 调用 ≥20 次的高频行为。当前数据一切正常。' : '调整筛选条件后再试。'} columns={[
+            <DataTable rows={rowsA} emptyText={anomalies.length === 0 ? '暂未发现访问异常' : '没有符合条件的线索'} emptyDesc={anomalies.length === 0 ? '当前已加载记录没有符合聚合规则的线索；不代表未发生其它异常。' : '调整筛选条件后再试。'} columns={[
               { key: 'level', title: '风险等级', render: (a) => <Badge tone={a.level === 'high' ? 'red' : 'amber'} dot>{a.level === 'high' ? '高风险' : '中风险'}</Badge> },
               { key: 'type', title: '异常类型', render: (a) => <div><b style={{ fontSize: 13.5 }}>{a.type}</b><div className="small muted" style={{ marginTop: 3 }}>{a.subject}</div></div> },
               { key: 'summary', title: '线索详情', render: (a) => <span className="small" style={{ display: 'inline-block', maxWidth: 360, lineHeight: 1.6 }}>{a.summary}</span> },
@@ -298,10 +303,10 @@ export function SuperAccessAnomalies() {
           </div>
         ) : (
           <div style={{ padding: '0 12px 14px' }}>
-            <DataTable rows={rowsE} emptyText="还没有访问事件记录" emptyDesc="课程访问、访问限流、内容拦截等事件写入后，会在这里逐条展示（事件由业务接口在鉴权或访问控制触发时记录）。" columns={[
+            <DataTable rows={rowsE} emptyText="还没有访问事件记录" emptyDesc="仅展示实际保存的访问事件。机构限流每机构每范围60秒最多一条代表记录，不是逐次拦截次数。" columns={[
               { key: 'created_at', title: '时间', render: (e) => <span className="small muted" style={{ whiteSpace: 'nowrap' }}>{fmtTime(e.created_at)}</span> },
               { key: 'kind', title: '事件类型', render: (e) => <Badge tone={kindTone(e.kind || '')}>{e.kind || '访问'}</Badge> },
-              { key: 'user', title: '用户', render: (e) => { const u = userMap[Number(e.user_id)]; return <div><div className="small">{u?.name || (e.user_id ? `用户 #${e.user_id}` : '匿名')}</div><div className="small muted">{u ? roleLabel(u.role) : ''}</div></div>; } },
+              { key: 'user', title: '用户', render: (e) => { if(e.kind==='rate_limit')return <span className="small muted">机构聚合（不归因个人）</span>;const u = userMap[Number(e.user_id)]; return <div><div className="small">{u?.name || (e.user_id ? `用户 #${e.user_id}` : '匿名')}</div><div className="small muted">{u ? roleLabel(u.role) : ''}</div></div>; } },
               { key: 'org', title: '机构', render: (e) => <span className="small">{e.org_id ? (orgMap[Number(e.org_id)]?.name || `机构 #${e.org_id}`) : '—'}</span> },
               { key: 'course', title: '课程', render: (e) => <span className="small">{e.course_id ? `课程 #${e.course_id}` : '—'}</span> },
               { key: 'detail', title: '详情', render: (e) => <span className="small" style={{ display: 'inline-block', maxWidth: 300, lineHeight: 1.55 }}>{e.detail || '—'}</span> },

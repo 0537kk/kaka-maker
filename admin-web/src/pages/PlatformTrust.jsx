@@ -2,6 +2,7 @@ import { can } from '../permissions.js';
 import { useAuth } from '../api.js';
 // 平台管理端 · 作品库 / 黑客松 / 站内信 / 登录日志 / 微信访客 / 风控禁用 / 访问限流（原创本地实现）
 import React, { useEffect, useMemo, useState } from 'react';
+import {RATE_SCOPES,RATE_PRECEDENCE,RATE_MIN,RATE_MAX,rateScopeLabel,enabledRule,rateRulePatch,verifiedRatePolicy,verifiedEffectiveRate} from './rate-limit-policy.js';
 import {
   FolderKanban, Trophy, Inbox, ScrollText, QrCode, ShieldAlert, Gauge, RefreshCw, AlertTriangle, Send, CheckCircle2, XCircle,
   Eye, EyeOff, Search, Building2, Users, Clock, Globe2, MapPin, Smartphone, ShieldCheck, Trash2, Pencil, Plus, Save, Radio, Lock,
@@ -455,72 +456,100 @@ export function SuperRisk() {
    访问限流（课程访问频率控制）
 ============================================================ */
 export function SuperRateLimits() {
-  const toast = useToast(); const confirm = useConfirm();
-  const q = useAsync(async () => {
-    const [r, s] = await Promise.all([api('/admin/rate-limits?page_size=100'), api('/admin/settings')]);
-    return { rules: r.data || [], settings: s || {} };
-  }, []);
-  const { orgs, orgMap } = useOrgs();
-  const [editing, setEditing] = useState(null); const [f, setF] = useState({ org_id: '', scope: 'course_access', max_per_minute: 60, enabled: true }); const [err, setErr] = useState(''); const [busy, setBusy] = useState(false); const [toggling, setToggling] = useState(null);
-  const rules = q.data?.rules || [];
-  const def = q.data?.settings?.['access.rate_limit_default'] ?? 60;
-  const stats = useMemo(() => ({ total: rules.length, enabled: rules.filter((r) => r.enabled).length, orgs: new Set(rules.map((r) => r.org_id)).size, tightest: rules.length ? Math.min(...rules.map((r) => Number(r.max_per_minute || 0))) : 0 }), [rules]);
-  const open = (rule) => { setErr(''); if (rule) { setEditing(rule); setF({ org_id: String(rule.org_id || ''), scope: rule.scope || 'course_access', max_per_minute: rule.max_per_minute ?? 60, enabled: !!rule.enabled }); } else { setEditing({}); setF({ org_id: orgs[0] ? String(orgs[0].id) : '', scope: 'course_access', max_per_minute: def, enabled: true }); } };
-  const save = async () => {
+  const toast=useToast(),confirm=useConfirm(),{orgs,orgMap}=useOrgs();
+  const q=useAsync(async()=>{
+    const [r,p]=await Promise.all([api('/admin/rate-limits?page_size=100'),api('/admin/rate-limits/policy')]);
+    return {rules:Array.isArray(r.data)?r.data:[],policy:verifiedRatePolicy(p.data)};
+  },[]);
+  const [selectedOrg,setSelectedOrg]=useState(''),[editing,setEditing]=useState(null),[f,setF]=useState({org_id:'',scope:'course_access',max_per_minute:'',enabled:true});
+  const [err,setErr]=useState(''),[busy,setBusy]=useState(false),[toggling,setToggling]=useState(null);
+  useEffect(()=>{if(!selectedOrg&&orgs.length)setSelectedOrg(String(orgs[0].id));},[orgs,selectedOrg]);
+  const effective=useAsync(()=>selectedOrg?api('/admin/rate-limits/effective?org_id='+encodeURIComponent(selectedOrg)):Promise.resolve({data:null}),[selectedOrg]);
+  const current=verifiedEffectiveRate(effective.data,selectedOrg);
+  const rules=q.data?.rules||[],policy=q.data?.policy||null,def=policy?.defaults?.course_access;
+  const enabled=rules.filter(r=>r.rule_valid===true&&enabledRule(r)&&r.scope_canonical);
+  const stats={total:rules.length,enabled:enabled.length,orgs:new Set(enabled.map(r=>r.org_id)).size,legacy:rules.filter(r=>r.legacy===true||r.rule_valid!==true).length};
+  const reload=async()=>{await Promise.allSettled([q.reload(true),effective.reload(true)]);};
+  const open=rule=>{
     setErr('');
-    if (!f.org_id) { setErr('请选择要限流的机构'); return; }
-    const m = Number(f.max_per_minute); if (!Number.isFinite(m) || m < 1) { setErr('每分钟最大访问次数必须为正整数'); return; }
-    if (!f.scope.trim()) { setErr('请填写限流范围标识'); return; }
+    if(rule){setEditing(rule);setF({org_id:String(rule.org_id??''),scope:rule.scope_canonical||'',max_per_minute:String(rule.max_per_minute??''),enabled:enabledRule(rule)});}
+    else{setEditing({});setF({org_id:selectedOrg||String(orgs[0]?.id||''),scope:'course_access',max_per_minute:def===undefined?'':String(def),enabled:true});}
+  };
+  const save=async()=>{
+    if(busy||!editing)return;setErr('');
+    let body;try{body=rateRulePatch(f,editing.id?editing:null);}catch(e){setErr(e.message);return;}
+    if(!orgs.some(o=>String(o.id)===f.org_id)&&!editing.id){setErr('请选择实际存在的机构。');return;}
     setBusy(true);
-    const body = { org_id: Number(f.org_id), scope: f.scope.trim(), max_per_minute: Math.round(m), enabled: f.enabled ? 1 : 0 };
-    try {
-      if (editing.id) await api(`/admin/rate-limits/${editing.id}`, { method: 'PUT', body }); else await api('/admin/rate-limits', { method: 'POST', body });
-      toast.success(editing.id ? '限流规则已保存' : '限流规则已新增'); setEditing(null); await q.reload(true);
-    } catch (e) { setErr(e.message); } finally { setBusy(false); }
+    try{
+      if(editing.id)await api('/admin/rate-limits/'+editing.id,{method:'PUT',body});else await api('/admin/rate-limits',{method:'POST',body});
+      toast.success(editing.id?'限流规则已保存':'限流规则已新增');setEditing(null);await reload();
+    }catch(e){setErr(e.message);}finally{setBusy(false);}
   };
-  const toggle = async (r) => { setToggling(r.id); try { await api(`/admin/rate-limits/${r.id}`, { method: 'PUT', body: { enabled: r.enabled ? 0 : 1 } }); toast.success(r.enabled ? '已停用该限流规则' : '已启用该限流规则'); await q.reload(true); } catch (e) { toast.error(e); } finally { setToggling(null); } };
-  const remove = async (r) => {
-    const ok = await confirm({ title: '删除限流规则', danger: true, okText: '确认删除', message: `确定删除「${orgMap?.[Number(r.org_id)]?.name || '机构 #' + r.org_id}」的「${r.scope}」限流规则吗？删除后该机构将回落到平台默认限流（${def} 次 / 分钟）。` }); if (!ok) return;
-    try { await api(`/admin/rate-limits/${r.id}`, { method: 'DELETE' }); toast.success('限流规则已删除'); await q.reload(true); } catch (e) { toast.error(e); }
+  const toggle=async r=>{
+    if(toggling!==null||r.rule_valid!==true||!r.scope_canonical)return;
+    const was=enabledRule(r);setToggling(r.id);
+    try{
+      const ok=await confirm({title:was?'停用限流规则':'启用限流规则',okText:was?'确认停用':'确认启用',message:was?'停用该独立规则并不取消限流，会继承其余有效启用规则中的最小值；没有其它有效规则时继承平台默认。':'启用后由服务器实时核验，同范围有效规则取最小上限。确定启用吗？'});
+      if(!ok)return;
+      await api('/admin/rate-limits/'+r.id,{method:'PUT',body:{enabled:was?0:1}});toast.success(was?'已停用独立规则，仍按其它适用规则限流。':'已启用该限流规则');await reload();
+    }catch(e){toast.error(e);}finally{setToggling(null);}
   };
-  return (
-    <>
-      <PageHeader title="访问限流" icon={Gauge} sub="按机构配置课程与 AI 等高频接口的访问频率上限（次 / 分钟）。超出阈值时接口会返回限流提示并计入访问异常记录。" actions={<Button variant="outline" icon={RefreshCw} onClick={() => q.reload().catch(() => {})}>刷新</Button>} />
-      <div className="grid g4 mb16">
-        <StatCard label="限流规则数" value={fmtNum(stats.total)} icon={TimerReset} tone="purple" hint={`已启用 ${stats.enabled} 条`} />
-        <StatCard label="已配置机构" value={fmtNum(stats.orgs)} icon={Building2} tone="blue" hint="设有独立限流规则的机构数量" />
-        <StatCard label="平台默认阈值" value={`${fmtNum(def)} 次/分`} icon={Gauge} tone="amber" hint="未单独配置规则的机构沿用此默认值" />
-        <StatCard label="最严格阈值" value={stats.tightest ? `${fmtNum(stats.tightest)} 次/分` : '—'} icon={Lock} tone="red" hint="所有规则中的最小每分钟上限" />
+  const remove=async r=>{
+    if(toggling!==null)return;setToggling(r.id);
+    try{
+      const ok=await confirm({title:'删除限流规则',danger:true,okText:'确认删除',message:'确定删除该规则吗？删除只移除这条规则，不取消限流；其余有效启用规则取最小值，无其它有效规则时继承平台默认。'});
+      if(!ok)return;
+      await api('/admin/rate-limits/'+r.id,{method:'DELETE'});toast.success('独立规则已删除，请查看实际生效上限。');await reload();
+    }catch(e){toast.error(e);}finally{setToggling(null);}
+  };
+  return <>
+    <PageHeader title="访问限流" icon={Gauge} sub="配置机构每分钟实际课程访问、AI 请求和作品发布的频率上限。超出有效上限时服务端返回 429 及等待时间，该请求不会继续执行业务。"
+      actions={<Button variant="outline" icon={RefreshCw} onClick={reload}>刷新实际策略</Button>}/>
+    <div className="grid g4 mb16">
+      <StatCard label="已列出规则" value={fmtNum(stats.total)} icon={TimerReset} tone="purple" hint={`合规启用 ${stats.enabled} 条`}/>
+      <StatCard label="有合规启用规则的机构" value={fmtNum(stats.orgs)} icon={Building2} tone="blue" hint="仅统计当前已加载规则"/>
+      <StatCard label="平台默认阈值" value={def===undefined?'—':`${fmtNum(def)} 次/分`} icon={Gauge} tone="amber" hint={policy?(policy.default_valid?'没有有效启用的机构规则时继承':'原默认配置异常，当前采用安全默认'):'默认策略未核对'}/>
+      <StatCard label="旧记录 / 待核对" value={fmtNum(stats.legacy)} icon={Lock} tone="red" hint="历史范围映射、重复和异常需人工核对"/>
+    </div>
+    <div className="notice info mb16"><Info size={15}/><span>{RATE_PRECEDENCE} 规则范围仅限课程访问、AI 请求与作品发布；本机离线演示和既有作品读取不在新付费操作限额内。</span></div>
+    <div className="card mb16" data-testid="rate-limits-effective">
+      <div className="row between wrap"><h3>机构当前实际限流</h3><Select aria-label="核对机构实际限流" value={selectedOrg} onChange={e=>setSelectedOrg(e.target.value)} options={OrgSelectOptions(orgs)} placeholder="选择机构" style={{width:'auto',minWidth:180}}/></div>
+      {effective.loading?<Loading text="正在核对实际生效规则…"/>:effective.error?<div className="notice warn mt12"><AlertTriangle size={15}/><span>{effective.error.message}</span></div>:current?<div className="grid g3 mt12">
+        {current.scopes.map(row=><div key={row.scope} style={{padding:13,border:'1px solid var(--line)',borderRadius:12}}>
+          <b>{rateScopeLabel(row.scope)}</b><div style={{fontSize:20,fontWeight:800,margin:'6px 0'}}>{row.max_per_minute} 次/分钟</div>
+          <Badge tone={row.source==='override'?'blue':'gray'}>{row.source==='override'?'机构有效启用规则':'继承平台默认'}</Badge>
+          {row.legacy_conflicts?<div className="small" style={{marginTop:6}}>多个有效规则（按服务端最小上限）</div>:null}
+          {row.invalid_rule_ids.length?<div className="small muted">另有 {row.invalid_rule_ids.length} 条异常记录待修复</div>:null}
+        </div>)}
+      </div>:<div className="small muted mt12">实际策略尚未核对，不据列表自行推算。</div>}
+    </div>
+    <div className="card pad-0">
+      <div className="row between" style={{padding:'14px 16px 6px',flexWrap:'wrap',gap:8}}>
+        <div><h3 style={{fontSize:15}}>机构限流规则</h3><div className="small muted" style={{marginTop:3}}>旧范围仅按服务器规范解释；未知范围不生效，可人工修复或删除。</div></div>
+        <Button icon={Plus} disabled={!policy} onClick={()=>open(null)}>新增规则</Button>
       </div>
-      <div className="card pad-0">
-        <div className="row between" style={{ padding: '14px 16px 6px', flexWrap: 'wrap', gap: 8 }}><div><h3 style={{ fontSize: 15 }}>机构限流规则</h3><div className="small muted" style={{ marginTop: 3 }}>常用 scope：course_access（课程访问）/ ai_chat（AI 对话）/ export（数据导出）。</div></div><Button icon={Plus} onClick={() => open(null)}>新增规则</Button></div>
-        <LoadingBlock q={q}>
-          <div style={{ padding: '8px 12px 14px' }}>
-            <DataTable rows={rules} emptyText="还没有配置限流规则" emptyDesc="新增一条规则为指定机构设置每分钟最大访问次数；未配置的机构会使用平台默认阈值。" columns={[
-              { key: 'org', title: '机构', render: (r) => <div><div style={{ fontWeight: 600, fontSize: 13.5 }}>{orgMap?.[Number(r.org_id)]?.name || `机构 #${r.org_id}`}</div><div className="small muted">机构 ID #{r.org_id}</div></div> },
-              { key: 'scope', title: '限流范围（scope）', render: (r) => <Badge tone={r.scope === 'course_access' ? 'purple' : r.scope === 'ai_chat' ? 'blue' : 'gray'}>{r.scope || '默认'}</Badge> },
-              { key: 'max', title: '每分钟上限', align: 'right', render: (r) => <b className="mono" style={{ color: 'var(--primary)' }}>{fmtNum(r.max_per_minute)} 次 / 分钟</b> },
-              { key: 'enabled', title: '启用', render: (r) => <Switch checked={!!r.enabled} disabled={toggling === r.id} onChange={() => toggle(r)} /> },
-              { key: 'updated_at', title: '最近更新', render: (r) => <span className="small muted" style={{ whiteSpace: 'nowrap' }}>{fmtTime(r.updated_at || r.created_at)}</span> },
-              { key: '__ops', title: '操作', width: 1, render: (r) => <div className="actions"><Button size="sm" variant="ghost" icon={Pencil} onClick={() => open(r)}>编辑</Button><Button size="sm" variant="ghost-danger" icon={Trash2} onClick={() => remove(r)}>删除</Button></div> },
-            ]} />
-          </div>
-        </LoadingBlock>
+      <LoadingBlock q={q}><div style={{padding:'8px 12px 14px'}}>
+        <DataTable rows={rules} emptyText="还没有配置限流规则" emptyDesc="没有有效启用的独立规则时适用平台默认。" columns={[
+          {key:'org',title:'机构',render:r=><div><b>{orgMap?.[Number(r.org_id)]?.name||'机构 #'+r.org_id}</b><div className="small muted">机构 ID #{r.org_id}</div></div>},
+          {key:'scope',title:'限流范围',render:r=><div><Badge tone={r.scope_canonical?'purple':'gray'}>{rateScopeLabel(r.scope_canonical)}</Badge>{r.scope_canonical?<div className="small mono muted">{r.scope_canonical}</div>:null}{r.legacy?<div className="small muted">旧范围「{String(r.scope??'未设置')}」</div>:null}</div>},
+          {key:'max',title:'每分钟上限',align:'right',render:r=>r.rule_valid===true?<b className="mono">{r.max_per_minute} 次 / 分钟</b>:<span className="small muted">待核对：{String(r.max_per_minute??'未设置')}</span>},
+          {key:'enabled',title:'独立规则状态',render:r=><div className="stack" style={{gap:5}}><span><button type="button" role="switch" aria-checked={enabledRule(r)} aria-label="启用独立规则" className={`switch ${enabledRule(r)?'on':''}`} disabled={toggling!==null||r.rule_valid!==true||!r.scope_canonical} onClick={()=>toggle(r)}/></span><span className="small muted">{r.rule_valid!==true?'不生效 / 待修复':enabledRule(r)?'已启用':'已停用 · 继承其它适用规则'}</span></div>},
+          {key:'updated_at',title:'最近更新',render:r=><span className="small muted">{fmtTime(r.updated_at||r.created_at)}</span>},
+          {key:'ops',title:'操作',width:1,render:r=><div className="actions"><Button size="sm" variant="ghost" icon={Pencil} disabled={toggling!==null} onClick={()=>open(r)}>编辑</Button><Button size="sm" variant="ghost-danger" icon={Trash2} disabled={toggling!==null} onClick={()=>remove(r)}>删除</Button></div>},
+        ]}/>
+      </div></LoadingBlock>
+    </div>
+    <div className="notice info mt16"><Info size={15}/><span>平台默认值可在「计费与模型 → 平台运营设置」调整。这里仅展示真实保存的规则及服务端计算的有效上限，不据阈值推算异常请求。</span></div>
+    <Modal open={!!editing} title={editing?.id?'编辑限流规则':'新增限流规则'} onClose={()=>{if(!busy)setEditing(null);}} width={500}
+      footer={<><Button variant="outline" disabled={busy} onClick={()=>setEditing(null)}>取消</Button><Button icon={Save} loading={busy} onClick={save}>{editing?.id?'保存修改':'新增规则'}</Button></>}>
+      <div className="stack" style={{gap:12}}>
+        {err?<div className="login-err" role="alert">{err}</div>:null}
+        <Field label="所属机构" required><Select aria-label="所属机构" value={f.org_id} onChange={e=>setF(x=>({...x,org_id:e.target.value}))} options={OrgSelectOptions(orgs)} placeholder="请选择机构" disabled={Boolean(editing?.id)}/></Field>
+        {editing?.legacy?<div className="notice info"><Info size={15}/><span>历史范围「{String(editing.scope??'未设置')}」：{editing.scope_canonical?rateScopeLabel(editing.scope_canonical)+'（服务器映射）':'未知范围，需明确选择有效范围或删除。'}</span></div>:null}
+        <Field label="限流范围" required><Select aria-label="限流范围" value={f.scope} options={RATE_SCOPES} placeholder="请选择明确的范围" onChange={e=>setF(x=>({...x,scope:e.target.value}))}/></Field>
+        <Field label="每分钟上限（次）" required hint="1–10000 整数；不会取整或将 0 解释为无限"><Input aria-label="每分钟上限" inputMode="numeric" value={f.max_per_minute} onChange={e=>setF(x=>({...x,max_per_minute:e.target.value}))}/></Field>
+        <label className="row" style={{gap:8}}><Switch checked={f.enabled} onChange={v=>setF(x=>({...x,enabled:v}))}/><span>启用此独立规则（停用仍继承其它适用规则）</span></label>
       </div>
-      <div className="notice info mt16"><Info size={15} /><span>限流规则的修改需保存后生效。请避免将阈值设置过低（如低于 10 次 / 分钟），否则正常教学浏览可能被误判为高频访问；平台默认值可在「计费与模型 → 平台运营设置」中调整。</span></div>
-
-      <Modal open={!!editing} title={editing?.id ? '编辑限流规则' : '新增限流规则'} onClose={() => setEditing(null)} width={500}
-        footer={<><Button variant="outline" onClick={() => setEditing(null)}>取消</Button><Button icon={Save} loading={busy} onClick={save}>{editing?.id ? '保存修改' : '新增规则'}</Button></>}>
-        <div className="stack" style={{ gap: 12 }}>
-          {err ? <div className="login-err">{err}</div> : null}
-          <Field label="所属机构" required><Select value={f.org_id} onChange={(e) => setF((x) => ({ ...x, org_id: e.target.value }))} placeholder="请选择机构" options={orgs.map((o) => ({ value: String(o.id), label: `${o.name}（#${o.id}）` }))} disabled={!!editing?.id} /></Field>
-          <div className="form-grid">
-            <Field label="限流范围 scope" required hint="可手填，例如 course_access / ai_chat / works_publish"><Input value={f.scope} onChange={(e) => setF((x) => ({ ...x, scope: e.target.value }))} placeholder="course_access" /></Field>
-            <Field label="每分钟上限（次）" required><Input type="number" min={1} value={f.max_per_minute} onChange={(e) => setF((x) => ({ ...x, max_per_minute: e.target.value }))} /></Field>
-          </div>
-          <label className="row" style={{ gap: 8 }}><Switch checked={f.enabled} onChange={(v) => setF((x) => ({ ...x, enabled: v }))} /><span className="small">启用该限流规则</span></label>
-        </div>
-      </Modal>
-    </>
-  );
+    </Modal>
+  </>;
 }

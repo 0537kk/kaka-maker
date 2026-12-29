@@ -28,6 +28,7 @@ const recovery=require('./password-recovery.cjs');
 const demoStatusPolicy=require('./demo-status.cjs');
 const protection=require('./student-protection.cjs');
 const {normalizePackageEntitlement,packageModelProblem,assertPackagePaid}=require('./package-entitlement.cjs');
+const {ORG_RATE_CODE,retryHeaderSeconds,orgRateMessage}=require('./org-rate-limit.cjs');
 const safetyReport=require('./safety-report-policy.cjs');
 
 const APP_ROOT = path.join(__dirname, '..');
@@ -707,9 +708,9 @@ async function cloudFetch(method, apiPath, body, timeoutMs = 20000, authToken = 
   if (!res.ok) {
     const error = parsed && typeof parsed === 'object' && parsed.error ? parsed.error : { message: (typeof parsed === 'string' && parsed) || `云端请求失败（HTTP ${res.status}）`, code: 'http_error' };
     if (requestToken && requestToken===session.token && requestEpoch===sessionEpoch && sessionFailure({status:res.status,error},p.split('?')[0])) expireSession({status:res.status,error});
-    const retryHeader=includeRetryAfter?res.headers?.get('retry-after'):null;
-    const retry=typeof retryHeader==='string'&&/^\d{1,5}$/.test(retryHeader)?Number(retryHeader):0;
-    return { ok: false, status: res.status, error, ...(retry>0&&retry<=86400?{retry_after:retry}:{}) };
+    const rateLimited=res.status===429&&error.code===ORG_RATE_CODE;
+    const retry=includeRetryAfter||rateLimited?retryHeaderSeconds(res.headers?.get('retry-after')):null;
+    return {ok:false,status:res.status,error:rateLimited?{code:ORG_RATE_CODE,message:orgRateMessage(retry)}:error,...(retry===null?{}:{retry_after:retry})};
   }
   return { ok: true, status: res.status, data: parsed };
 }

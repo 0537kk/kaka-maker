@@ -1,14 +1,10 @@
 // 渲染层只通过预加载桥调用主进程；token 永远留在主进程里。
+import {cloudResponseError} from './org-rate-limit.mjs';
 export const k = globalThis.window?.kaka;
 
 export async function cloudRequest(path, { method = 'GET', body } = {}) {
   const r = await k.cloud.request({ method, path, body });
-  if (!r.ok) {
-    const err = new Error(r.error?.message || `请求失败（${r.status || '网络错误'}）`);
-    err.code = r.error?.code || 'request_failed';
-    err.status = r.status;
-    throw err;
-  }
+  if(!r?.ok)throw cloudResponseError(r,`请求失败（${r?.status||'网络错误'}）`);
   return r.data;
 }
 

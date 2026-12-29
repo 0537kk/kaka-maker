@@ -28,6 +28,7 @@ import { registerCourseRoutes } from './routes/courses.js';
 import { trustedProxyConfig } from './ops-config.js';
 import { operationsMonitor } from './operations.js';
 import { openRuntimeFile } from './runtime-file.js';
+import { installOrgRateRoutes } from './org-rate-limits.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const VERSION = '1.0.0';
@@ -74,6 +75,7 @@ export async function buildApp({ db, cloudDir = CLOUD_DIR, logger = false, payme
 
   app.setErrorHandler((err, req, reply) => {
     const status = Number(err.statusCode) || (err.code === 'FST_ERR_CTP_BODY_TOO_LARGE' ? 413 : 500);
+    if(err.code==='org_rate_limited' && status===429 && Number.isSafeInteger(err.retryAfter) && err.retryAfter>0)reply.header('Retry-After',String(err.retryAfter));
     if (status >= 500) req.log?.error?.(err);
     const code = err.code && typeof err.code === 'string' ? err.code : (status === 500 ? 'internal_error' : 'request_error');
     // 只有服务端显式构造的 HttpError 才可在 5xx 时展示其已审计的友好文案；
@@ -103,6 +105,7 @@ export async function buildApp({ db, cloudDir = CLOUD_DIR, logger = false, payme
   }},async ()=>({data:operations.status()}));
 
   await app.register(async (instance) => {
+    installOrgRateRoutes(instance,database);
     await authRoutes(instance, { db: database });
     // 课程内容：机构侧 / 平台侧
     // 课程中心面向机构内所有已登录角色：学员可以浏览学习，教师可查看备课提示词，管理员可维护课包。

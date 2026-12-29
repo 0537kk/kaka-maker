@@ -1,3 +1,4 @@
+import {cloudResponseError} from './org-rate-limit.mjs';
 const positive=x=>typeof x==='number'&&Number.isSafeInteger(x)&&x>0;
 function source(meta){
   if(!meta||!Object.prototype.hasOwnProperty.call(meta,'classroom'))return null;
@@ -18,7 +19,7 @@ export function initialDraftFor(projectId,request){
 // and installs the authoritative meeting_id on the API request.
 export async function requestWorkspaceCloud(bridge,path,{method='GET',body,projectId,expectedEpoch,lockId,expectedGeneration}={}){
   const r=await bridge.cloud.request({method,path,body,projectId,expectedEpoch,...(lockId!==undefined?{lockId}:{}),...(expectedGeneration!==undefined?{expectedGeneration}:{})});
-  if(!r?.ok)throw Object.assign(new Error(r?.error?.message||'云端请求没有成功。'),{code:r?.error?.code,status:r?.status});
+  if(!r?.ok)throw cloudResponseError(r);
   return r.data;
 }
 export async function requestProjectMedia(bridge,path,projectId,body,expectedEpoch,expectedGeneration){

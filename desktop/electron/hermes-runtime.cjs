@@ -7,6 +7,7 @@
 // 本地测试模型只返回文本 / tool_calls，不直接操作文件；write_file 等工具
 // 全部由 hermes-agent 的 Agent 循环与 tools/file_tools.py 执行。
 
+const {gatewayRateError}=require('./org-rate-limit.cjs');
 const fs = require('node:fs');
 const fsp = fs.promises;
 const path = require('node:path');
@@ -476,9 +477,11 @@ class HermesRuntime {
         this._emit(out);
         break;
       }
-      case 'error':
-        this._failActive(String(payload.message || 'Hermes Agent 运行出错').slice(0, 600));
+      case 'error': {
+        const rate=gatewayRateError(payload);
+        this._failActive(rate?.message||String(payload.message||'Hermes Agent 运行出错').slice(0,600),rate);
         break;
+      }
       default:
         break;
     }
@@ -492,10 +495,10 @@ class HermesRuntime {
     return out;
   }
 
-  _failActive(message) {
-    if (!this.active) return;
-    const a = this.active; this.active = null;
-    this._emit({ type: 'error', task: a.taskId, projectId: a.projectId, sessionId: a.sessionId, ...a.context,message });
+  _failActive(message,rate=null) {
+    if(!this.active)return;
+    const a=this.active;this.active=null;
+    this._emit({type:'error',task:a.taskId,projectId:a.projectId,sessionId:a.sessionId,...a.context,message,...(rate?{code:rate.code,...(rate.retry_after!==undefined?{retry_after:rate.retry_after}:{})}:{})});
   }
 
   async submit({ projectId, projectPath, title, text, epoch, generation, requestId, shouldContinue = () => true }) {

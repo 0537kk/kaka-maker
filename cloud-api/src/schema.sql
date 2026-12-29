@@ -92,6 +92,12 @@ CREATE TABLE IF NOT EXISTS platform_settings (key TEXT PRIMARY KEY, value_json T
 CREATE TABLE IF NOT EXISTS mcp_connectors (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, description TEXT, category TEXT, transport TEXT, endpoint TEXT, enabled INTEGER DEFAULT 0, created_at TEXT DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS access_events (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, org_id INTEGER, course_id INTEGER, kind TEXT, detail TEXT, ip TEXT, region TEXT, created_at TEXT DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS rate_limits (id INTEGER PRIMARY KEY AUTOINCREMENT, org_id INTEGER, scope TEXT, max_per_minute INTEGER DEFAULT 60, enabled INTEGER DEFAULT 1, updated_at TEXT);
+CREATE INDEX IF NOT EXISTS idx_rate_limits_org ON rate_limits(org_id,id);
+CREATE TABLE IF NOT EXISTS org_rate_events(id INTEGER PRIMARY KEY AUTOINCREMENT,org_id INTEGER NOT NULL,scope TEXT NOT NULL CHECK(scope IN ('course_access','ai_request','works_publish')),occurred_ms INTEGER NOT NULL CHECK(occurred_ms>=0));
+CREATE INDEX IF NOT EXISTS idx_org_rate_events_window ON org_rate_events(org_id,scope,occurred_ms,id);
+CREATE INDEX IF NOT EXISTS idx_org_rate_events_prune ON org_rate_events(occurred_ms);
+CREATE TABLE IF NOT EXISTS org_rate_reports(org_id INTEGER NOT NULL,scope TEXT NOT NULL CHECK(scope IN ('course_access','ai_request','works_publish')),last_report_ms INTEGER NOT NULL CHECK(last_report_ms>=0),PRIMARY KEY(org_id,scope));
+
 CREATE TABLE IF NOT EXISTS mp_visitors (id INTEGER PRIMARY KEY AUTOINCREMENT, openid TEXT, nickname TEXT, city TEXT, visited_at TEXT, created_at TEXT DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS org_notify_settings (org_id INTEGER PRIMARY KEY, master_enabled INTEGER DEFAULT 0, bound INTEGER DEFAULT 0, schedule_time TEXT DEFAULT '18:00', updated_at TEXT);
 CREATE INDEX IF NOT EXISTS idx_users_org ON users(org_id, role);

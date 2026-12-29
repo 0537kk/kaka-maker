@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Icon } from '../components/Icons.jsx';
 import { cloudRequest, timeAgo } from '../cloud.js';
+import {ORG_RATE_CODE,rateWaitSeconds} from '../org-rate-limit.mjs';
 
 const SOURCE_TABS = [
   { value: 'all', label: '全部课程', icon: 'sparkles' },
@@ -31,6 +32,12 @@ export default function Courses({ onGoWorkspace, session }) {
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState('');
   const [openLesson, setOpenLesson] = useState(null);
+  const [retryAt,setRetryAt]=useState(0),[detailRetryAt,setDetailRetryAt]=useState(0),[clock,setClock]=useState(Date.now());
+  const detailRequest=useRef(0),detailBusy=useRef(false);
+  const listCooling=retryAt>clock,detailCooling=detailRetryAt>clock;
+  const closeDetail=()=>{detailRequest.current++;detailBusy.current=false;setDetail(null);setDetailError('');setDetailLoading(false);};
+  useEffect(()=>{if(!listCooling&&!detailCooling)return undefined;const t=setInterval(()=>setClock(Date.now()),250);return()=>clearInterval(t);},[listCooling,detailCooling]);
+  useEffect(()=>()=>{detailRequest.current++;},[]);
 
   useEffect(() => {
     let alive = true;
@@ -39,29 +46,31 @@ export default function Courses({ onGoWorkspace, session }) {
     if (q) params.set('q', q);
     cloudRequest(`/api/org/courses?${params.toString()}`)
       .then((r) => { if (alive) setCourses(r.data || []); })
-      .catch((e) => { if (alive) setError(e.message || '课程加载失败'); })
+      .catch(e=>{if(alive){setError(e.message||'课程加载失败');if(e.code===ORG_RATE_CODE&&rateWaitSeconds(e.retryAfter)){const now=Date.now();setClock(now);setRetryAt(now+e.retryAfter*1000);}}})
       .finally(() => { if (alive) setLoading(false); });
     return () => { alive = false; };
   }, [source, q, tick]);
 
   useEffect(() => {
-    const onKey = (e) => { if (e.key === 'Escape') { setDetail(null); } };
+    const onKey = (e) => { if(e.key==='Escape')closeDetail(); };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
   async function openCourse(c) {
-    setDetail({ ...c, lessons: [], _loading: true });
-    setDetailLoading(true); setDetailError(''); setOpenLesson(null);
-    try {
-      const r = await cloudRequest(`/api/org/courses/${c.id}`);
-      setDetail(r.data);
-      const first = r.data.lessons?.[0];
-      setOpenLesson(first ? first.id : null);
-    } catch (e) {
-      setDetailError(e.message || '课程详情加载失败');
-      setDetail(null);
-    } finally { setDetailLoading(false); }
+    if(detailBusy.current||detailRetryAt>Date.now()||retryAt>Date.now())return;
+    const seq=++detailRequest.current;detailBusy.current=true;
+    setDetail({...c,lessons:[],_loading:true});setDetailLoading(true);setDetailError('');setOpenLesson(null);
+    try{
+      const r=await cloudRequest('/api/org/courses/'+encodeURIComponent(c.id));
+      if(seq!==detailRequest.current)return;
+      setDetail(r.data);setOpenLesson(r.data.lessons?.[0]?.id??null);
+    }catch(e){
+      if(seq!==detailRequest.current)return;
+      setDetail({...c,lessons:[],_loading:false});
+      setDetailError(e.message||'课程详情加载失败');
+      if(e.code===ORG_RATE_CODE&&rateWaitSeconds(e.retryAfter)){const now=Date.now();setClock(now);setDetailRetryAt(now+e.retryAfter*1000);setRetryAt(now+e.retryAfter*1000);}
+    }finally{if(seq===detailRequest.current){detailBusy.current=false;setDetailLoading(false);}}
   }
 
   return (
@@ -81,16 +90,16 @@ export default function Courses({ onGoWorkspace, session }) {
       <div className="filter-card">
         <div className="segmented">
           {SOURCE_TABS.map((t) => (
-            <button type="button" key={t.value} className={source === t.value ? 'active' : ''} onClick={() => setSource(t.value)}><Icon name={t.icon} size={14} /> {t.label}</button>
+            <button type="button" key={t.value} className={source === t.value ? 'active' : ''} disabled={listCooling} onClick={()=>{if(retryAt<=Date.now())setSource(t.value);}}><Icon name={t.icon} size={14} /> {t.label}</button>
           ))}
         </div>
         <div className="filter-right">
-          <form className="search-box" onSubmit={(e) => { e.preventDefault(); setQ(qInput.trim()); }}>
+          <form className="search-box" onSubmit={(e) => { e.preventDefault();if(retryAt<=Date.now())setQ(qInput.trim()); }}>
             <Icon name="eye" size={15} />
             <input value={qInput} onChange={(e) => setQInput(e.target.value)} placeholder="搜课程名称或简介…" aria-label="搜索课程" />
-            <button type="submit">搜索</button>
+            <button type="submit" disabled={listCooling}>搜索</button>
           </form>
-          <button type="button" className="icon-btn round" onClick={() => setTick((v) => v + 1)} title="刷新课程"><Icon name="refresh" size={16} /></button>
+          <button type="button" className="icon-btn round" disabled={listCooling} onClick={()=>{if(retryAt<=Date.now())setTick(v=>v+1);}} title="刷新课程"><Icon name="refresh" size={16} /></button>
         </div>
       </div>
 
@@ -99,7 +108,7 @@ export default function Courses({ onGoWorkspace, session }) {
           {[0, 1, 2, 3].map((i) => <div className="skeleton-card" key={i}><div className="skel skel-cover" /><div className="skel skel-line w70" /><div className="skel skel-line w45" /></div>)}
         </div>
       ) : error ? (
-        <div className="state-box error-state"><div className="state-emoji">🙈</div><h3>课程暂时没能加载出来</h3><p>{error}</p><button className="primary-btn compact" onClick={() => setTick((v) => v + 1)}>再试一次</button></div>
+        <div className="state-box error-state"><div className="state-emoji">🙈</div><h3>课程暂时没能加载出来</h3><p>{error}</p><button className="primary-btn compact" disabled={listCooling} onClick={()=>{if(retryAt<=Date.now())setTick(v=>v+1);}}>{listCooling?"等待后重试":"再试一次"}</button></div>
       ) : !courses.length ? (
         <div className="state-box"><div className="state-emoji">📚</div><h3>{q ? '没有找到相关的课程' : '这个分类下暂时没有课程'}</h3><p>{q ? '换一个关键词试试，或者看看其他分类吧。' : '可以去「全部课程」里看看，或者请老师推荐一节。'}</p></div>
       ) : (
@@ -133,7 +142,7 @@ export default function Courses({ onGoWorkspace, session }) {
       )}
 
       {detail && (
-        <div className="modal-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setDetail(null); }}>
+        <div className="modal-overlay" onMouseDown={(e) => { if(e.target===e.currentTarget)closeDetail(); }}>
           <div className="course-modal" role="dialog" aria-modal="true" aria-label="课程详情">
             <div className="course-modal-side">
               <div className="side-cover"><span>{COURSE_EMOJI[(detail.id || 1) % COURSE_EMOJI.length]}</span><div className="side-cover-ring" /></div>
@@ -147,7 +156,7 @@ export default function Courses({ onGoWorkspace, session }) {
               </div>
               <div className="side-tags">{(detail.tags || []).map((t) => <span key={t}>#{t}</span>)}</div>
               <div className="side-foot">
-                {onGoWorkspace&&<button type="button" className="primary-btn wide" onClick={()=>{setDetail(null);onGoWorkspace();}}><Icon name="wand" size={16}/> 去创意工坊动手做</button>}
+                {onGoWorkspace&&<button type="button" className="primary-btn wide" onClick={()=>{closeDetail();onGoWorkspace();}}><Icon name="wand" size={16}/> 去创意工坊动手做</button>}
                 <p><Icon name="info" size={12} /> 课程内容由老师准备，这里供学习浏览，不能修改哦。</p>
               </div>
             </div>
@@ -155,12 +164,12 @@ export default function Courses({ onGoWorkspace, session }) {
             <div className="course-modal-main">
               <div className="course-modal-head">
                 <div><h4>课程目录</h4><p>共 {detail.lessons?.length || 0} 节课 · 点击任意一节展开课件</p></div>
-                <button type="button" className="icon-btn round" onClick={() => setDetail(null)} title="关闭" aria-label="关闭"><span style={{ fontSize: 18, lineHeight: 1 }}>×</span></button>
+                <button type="button" className="icon-btn round" onClick={closeDetail} title="关闭" aria-label="关闭"><span style={{ fontSize: 18, lineHeight: 1 }}>×</span></button>
               </div>
               {detailLoading || detail._loading ? (
                 <div className="modal-loading"><span className="spinner" /> 正在加载课程…</div>
               ) : detailError ? (
-                <div className="modal-loading error">{detailError}</div>
+                <div className="modal-loading error"><p>{detailError}</p><button type="button" className="primary-btn compact" disabled={detailCooling} onClick={()=>openCourse(detail)}>{detailCooling?"等待后重试":"重试课程详情"}</button></div>
               ) : !(detail.lessons || []).length ? (
                 <div className="state-box compact"><div className="state-emoji">🌱</div><p>老师还在准备这门课的课件，敬请期待。</p></div>
               ) : (

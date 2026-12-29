@@ -12,6 +12,7 @@ import { assertAccountSeatChange, validateSeatCapacityChanges, orgEntitlements }
 import { normalizeAccountExpiry, accountExpiryError } from '../account-expiry.js';
 import { assertPermanentPlatformAdmin, retireAccountExpiryCredentials } from '../account-expiry-records.js';
 import { validatePackageMetadata, packageModelOptions, presentPackage, assertPackageNotReferenced, validatePackageAccountFields } from '../package-rules.js';
+import { ratePolicy,effectiveRatePolicy,presentRateRule,validateRateRule,validateRateDefault,canonicalRateScope } from '../org-rate-limits.js';
 
 export default async function adminRoutes(app, { db }) {
   const admin = guard(db, ['platform_admin'], 'platform.manage');
@@ -96,7 +97,7 @@ export default async function adminRoutes(app, { db }) {
         run(db, 'INSERT OR IGNORE INTO account_policies (org_id, unified_activation, updated_at) VALUES (?, 0, ?)', [org.id, now()]);
         run(db, 'INSERT OR IGNORE INTO hackathon_settings (org_id, season, reward_points, student_entry_enabled, status, updated_at) VALUES (?, ?, 100, 1, \'active\', ?)', [org.id, `${new Date().getFullYear()} 创意黑客松`, now()]);
         run(db, 'INSERT OR IGNORE INTO org_notify_settings (org_id, master_enabled, bound, updated_at) VALUES (?, 0, 0, ?)', [org.id, now()]);
-        run(db, 'INSERT OR IGNORE INTO rate_limits (org_id, scope, max_per_minute, enabled, updated_at) VALUES (?, ?, 120, 1, ?)', [org.id, '课程访问', now()]);
+        // New institutions inherit the live platform default in every scope; explicit overrides are opt-in.
         run(db, 'INSERT INTO billing_packages (org_id, name, monthly_points, monthly_price, features_json, sort, active, created_at) VALUES (?,?,?,?,?,?,1,?)', [org.id, '体验套餐', 1000, 0, JSON.stringify(['生图', '视频', '播客', '配音']), 1, now()]);
         const adminPhone = req.body?.admin_phone;
         if (adminPhone) {
@@ -315,6 +316,7 @@ export default async function adminRoutes(app, { db }) {
   app.put('/api/admin/settings', { preHandler: admin }, async (req) => {
     const body = req.body || {};
     const data = body.settings && typeof body.settings === 'object' ? body.settings : body;
+    if(Object.hasOwn(data,'access.rate_limit_default'))validateRateDefault(data['access.rate_limit_default']);
     if(Object.hasOwn(data,'billing.points_per_yuan')&&(!Number.isSafeInteger(data['billing.points_per_yuan'])||data['billing.points_per_yuan']<1||data['billing.points_per_yuan']>1000000))throw new HttpError(400,'每元兑换积分须为1–1000000整数','invalid_exchange_rate');
     for (const [k, v] of Object.entries(data)) {
       // ai.mode 由供应商配置（API Key / 启用状态）决定，禁止从通用设置绕过；密钥类字段也不能落明文。
@@ -407,7 +409,19 @@ export default async function adminRoutes(app, { db }) {
 
   registerCrud(app, db, { base: '/api/admin/mp-visitors', table: 'mp_visitors', preHandler: admin, readOnly: true, filters: ['city'], searchFields: ['nickname', 'city'], order: 'id DESC' });
   registerCrud(app, db, { base: '/api/admin/access-events', table: 'access_events', preHandler: admin, readOnly: true, filters: ['kind', 'org_id', 'region'], searchFields: ['detail', 'ip'], order: 'id DESC' });
-  registerCrud(app, db, { base: '/api/admin/rate-limits', table: 'rate_limits', preHandler: admin, allowed: ['org_id', 'scope', 'max_per_minute', 'enabled'], filters: ['org_id', 'enabled'], searchFields: ['scope'], touch: true });
+  app.get('/api/admin/rate-limits/policy',{preHandler:admin},async()=>({data:ratePolicy(db)}));
+  app.get('/api/admin/rate-limits/effective',{preHandler:admin},async req=>{
+    const raw=req.query?.org_id;
+    if(typeof raw!=='string'||!/^[1-9][0-9]{0,15}$/.test(raw)||!Number.isSafeInteger(Number(raw))||Object.keys(req.query||{}).some(k=>k!=='org_id'))throw new HttpError(400,'请选择有效机构','invalid_org');
+    return {data:effectiveRatePolicy(db,Number(raw))};
+  });
+  registerCrud(app,db,{base:'/api/admin/rate-limits',table:'rate_limits',preHandler:admin,atomic:true,
+    allowed:['org_id','scope','max_per_minute','enabled'],filters:['org_id','enabled'],searchFields:['scope'],
+    hooks:{present:r=>presentRateRule(db,r),validate(data,req,existing){validateRateRule(db,req.body||{},data,existing);},
+      afterCreate(r,req){auditAction(db,req,{action:'org.rate_limit.create',target_type:'rate_limit',target_id:r.id,org_id:r.org_id,detail:{scope:canonicalRateScope(r.scope),max_per_minute:r.max_per_minute,enabled:r.enabled===1}});},
+      afterUpdate(r,req){auditAction(db,req,{action:'org.rate_limit.update',target_type:'rate_limit',target_id:r.id,org_id:r.org_id,detail:{scope:canonicalRateScope(r.scope),max_per_minute:r.max_per_minute,enabled:r.enabled===1}});},
+      afterDelete(r,req){auditAction(db,req,{action:'org.rate_limit.delete',target_type:'rate_limit',target_id:r.id,org_id:r.org_id,detail:{scope:canonicalRateScope(r.scope)}});}}
+  });
   registerCrud(app, db, { base: '/api/admin/usage-records', table: 'usage_records', preHandler: admin, readOnly: true, filters: ['org_id', 'modality', 'model'], order: 'id DESC' });
   registerCrud(app, db, { base: '/api/admin/student-orders', table: 'student_orders', preHandler: admin, readOnly: true, filters: ['org_id', 'status', 'kind'], searchFields: ['note'], order: 'id DESC' });
   app.get('/api/admin/billing-packages/model-options',{preHandler:admin},async()=>({data:packageModelOptions(db)}));
