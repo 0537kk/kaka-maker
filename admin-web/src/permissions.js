@@ -1,6 +1,6 @@
 // Client presentation policy only. The server remains authoritative for every API action.
 const ROUTE_POLICY = {
- '/org': ['org.read'], '/org/accounts': ['account.manage'],
+ '/org': ['org.read'], '/org/institution-reports':['billing.read','report.read'], '/org/accounts': ['account.manage'],
  '/org/classes': ['class.read','class.manage','account.manage','billing.manage'], '/org/classes/:id': ['class.read','class.manage','account.manage','billing.manage'],
  '/org/academic':['academic.manage'], '/org/courses':['course.read'], '/org/courses/:id':['course.read'], '/org/courses/:id/learn':['course.read'], '/org/library/:id':['course.read'],
  '/org/assignments':['assignment.read'], '/org/knowledge-bases':['knowledge.manage'], '/org/teaching-tools':['teaching_tools.manage'],

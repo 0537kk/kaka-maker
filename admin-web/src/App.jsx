@@ -16,6 +16,7 @@ import AdminOperations,{OperationsSecureRequired} from './pages/OperationsPage.j
 import {isOperationsPath} from './pages/operations-policy.js';
 import {OrgStudentProtection} from './pages/StudentProtectionPage.jsx';
 import {OrgPrivacyRequests,PrivacySecureRequired} from './pages/PrivacyRequestsPage.jsx';
+import {OrgInstitutionReports,InstitutionReportsSecureRequired} from './pages/InstitutionReportsPage.jsx';
 import {AdminWechatNotify} from './pages/GuardianNoticePage.jsx';
 import {OrgGuardianLinks,GuardianPortal,AdminGuardianSummary} from './pages/GuardianPages.jsx';
 import {OrgContracts,AdminContracts} from './pages/ContractPages.jsx';
@@ -45,7 +46,7 @@ import {
 } from './pages/PlatformContent.jsx';
 
 const NAV_ORG = [
-  { title: '工作台', items: [{ to: '/org', label: '机构首页', icon: LayoutDashboard, end: true, matchPrefix: '/org' }] },
+  { title: '工作台', items: [{ to: '/org', label: '机构首页', icon: LayoutDashboard, end: true, matchPrefix: '/org' },{to:'/org/institution-reports',label:'机构经营与教学报表',icon:BarChart3}] },
   {
     title: '教学管理',
     items: [
@@ -300,6 +301,7 @@ export default function App() {
   if(isOperationsPath(location.pathname)&&!guardianSecureTransport(window.location,window.isSecureContext))return <OperationsSecureRequired/>;
   // Do not mount regular bearer-backed auth for a direct sensitive-report entry over remote HTTP.
   if(sensitivePath==='/org/privacy-requests'&&!guardianSecureTransport(window.location,window.isSecureContext))return <PrivacySecureRequired/>;
+  if(sensitivePath==='/org/institution-reports'&&!guardianSecureTransport(window.location,window.isSecureContext))return <InstitutionReportsSecureRequired/>;
   if(['/org/safety-reports','/admin/safety-reports'].includes(sensitivePath)&&!guardianSecureTransport(window.location,window.isSecureContext))return <SafetyReportSecureRequired/>;
   return (
     <ToastProvider>
@@ -310,6 +312,7 @@ export default function App() {
             <Route path="/org/desktop-required" element={<DesktopGate />} />
             <Route path="/org" element={<Guard role="org_admin"><OrgLayout /></Guard>}>
               <Route index element={<OrgHome />} />
+              <Route path="institution-reports" element={<OrgInstitutionReports />} />
               <Route path="accounts" element={<OrgAccounts />} />
               <Route path="guardian-links" element={<OrgGuardianLinks />} />
               <Route path="student-protection" element={<OrgStudentProtection />} />

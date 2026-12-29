@@ -1,0 +1,27 @@
+import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import path from 'node:path';import os from 'node:os';import {fileURLToPath} from 'node:url';import {createRequire} from 'node:module';import {build} from 'esbuild';
+const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..'),require=createRequire(import.meta.url),chrome=process.env.KAKA_CHROME||'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';let chromium;try{({chromium}=require('playwright-core'));}catch{}
+const user={id:2,org_id:9,role:'org_admin',capabilities:['report.read','billing.read']};
+const service={contract_start:'2025-01-01',contract_end:'2029-01-01',contract_state:'active',teacher:{used:2,capacity:5},student:{used:10,capacity:20}};
+const row={usage_id:1,user_id:5,user_name:'Synthetic learner',class_id:3,class_name:'Actual class',model:'kaka-chat',modality:'chat',source_kind:'provider_record',occurred_at:'2026-12-15T00:00:00.000Z',input_tokens:123,output_tokens:456,recorded_points:9,current_tariff_points_estimate:6,historical_rate_known:false,vendor_actual_cost:null};
+const summary={calls:1,recorded_points:9,current_tariff_estimated_points:6,estimate_available_rows:1,estimate_unknown_rows:0,historical_rate_known_rows:0,historical_rate_unknown_rows:1,current_points_per_yuan:null,budget_estimate_fen:null,vendor_actual_cost:null};
+async function script(){return (await build({stdin:{contents:`import React from 'react';import {createRoot} from 'react-dom/client';import {InstitutionReportsPage} from './src/pages/InstitutionReportsPage.jsx';createRoot(document.getElementById('root')).render(React.createElement(InstitutionReportsPage,{user:window.fixtureUser}));`,sourcefile:'reports-fixture.jsx',resolveDir:root,loader:'jsx'},bundle:true,write:false,format:'iife',platform:'browser',outfile:'fixture.js',define:{'process.env.NODE_ENV':'"production"'}})).outputFiles.find(x=>x.path.endsWith('.js')).text;}
+test('真实机构报表DOM筛选、独立现状和实际积分/估算说明、完整当前筛选附件下载',{skip:!chromium||!fs.existsSync(chrome)},async()=>{
+ const browser=await chromium.launch({headless:true,executablePath:chrome,args:['--no-sandbox']});try{
+ const page=await browser.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));await page.route('**/*',r=>r.request().isNavigationRequest()?r.fulfill({body:'<div id="root"></div>',contentType:'text/html'}):r.abort());await page.goto('http://localhost/report');
+ await page.evaluate(({user,service,row,summary})=>{localStorage.setItem('kaka_admin_token','fixture-token');window.fixtureUser=user;window.calls=[];window.fetch=async(url,opts)=>{
+  const p=new URL(url,location.origin),q=p.searchParams;window.calls.push({url,redirect:opts.redirect,cache:opts.cache,method:opts.method,headers:opts.headers});
+  if(p.pathname.endsWith('/options'))return Response.json({data:{classes:[{id:3,name:'Actual class'}],users:[{id:5,name:'Synthetic learner',role:'student'}],models:['kaka-chat'],truncated:{}}});
+  if(p.pathname.endsWith('/export'))return new Response('"fixture","safe"\r\n',{headers:{'content-type':'text/csv; charset=utf-8','content-disposition':'attachment; filename="synthetic.csv"'}});
+  const dataset=q.get('dataset'),isAccount=dataset==='accounts';
+  return Response.json({data:{dataset,generated_at:'2026-12-15T00:00:00Z',period:isAccount?null:{from:q.get('from'),to:q.get('to'),time_zone:'Asia/Shanghai',end_exclusive:true},service,
+   summary:isAccount?{active_accounts:1,account_expired:1,package_expired:0,package_invalid:0}:summary,rows:isAccount?[{user_id:5,user_name:'Synthetic learner',role:'student',account_status:'active',account_expiry_state:'expired',account_expires_at:'2026-01-01T00:00:00.000Z',package_name:'Fixture package',package_expires_at:'2099-01-01',package_state:'active'}]:[row],total:41,page:Number(q.get('page')),page_size:20,unplaced_time_count:2}});
+ };},{user,service,row,summary});
+ await page.addScriptTag({content:await script()});await page.getByTestId('reports-cost-boundary').getByText('供应商实际账单：未记录／无法核对。',{exact:true}).waitFor();await page.getByTestId('reports-unknown-time').waitFor();
+ await page.getByTestId('report-from').fill('2026-12-01');await page.getByTestId('report-to').fill('2027-01-01');await page.getByTestId('report-class').fill('3');await page.getByTestId('report-user').fill('5');await page.getByTestId('report-model').fill('kaka-chat');assert.equal(await page.getByTestId('report-export-csv').isDisabled(),true);
+ await page.getByTestId('report-apply').click();await page.getByTestId('report-export-csv').waitFor();await page.waitForFunction(()=>!document.querySelector('[data-testid="report-export-csv"]').disabled);
+ const downloading=page.waitForEvent('download');await page.getByTestId('report-export-csv').click();const file=await downloading;assert.equal(file.suggestedFilename(),'institution-ai_usage.csv');
+ const call=(await page.evaluate(()=>window.calls)).find(c=>c.url.includes('/export?'));assert.ok(call.url.includes('class_id=3')&&call.url.includes('user_id=5')&&call.url.includes('model=kaka-chat')&&call.url.includes('format=csv'));assert.equal(call.url.includes('page='),false);assert.equal(call.redirect,'error');assert.equal(call.cache,'no-store');
+ await page.getByTestId('report-tab-accounts').click();await page.getByText('账号和套餐只提供当前状态快照，不能推断历史有效期。',{exact:true}).waitFor();
+ assert.equal(await page.getByTestId('report-from').count(),0);await page.getByText('Fixture package',{exact:true}).waitFor();assert.deepEqual(errors,[]);
+ }finally{await browser.close();}
+});

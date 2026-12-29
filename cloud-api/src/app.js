@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { openDb, CLOUD_DIR } from './db.js';
 import { guard, assertAuthConfig } from './auth.js';
 import authRoutes from './routes/auth.js';
+import {registerInstitutionReports} from './routes/institution-reports.js';
 import {registerAccountBatchRoutes} from './routes/account-batches.js';
 import {registerAcademicRoutes} from './routes/academic.js';
 import {registerPrivacyRoutes} from './routes/privacy.js';
@@ -118,6 +119,7 @@ export async function buildApp({ db, cloudDir = CLOUD_DIR, logger = false, payme
   await app.register(async (instance) => {
     installOrgRateRoutes(instance,database);
     await authRoutes(instance, { db: database });
+    registerInstitutionReports(instance,database);
     registerAccountBatchRoutes(instance,database);
     registerAcademicRoutes(instance,database);
     registerPrivacyRoutes(instance,database,cloudDir);
