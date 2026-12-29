@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Icon } from '../components/Icons.jsx';
 import Mascot from '../components/Mascot.jsx';
+import VisionTool from './VisionTool.jsx';
 import { cloudRequest, k } from '../cloud.js';
 import { canUseWork } from '../session-access.mjs';
 import {classroomSyncFields,workMatchesClassroom,initialDraftFor,requestProjectMedia,requestWorkspaceCloud} from '../classroom-work.mjs';
@@ -65,6 +66,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
   const [refreshingModels, setRefreshingModels] = useState(false);
   const [materialsOpen, setMaterialsOpen] = useState(false);
   const [mediaTool, setMediaTool] = useState(null);
+  const [visionTool,setVisionTool]=useState(null);
   const [mediaPrompt, setMediaPrompt] = useState('');
   const [mediaModel, setMediaModel] = useState(null);
   const [mediaModelsLoading, setMediaModelsLoading] = useState(false);
@@ -154,7 +156,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
 
   useEffect(()=>{
     if(access.ai)return;
-    mediaSeqRef.current+=1;setMediaTool(null);setModelOpen(false);setPlusOpen(false);setMaterialsOpen(false);setMediaBusy(false);
+    mediaSeqRef.current+=1;setMediaTool(null);setVisionTool(null);setModelOpen(false);setPlusOpen(false);setMaterialsOpen(false);setMediaBusy(false);
     if(runningRef.current)stopActive(true).catch(()=>{});
   },[access.ai]);
 
@@ -474,7 +476,16 @@ export default function Workspace({ user, session, access, notify, engine, onMod
     finally { setRefreshingModels(false); }
   }
 
+  function openVisionTool(){
+    const cur=projectRef.current?.meta;
+    if(!access.ai||!engine?.visionModel||!cur||opening||loading||cur.id!==currentIdRef.current||!Number.isSafeInteger(session?.epoch))return;
+    if(mediaBusy)return;
+    mediaSeqRef.current++;setMediaTool(null);setPlusOpen(false);setModelOpen(false);setMaterialsOpen(false);
+    setVisionTool({projectId:cur.id,projectTitle:cur.title,epoch:session.epoch});
+  }
+
   async function openMediaTool(kind, label, noun) {
+    setVisionTool(null);
     if(!access.ai){notify('当前账号没有 AI 创作权限，请联系机构管理员。','error');return;}
     const seq = ++mediaSeqRef.current;
     const slot = kind === 'audio' ? 'kaka-voice' : `kaka-${kind}`;
@@ -600,7 +611,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
     const seq=++openSeqRef.current;
     const current=()=>mountedRef.current&&seq===openSeqRef.current;
     // 切换作品后，旧媒体对话框/轮询不再作用于新作品。
-    mediaSeqRef.current++;setMediaTool(null);setMediaBusy(false);
+    mediaSeqRef.current++;setMediaTool(null);setVisionTool(null);setMediaBusy(false);
     if (runningRef.current) await stopActive(true);
     if (isRunBusy(runRef.current)) {
       const oldRun = runRef.current;
@@ -955,6 +966,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
                   {[['image', '生成图片', '图片', 'image'], ['video', '生成视频', '视频', 'video'], ['mic', '生成播客', '播客', 'audio'], ['audio', '生成配音', '配音', 'audio']].map(([icon, label, noun, kind]) => (
                     <button type="button" key={label} className="km-tool-btn" onClick={() => openMediaTool(kind, label, noun)}><Icon name={icon} size={15} />{label}</button>
                   ))}
+                  <button type="button" className="km-tool-btn" aria-label="图片理解" disabled={!engine?.visionModel||!project?.meta?.id||opening||loading||!Number.isSafeInteger(session?.epoch)} title={engine?.visionModel?'只理解明确选择的一张图片':'图片理解尚未配置，请刷新模型目录或联系老师'} onClick={openVisionTool}><Icon name="eye" size={15}/>图片理解{!engine?.visionModel?'（未开通）':''}</button>
                 </div>
                 <div className={`km-composer ${runningHere ? 'is-running' : ''}`}>
                   {plusOpen && (
@@ -1160,6 +1172,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
         </div>
       </aside>
 
+      {access.ai&&visionTool&&visionTool.projectId===meta.id&&visionTool.epoch===session?.epoch&&<VisionTool key={visionTool.epoch+':'+visionTool.projectId} session={session} projectId={visionTool.projectId} projectTitle={visionTool.projectTitle} notify={notify} onClose={()=>setVisionTool(null)}/>}
       {access.ai && mediaTool && (
         <div className="km-modal-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) closeMediaTool(); }}>
           <div className="km-media-modal" role="dialog" aria-modal="true" aria-label={`${mediaTool.label} · 真实模型`}>

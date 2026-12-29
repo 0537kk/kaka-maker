@@ -199,11 +199,11 @@ export default async function adminRoutes(app, { db }) {
     filters: ['modality', 'enabled', 'provider'], searchFields: ['name', 'provider'], order: 'id ASC',
     hooks: {
       beforeCreate(data){
-        if(data.name==='kaka-code')throw new HttpError(400,'编程创作槽由系统管理，请使用独立配置入口','reserved_model');
+        if(['kaka-code','kaka-vision'].includes(data.name))throw new HttpError(400,'独立模型槽由系统管理，请使用独立配置入口','reserved_model');
       },
       beforeUpdate(data,req,existing){
-        if(existing.name!=='kaka-code'){
-          if(data.name==='kaka-code')throw new HttpError(400,'编程创作槽名称不可占用','reserved_model');
+        if(!['kaka-code','kaka-vision'].includes(existing.name)){
+          if(['kaka-code','kaka-vision'].includes(data.name))throw new HttpError(400,'独立模型槽名称不可占用','reserved_model');
           return;
         }
         for(const field of ['name','modality','provider','base_url'])if(data[field]!==undefined&&data[field]!==existing[field])throw new HttpError(400,'编程创作槽的真实模型绑定必须通过独立配置入口','reserved_model');
@@ -215,7 +215,7 @@ export default async function adminRoutes(app, { db }) {
         if(data.price_per_call!==undefined&&Number(data.price_per_call)!==0)throw new HttpError(400,'编程创作槽按Token积分价格计费','invalid_price');
         for(const field of ['input_price','output_price'])if(data[field]!==undefined)validateCodePrice(data[field]);
       },
-      beforeDelete(existing){if(existing.name==='kaka-code')throw new HttpError(409,'编程创作槽不能删除，可在独立配置入口停用','reserved_model');},
+      beforeDelete(existing){if(['kaka-code','kaka-vision'].includes(existing.name))throw new HttpError(409,'独立模型槽不能删除，可在配置入口停用','reserved_model');},
       afterUpdate(updated,req) {
         if (updated.is_default) run(db, "UPDATE ai_models SET is_default = 0 WHERE id <> ? AND modality = ?", [updated.id, updated.modality]);
         auditAction(db,req,{action:'ai.model.update',target_type:'model',target_id:updated.id,detail:{enabled:Boolean(updated.enabled),is_default:Boolean(updated.is_default)}});

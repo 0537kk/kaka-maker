@@ -13,6 +13,7 @@ const { capabilitiesFromMe, identityValid, desktopAllowed, sessionFailure } = re
 const {accountStorage,safeAccountPath,assertCleanTree,anonymousRuntime,legacyProjectsPresent}=require('./account-storage.cjs');
 const {classroomSource,classroomFromContext,checkClassroomContext,meetingGatewayPath}=require('./classroom-project.cjs');
 const {CODE_MODEL_ID,CODE_GATEWAY,CODE_MEETING_TEMPLATE,validUpstreamModelId,namedGatewayPath}=require('./named-model.cjs');
+const {VISION_PATH,normalizeVisionBinding,validateVisionPayload,matchesVisionBinding,visionMeetingPath}=require('./vision-policy.cjs');
 
 const APP_ROOT = path.join(__dirname, '..');
 const RENDERER_DIST = path.join(APP_ROOT, 'dist');
@@ -51,6 +52,7 @@ let reasoningPreferences = {};
 let appliedModelSignature = null;
 let runtimeMeetingId=null; // 全部真实模型续轮使用检查过的课堂路径，下一次个人创作先恢复默认路径。
 let engineStartOperation=null;
+let visionOperation=null;
 let refreshingModels = false;
 const engineDir = () => process.env.KAKA_ENGINE_DIR || (app.isPackaged ? path.join(activeRuntimeEnv?.engineRoot || path.join(userData || '', 'runtime-env', 'engine'), 'kaka') : path.join(DEV_ENGINE_ROOT, 'kaka'));
 const engineRootDir = () => process.env.KAKA_ENGINE_ROOT || (app.isPackaged ? (activeRuntimeEnv?.engineRoot || path.join(userData || '', 'runtime-env', 'engine')) : DEV_ENGINE_ROOT);
@@ -278,7 +280,7 @@ function clearSession() {
   sessionVerified = false;
   activeAccount=null;projectsRoot=null;
   sessionEpoch+=1;stopProjectRunsForProject(null);
-  runtimeMeetingId=null;engineStartOperation=null;
+  runtimeMeetingId=null;engineStartOperation=null;visionOperation=null;
   session = { token: null, user: null, org: null };
   cloudModelCatalog = localModelCatalog('signed-out');
   preferredModelId = null;namedSelectionRequired=false;modelSelectionOperation=null;refreshingModels=false;catalogRefreshSequence++;
@@ -402,7 +404,7 @@ function localModelCatalog(source = 'local', error = null) {
   return {
     mode: 'demo', source, default_model: LOCAL_MODEL_OPTION.id, provider_configured: false,
     upstream_model: null, gateway_path: '/api/org/ai/hermes/v1', allow_demo_fallback: true,
-    models: [{ ...LOCAL_MODEL_OPTION }], error,
+    models: [{ ...LOCAL_MODEL_OPTION }],vision_model:null,error,
   };
 }
 
@@ -427,7 +429,8 @@ function normalizeNamedModels(raw){
 function normalizeCloudModelCatalog(raw, source = 'cloud') {
   if (!raw || typeof raw !== 'object')return localModelCatalog(source);
   const named=(raw.mode==='demo'||isRealProviderMode(raw.mode))?normalizeNamedModels(raw):[];
-  const local=()=>{const c=localModelCatalog(source);return {...c,models:[...c.models,...named]};};
+  const vision=normalizeVisionBinding(raw.vision_model);
+  const local=()=>{const c=localModelCatalog(source);return {...c,models:[...c.models,...named],vision_model:vision};};
   if (!isRealProviderMode(raw.mode)) return local();
   const provider = raw.mode;
   const providerLabel = REAL_PROVIDER_LABELS[provider];
@@ -462,7 +465,7 @@ function normalizeCloudModelCatalog(raw, source = 'cloud') {
   const defaultUpstream = real.find(m => m.id === defaultModel)?.upstream_model;
   return {
     mode: provider, source, default_model: defaultModel, upstream_model: defaultUpstream,
-    gateway_path: gatewayPath, allow_demo_fallback: allowDemo, provider_configured: true, models, error: null,
+    gateway_path: gatewayPath, allow_demo_fallback: allowDemo, provider_configured: true, models,vision_model:vision,error: null,
   };
 }
 
@@ -596,6 +599,7 @@ function publicModelCatalog() {
       description: m.description,
     })),
     modelCatalogMode: c.mode, modelCatalogSource: c.source, modelCatalogError: c.error || null,
+    visionModel:c.error?null:c.vision_model||null,
     allowDemoFallback: isRealProviderMode(c.mode) ? !!c.allow_demo_fallback : true,
     providerConfigured: !!c.provider_configured,
   };
@@ -873,6 +877,40 @@ function registerIpc() {
     let endpoint;
     try{endpoint=decodeURIComponent(new URL(String(apiPath),'http://localhost').pathname).replace(/\/+$/,'');}
     catch{return {ok:false,status:400,error:{code:'invalid_path',message:'接口地址不正确。'}};}
+    // Vision is an independent one-shot request. The renderer cannot select
+    // a path, bypass consent, or redirect the image to a changed provider.
+    if(endpoint===VISION_PATH||endpoint.startsWith(VISION_PATH+'/')){
+      if(String(method).toUpperCase()!=='POST'||!Number.isSafeInteger(expectedEpoch))return {ok:false,status:400,error:{code:'invalid_vision_request',message:'图片理解必须使用当前登录会话确认。'}};
+      if(typeof projectId!=='string'||!/^[a-z0-9][a-z0-9-]{0,63}$/.test(projectId))return {ok:false,status:400,error:{code:'project_required',message:'请先打开本人作品，再使用图片理解。'}};
+      if(visionOperation)return {ok:false,status:409,error:{code:'vision_busy',message:'上一张图片仍在分析，请勿重复提交。'}};
+      const epoch=sessionEpoch,op={epoch,projectId};visionOperation=op;
+      try{
+        requireProject('ai.use','work.manage');
+        const source=classroomSource(requireExistingProject(projectId));
+        const clean=validateVisionPayload(body);
+        const canonical=source?visionMeetingPath(source.meetingId):VISION_PATH;
+        if((endpoint!==VISION_PATH&&endpoint!==canonical)||(clean.meeting_id!==undefined&&clean.meeting_id!==source?.meetingId))throw Object.assign(new Error('图片请求必须使用当前项目的课堂来源。'),{status:403,code:'forbidden'});
+        // Validate classroom first; if ended, no image can fall back to personal charging.
+        if(source)await validateProjectClassroom(source,epoch,{needsQuota:true});
+        ensureSameSession(epoch,'ai.use','work.manage');
+        const r=await cloudFetch('GET','/api/org/ai/runtime-config',undefined,3500);
+        ensureSameSession(epoch,'ai.use','work.manage');
+        const binding=r.ok?normalizeVisionBinding(r.data?.data?.vision_model):null;
+        if(!binding)throw Object.assign(new Error('无法确认图片理解模型的最新配置，请刷新并重新确认。'),{status:503,code:'model_not_configured'});
+        if(!matchesVisionBinding(clean,binding))throw Object.assign(new Error('图片理解服务配置已变化，请刷新并重新确认服务商。'),{status:409,code:'vision_model_changed'});
+        // The same project still exists under this verified identity immediately before upload.
+        const verifiedSource=classroomSource(requireExistingProject(projectId));
+        if((verifiedSource?.meetingId??null)!==(source?.meetingId??null))throw Object.assign(new Error('项目课堂来源已变化，请重新确认。'),{status:409,code:'invalid_classroom'});
+        delete clean.meeting_id;if(source)clean.meeting_id=source.meetingId;
+        // The server rechecks the binding pin at upstream dispatch, including
+        // model/credential/price changes after the preceding GET.
+        const response=await cloudFetch('POST',canonical,clean,120000);
+        if(epoch!==sessionEpoch)return changedSession();
+        ensureSameSession(epoch,'ai.use','work.manage');requireExistingProject(projectId);
+        return response;
+      }catch(e){return epoch!==sessionEpoch?changedSession():classroomFailure(e);}
+      finally{if(visionOperation===op)visionOperation=null;}
+    }
     const mediaCreate=['/api/org/ai/image-generate','/api/org/ai/video-generate','/api/org/ai/audio-generate'].includes(endpoint)&&String(method).toUpperCase()==='POST';
     if(mediaCreate){
       if(typeof projectId!=='string'||!/^[a-z0-9][a-z0-9-]{0,63}$/.test(projectId))return {ok:false,status:400,error:{code:'project_required',message:'请先打开合法的作品，再生成媒体。'}};

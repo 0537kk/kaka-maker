@@ -93,6 +93,7 @@ export function normalizeCatalogEntry(raw) {
     created: Number.isFinite(created) && created > 0 ? Math.round(created) : 0,
     feature_tags: Object.keys(features).filter(k => /^[A-Za-z0-9_.-]{1,40}$/.test(k) && features[k] !== null && features[k] !== undefined).slice(0, 16),
     capability: MODEL_CAPABILITIES.includes(raw.capability) ? raw.capability : classifyModel(raw),
+    vision_compatibility: visionModelCompatibility(raw),
   };
 }
 
@@ -174,4 +175,17 @@ export function chatModelCompatibility(raw) {
       ||(out.length&&!out.some(x=>x==='text'||x==='string')))return 'incompatible';
   if(classified==='chat'||raw?.capability==='chat'||out.includes('text')||out.includes('string'))return 'compatible';
   return 'unknown';
+}
+
+/** Image-input/text-output evidence only. A model name is never evidence of vision support. */
+export function visionModelCompatibility(raw){
+  if(typeof raw==='string')raw={id:raw};
+  const {inputs,outputs}=normalizeModalities(raw||{});
+  const task=[raw?.domain,raw?.Domain,raw?.task_type,raw?.taskType,raw?.type].map(x=>String(x||'').toLowerCase().replace(/[_-]+/g,' ')).join(' ');
+  const imageInputs=new Set(['image','images','image_url','image-url','image/png','image/jpeg','image/webp']);
+  const textOutputs=new Set(['text','string','text/plain']);
+  if(/(embedding|embed|rerank|moderation|speech synthesis|text to speech|(^|\W)asr(\W|$)|image generation|image editing|text to image|video generation|text to video|image to video|audio generation)/.test(task))return 'incompatible';
+  if(inputs.length&&!inputs.some(x=>imageInputs.has(x)))return 'incompatible';
+  if(outputs.length&&!outputs.every(x=>textOutputs.has(x)))return 'incompatible';
+  return inputs.some(x=>imageInputs.has(x))&&outputs.length?'compatible':'unknown';
 }

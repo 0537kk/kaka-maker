@@ -1,7 +1,7 @@
 // 平台管理端 · 计费与模型 / 用量记录 / 在线充值（原创本地实现）
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import CodeModelPanel from './CodeModelPanel.jsx';
-import { CODE_MODEL, legacyChangesSharedCode } from './code-model.js';
+import { INDEPENDENT_MODEL_NAMES, legacySharedIndependentChanges } from './code-model.js';
 import {
   CircleDollarSign, Settings2, Cpu, Save, Plus, Pencil, Trash2, RefreshCw, Activity, Coins, Receipt, Wallet,
   CreditCard, CheckCircle2, Clock, XCircle, TrendingUp, Users, Zap, Globe2, AlertTriangle, ChevronRight, BadgeCheck,
@@ -38,7 +38,7 @@ export function SuperBilling() {
     });
   }, [settingsQ.data]);
   const models = modelsQ.data || [];
-  const legacyModels = models.filter((m) => m?.name !== CODE_MODEL);
+  const legacyModels = models.filter((m) => !INDEPENDENT_MODEL_NAMES.includes(m?.name));
   const [mModal, setMModal] = useState(null); const [mf, setMf] = useState({}); const [mErr, setMErr] = useState(''); const [mBusy, setMBusy] = useState(false); const [mTesting, setMTesting] = useState(false);
   const [toggling, setToggling] = useState(null);
   const provider = providerQ.data || null;
@@ -155,17 +155,18 @@ export function SuperBilling() {
   const saveModel = async () => {
     setMErr('');
     if (!mf.name.trim()) { setMErr('请填写模型名称'); return; }
-    if (mf.name.trim().toLowerCase() === CODE_MODEL) { setMErr('kaka-code 是独立保留模型，请使用独立代码模型配置入口。'); return; }
+    if (INDEPENDENT_MODEL_NAMES.includes(mf.name.trim().toLowerCase())) { setMErr('此名称是独立保留模型，请使用对应独立模型配置入口。'); return; }
     if (isKakaModal) {
       const key = (mf.api_key || '').trim();
       if (mf.clear_key && key) { setMErr('不能同时填写新 Key 和清除已存 Key，请二选一。'); return; }
       if (mf.enabled && !activeProvider?.key_configured && !key) { setMErr(`启用 ${providerLabel} 真实模型前，请先填写 API Key。`); return; }
-      const affectsCode = legacyChangesSharedCode(mf, provider, models);
+      const affectedIndependent = legacySharedIndependentChanges(mf, provider, models);
+      const affectsIndependent = affectedIndependent.length > 0;
       if (mf.clear_key && !key) {
-        const ok = await confirm({ title: `清除 ${providerLabel} API Key`, danger: true, okText: '确认清除', message: '清除后共用该供应商 Key 的真实模型将无法使用。'+(affectsCode?'独立 kaka-code 也使用这组共用凭据，将受到影响。':'')+'确定继续吗？' });
+        const ok = await confirm({ title: `清除 ${providerLabel} API Key`, danger: true, okText: '确认清除', message: '清除后共用该供应商 Key 的真实模型将无法使用。'+(affectsIndependent?'独立 '+affectedIndependent.join('、')+' 也使用这组共用凭据，将受到影响。':'')+'确定继续吗？' });
         if (!ok) return;
-      } else if (affectsCode) {
-        const ok = await confirm({ title: '确认修改共用连接', danger: true, okText: '确认修改共用连接', message: `独立 kaka-code 已绑定 ${providerLabel}，同供应商的共用凭据、地址或旧通道启停状态可能变化；代码模型标识及积分单价仍独立。确认修改？` });
+      } else if (affectsIndependent) {
+        const ok = await confirm({ title: '确认修改共用连接', danger: true, okText: '确认修改共用连接', message: `独立 ${affectedIndependent.join('、')} 已绑定 ${providerLabel}，同供应商的共用凭据、地址或旧通道启停状态可能变化；独立模型标识及积分单价仍独立。确认修改？` });
         if (!ok) return;
       }
       if (mf.enabled && !(mf.upstream_model || '').trim()) { setMErr(`启用前请先填写 API Key 识别模型，并确认 ${mf.name} 的实际调用模型。`); return; }
@@ -174,7 +175,7 @@ export function SuperBilling() {
         const binding = {
           provider: mf.provider, base_url: (mf.base_url || '').trim(), upstream_model: (mf.upstream_model || '').trim(),
           model_catalog: mf.model_catalog || [], enabled: !!mf.enabled, auto_fill: true, clear_key: !!mf.clear_key && !key,
-          ...(affectsCode ? { confirm_shared_provider_change: true } : {}),
+          ...(affectsIndependent ? { confirm_shared_provider_change: true } : {}),
         };
         if (key) binding.api_key = key;
         const payload = await api(`/admin/ai-models/${mModal.model.id}/integration`, { method: 'PUT', body: binding });
@@ -228,18 +229,18 @@ export function SuperBilling() {
 
   return (
     <>
-      <PageHeader title="计费与模型" icon={CircleDollarSign} sub="分别管理四个现有真实模型及独立 kaka-code 代码模型。四槽自动识别不影响代码绑定；同一供应商的连接凭据由对应模型共用。" actions={<Button variant="outline" icon={RefreshCw} onClick={() => { settingsQ.reload().catch(() => {}); modelsQ.reload().catch(() => {}); providerQ.reload().catch(() => {}); }}>刷新</Button>} />
+      <PageHeader title="计费与模型" icon={CircleDollarSign} sub="分别管理四个现有真实模型以及独立 kaka-code、kaka-vision。四槽自动识别不影响独立绑定；同一供应商的连接凭据由对应模型共用。" actions={<Button variant="outline" icon={RefreshCw} onClick={() => { settingsQ.reload().catch(() => {}); modelsQ.reload().catch(() => {}); providerQ.reload().catch(() => {}); }}>刷新</Button>} />
       <div className="card pad-0 mb16">
         <div style={{ padding: '8px 14px 0' }}><Tabs value={tab} onChange={setTab} tabs={[{ key: 'models', label: 'AI 模型与计费单价', icon: Cpu, count: models.length }, { key: 'settings', label: '平台运营设置', icon: Settings2 }]} /></div>
         {tab === 'models' ? (
           <div style={{ padding: '0 12px 14px' }}>
             {providerQ.error ? <div className="login-err" style={{ margin: '8px 4px' }}>{providerQ.error.message || String(providerQ.error)}</div> : null}
             <div className="notice info" style={{ margin: '6px 4px 12px' }}><Info size={15} /><span>{boundModels.length ? <>{boundModels.map((m) => <span key={m.id} style={{ marginRight: 12 }}><b className="mono">{m.name}</b> → <b>{m.provider === 'doubao' ? '豆包' : 'DeepSeek'}</b> <span className="mono">{m.upstream_model}</span></span>)}。四行分别启用、分别计费；点对应行的“编辑”可修改它的供应商与真实模型。</> : <>四个 kaka 模型尚未绑定真实模型。点任意一行的“编辑”选择供应商、填写该供应商 API Key，系统会读取真实 /models、按这一行的能力填入上游模型，并补齐尚未配置的同厂 kaka 行。未启用对话模型时桌面端使用 <b className="mono">kaka-local</b> 离线演示。</>}</span></div>
-            <CodeModelPanel models={models} config={provider} modelLoading={modelsQ.loading} providerLoading={providerQ.loading} modelError={modelsQ.error} providerError={providerQ.error} onReload={reloadModels}
+            {['code','vision'].map(slot => <CodeModelPanel key={slot} slot={slot} models={models} config={provider} modelLoading={modelsQ.loading} providerLoading={providerQ.loading} modelError={modelsQ.error} providerError={providerQ.error} onReload={reloadModels}
               onSaved={(result) => {
                 const next = models.some(m=>String(m.id)===String(result.model.id)) ? models.map(m=>String(m.id)===String(result.model.id)?result.model:m) : [...models,result.model];
                 modelsQ.setData(next); providerQ.setData(result.config); void reloadModels().catch(()=>{});
-              }} />
+              }} />)}
             <DataTable loading={modelsQ.loading} rows={legacyModels} emptyText="还没有配置 AI 模型" emptyDesc="点击下方按钮添加模型。" columns={[
               { key: 'name', title: '模型', render: (m) => <div><div className="row" style={{ gap: 6 }}><b className="mono">{m.name}</b>{m.is_default ? <Badge tone="purple"><BadgeCheck size={11} />默认</Badge> : null}</div><div className="small muted" style={{ marginTop: 3 }}>{isKakaRow(m) ? (m.provider === 'doubao' ? '豆包' : ['deepseek', 'doubao'].includes(m.provider) ? 'DeepSeek' : '未绑定供应商') : (m.provider || '—')} · <span className="mono">{m.base_url || '未设置地址'}</span>{isKakaRow(m) ? <> · 实际调用 <span className="mono">{m.upstream_model || '未设置'}</span></> : null}</div></div> },
               { key: 'modality', title: '能力类型', render: (m) => <Badge tone={MODALITY_TONE[m.modality] || 'gray'}>{modalityLabel(m.modality)}</Badge> },

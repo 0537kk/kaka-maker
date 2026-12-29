@@ -8,10 +8,11 @@ import { rows, row, run, tx, now, insertRow, addPoints, parseJson } from '../db.
 import { guard } from '../auth.js';
 import { HttpError } from '../crud.js';
 import {
-  LOCAL_MODEL_ID, ensureProvider, runtimeConfigForClient, getActiveRuntime, getNamedRuntime, getProviderState,
+  LOCAL_MODEL_ID, ensureProvider, runtimeConfigForClient, getActiveRuntime, getNamedRuntime, getVisionRuntime, getProviderState,
   upstreamUrl, upstreamErrorMessage, chargeChatUsage, normalizeThinkingOptions, estimateTokens as roughTokens,
 } from '../ai-provider.js';
 import { generateImage, submitVideo, pollVideo, generateAudio } from '../ai-media.js';
+import { validateVisionImage } from '../vision-input.js';
 
 const estimateTokens = (s) => Math.max(1, Math.ceil([...String(s ?? '')].length / 2));
 
@@ -137,7 +138,7 @@ export default async function aiRoutes(app, { db }) {
     orgOf(req);
     const list = rows(db, 'SELECT name, provider, modality, upstream_model, input_price, output_price, price_per_call, currency, enabled, is_default FROM ai_models WHERE enabled = 1 ORDER BY id');
     const cfg = runtimeConfigForClient(db);
-    return { data: list.filter(m=>m.name!=='kaka-code'||cfg.named_models.some(x=>x.id===m.name)), mode: cfg.mode, default_model: cfg.default_model, models: cfg.models, named_models:cfg.named_models };
+    return { data: list.filter(m=>m.name==='kaka-code'?cfg.named_models.some(x=>x.id===m.name):m.name==='kaka-vision'?Boolean(cfg.vision_model):true), mode: cfg.mode, default_model: cfg.default_model, models: cfg.models, named_models:cfg.named_models,vision_model:cfg.vision_model };
   });
 
   // 桌面端拿到的是“能用哪些模型”和本地代理路径，得到的不是 API Key，也不暴露上游 Base URL。
@@ -162,7 +163,7 @@ export default async function aiRoutes(app, { db }) {
 
   app.post('/api/org/ai/chat', { preHandler: orgAny }, async (req) => {
     const orgId = orgOf(req); const b = req.body || {};
-    if(b.model==='kaka-code')throw new HttpError(400,'编程创作必须使用独立模型网关','named_gateway_required');
+    if(['kaka-code','kaka-vision'].includes(b.model))throw new HttpError(400,'此模型必须使用独立入口','named_gateway_required');
     const messages = Array.isArray(b.messages) ? b.messages.filter(m => m && typeof m.content === 'string') : [];
     if (!messages.length) throw new HttpError(400, 'messages 不能为空', 'invalid_messages');
     if (messages.length > 60) throw new HttpError(400, '对话消息过多', 'too_many_messages');
@@ -248,7 +249,7 @@ export default async function aiRoutes(app, { db }) {
     const body=classroomRouteBody(req,(req.body&&typeof req.body==='object')?req.body:{});
     // 在查供应商或请求上游之前就确认严格课堂；旧接口保持兼容。
     const boundMeeting=req.params?.meetingId!==undefined?contextMeeting(req,body):null;
-    if(!named&&body.model==='kaka-code')throw new HttpError(400,'编程创作必须使用独立模型网关','named_gateway_required');
+    if(!named&&['kaka-code','kaka-vision'].includes(body.model))throw new HttpError(400,'此模型必须使用独立入口','named_gateway_required');
     const rt=named?getNamedRuntime(db,'kaka-code'):getActiveRuntime(db);
     if(named&&!rt.active)throw new HttpError(503,'编程创作入口尚未配置或已停用，请联系平台管理员','model_not_configured');
     if (!rt.active) {
@@ -360,6 +361,65 @@ export default async function aiRoutes(app, { db }) {
   app.post('/api/org/ai/hermes/meetings/:meetingId/v1/chat/completions',{preHandler:orgAny},(req,reply)=>hermesChat(req,reply));
   app.post(codeGateway+'/v1/chat/completions',{preHandler:orgAny},(req,reply)=>hermesChat(req,reply,true));
   app.post(codeGateway+'/meetings/:meetingId/v1/chat/completions',{preHandler:orgAny},(req,reply)=>hermesChat(req,reply,true));
+
+
+  // One explicit, confirmed image analysis. The pin compares the consent-time
+  // binding against the server-selected current binding; it is never a route selector.
+  const visionAnalyze=async req=>{
+    const orgId=orgOf(req),b=req.body;
+    const allowed=new Set(['confirmed','question','image_data_uri','meeting_id','expected_provider','expected_upstream_model','expected_binding_version']);
+    if(!b||typeof b!=='object'||Array.isArray(b)||Object.keys(b).some(k=>!allowed.has(k)))
+      throw new HttpError(400,'只允许明确确认的一张 PNG 图及问题','invalid_vision_input');
+    if(b.confirmed!==true)throw new HttpError(400,'请先明确确认向所示供应商发送此图片','image_confirmation_required');
+    if(typeof b.question!=='string'||!b.question.trim()||b.question.length>2000)throw new HttpError(400,'问题不能为空或超过2000字','invalid_question');
+    if(b.meeting_id!==undefined&&(!Number.isSafeInteger(b.meeting_id)||b.meeting_id<1))throw new HttpError(400,'课堂编号不正确','invalid_meeting');
+    if(typeof b.expected_provider!=='string'||typeof b.expected_upstream_model!=='string'||typeof b.expected_binding_version!=='string'||!(/^[a-f0-9]{64}$/).test(b.expected_binding_version))
+      throw new HttpError(400,'请重新获取并确认当前视觉模型','invalid_vision_binding');
+    const scoped=classroomRouteBody(req,b);
+    const meeting=contextMeeting(req,scoped);
+    const rt=getVisionRuntime(db);
+    if(!rt.active)throw new HttpError(503,'图像理解入口尚未配置或已停用，请联系平台管理员','model_not_configured');
+    if(b.expected_provider!==rt.provider||b.expected_upstream_model!==rt.upstreamModel||b.expected_binding_version!==rt.bindingVersion)
+      throw new HttpError(409,'视觉模型或共享连接已变更，请重新确认后再发送图片','vision_model_changed');
+    const image=validateVisionImage(b.image_data_uri);
+    const question=b.question.trim(),modelRow=rt.modelRow,outputLimit=1024;
+    // Different providers tokenize images differently. Reserve a conservative
+    // estimate before the upstream request and settle only reported real usage.
+    const estimatedInput=roughTokens(question)+Math.ceil(image.width*image.height/64)+128;
+    const maxCost=Math.max(1,Math.ceil((estimatedInput/1000)*Number(modelRow.input_price)+(outputLimit/1000)*Number(modelRow.output_price)));
+    const release=reserve(req,orgId,meeting,maxCost);
+    try{
+      let upstream;
+      try{
+        upstream=await fetch(upstreamUrl(rt.baseUrl),{method:'POST',redirect:'error',
+          headers:{Authorization:`Bearer ${rt.apiKey}`,'Content-Type':'application/json',Accept:'application/json'},
+          body:JSON.stringify({model:rt.upstreamModel,stream:false,max_tokens:outputLimit,
+            messages:[{role:'user',content:[{type:'text',text:question},{type:'image_url',image_url:{url:b.image_data_uri}}]}]}),
+          signal:AbortSignal.timeout(120000)});
+      }catch{throw new HttpError(502,'无法连接图像理解供应商，请联系平台管理员','upstream_unreachable');}
+      if(!upstream.ok)throw new HttpError(upstream.status===429?429:502,'图像理解供应商请求失败，请稍后重试或联系管理员','upstream_error');
+      let data;
+      try{
+        const raw=await upstream.text();if(raw.length>262144)throw new Error('response too large');data=JSON.parse(raw);
+      }catch{throw new HttpError(502,'图像理解供应商返回无效响应','upstream_bad_response');}
+      const content=data?.choices?.[0]?.message?.content;
+      const answer=typeof content==='string'?content:(Array.isArray(content)&&content.every(x=>x?.type==='text'&&typeof x.text==='string')?content.map(x=>x.text).join('\n'):'');
+      if(!answer.trim()||answer.length>20000)throw new HttpError(502,'图像理解供应商未返回有效文本','upstream_bad_response');
+      const reported=data?.usage;
+      const inputTokens=reported?.prompt_tokens??reported?.input_tokens,outputTokens=reported?.completion_tokens??reported?.output_tokens;
+      if(!Number.isSafeInteger(inputTokens)||inputTokens<1||!Number.isSafeInteger(outputTokens)||outputTokens<0)
+        throw new HttpError(502,'供应商未返回有效实际用量，未扣除机构积分','upstream_usage_missing');
+      let billed;
+      try{billed=chargeChatUsage(db,{orgId,userId:req.user.id,meetingId:meeting?.id??null,modelRow,inputTokens,outputTokens,source:rt.provider,
+        detail:{mode:'vision-analysis',real_provider:rt.provider,provider_label:rt.label,upstream_model:rt.upstreamModel,width:image.width,height:image.height,bytes:image.bytes}});}
+      catch(e){if(e?.code==='insufficient_points'||e?.statusCode===402)throw new HttpError(402,'机构积分余额不足，无法完成本次AI结算','insufficient_points');throw e;}
+      return {data:{text:answer,model:'kaka-vision',upstream_model:rt.upstreamModel,provider:rt.provider,provider_label:rt.label,
+        usage:{input_tokens:inputTokens,output_tokens:outputTokens,points:billed.points},balance_points:billed.balance_points,
+        meeting:meeting?{id:meeting.id,cap_per_student:meeting.cap_per_student}:null}};
+    }finally{release();}
+  };
+  app.post('/api/org/ai/vision-analyze',{preHandler:orgAny},visionAnalyze);
+  app.post('/api/org/ai/vision-analyze/meetings/:meetingId',{preHandler:orgAny},visionAnalyze);
 
   app.post('/api/org/ai/image-generate', { preHandler: orgAny }, async (req) => {
     const orgId = orgOf(req); const b = req.body || {};
