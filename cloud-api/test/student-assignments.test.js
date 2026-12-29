@@ -150,7 +150,7 @@ test('v2 upgrade adds three assignment tables and preserves version2 data atomic
  let db=openDb(file);const org=insertRow(db,'orgs',{name:'Existing v2',code:'V2'});
  for(const table of ['assignment_submissions','assignment_recipients','assignments'])db.exec('DROP TABLE IF EXISTS '+table);
  db.exec('PRAGMA user_version=2');db.close();
- db=openDb(file);assert.equal(row(db,'PRAGMA user_version').user_version,5);assert.equal(row(db,'SELECT name FROM orgs WHERE id=?',[org]).name,'Existing v2');
+ db=openDb(file);assert.equal(row(db,'PRAGMA user_version').user_version,6);assert.equal(row(db,'SELECT name FROM orgs WHERE id=?',[org]).name,'Existing v2');
  assert.equal(row(db,'SELECT COUNT(*) n FROM assignments').n,0);assert.equal(row(db,'SELECT COUNT(*) n FROM assignment_recipients').n,0);
  insertRow(db,'assignments',{org_id:org,class_id:999,created_by:999,title:'bad',instructions:'bad',status:'draft'});
  db.exec('PRAGMA user_version=2');db.close();

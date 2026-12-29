@@ -17,6 +17,7 @@ import {
 } from './pages/OrgPages.jsx';
 import { OrgCourses, OrgCourseDetail, OrgCourseReader } from './pages/OrgCourses.jsx';
 import { OrgWorks } from './pages/OrgWorks.jsx';
+import { OrgPublicShares, AdminPublicShares } from './pages/PublicShareReview.jsx';
 import OrgAssignmentOverview from './pages/OrgAssignmentOverview.jsx';
 import { OrgTeachingTools } from './pages/PlatformCourses.jsx';
 import {
@@ -47,6 +48,7 @@ const NAV_ORG = [
     title: '作品与活动',
     items: [
       { to: '/org/works', label: '作品社区', icon: FolderKanban, end: true },
+      { to: '/org/public-shares', label: '公开分享审核', icon: Share2 },
       { to: '/org/works/data', label: '作品数据', icon: BarChart3, end: true },
       { to: '/org/hackathon', label: '黑客松', icon: Trophy },
       { to: '/org/inbox', label: '阿飞提醒', icon: Inbox },
@@ -91,6 +93,7 @@ const NAV_ADMIN = [
     title: '作品与运营',
     items: [
       { to: '/admin/works', label: '作品库', icon: FolderKanban },
+      { to: '/admin/public-shares', label: '公开分享监督', icon: Share2 },
       { to: '/admin/hackathon', label: '黑客松审核', icon: Trophy },
       { to: '/admin/inbox', label: '站内信', icon: MessagesSquare },
       { to: '/admin/mcp-connectors', label: '官方市场', icon: Store },
@@ -227,6 +230,7 @@ export default function App() {
               <Route path="teacher-training/:id" element={<OrgTrainingDetail />} />
               <Route path="promo-materials" element={<OrgPromoMaterials />} />
               <Route path="works" element={<OrgWorks tab="community" />} />
+              <Route path="public-shares" element={<OrgPublicShares />} />
               <Route path="works/data" element={<OrgWorks tab="data" />} />
               <Route path="hackathon" element={<OrgHackathon />} />
               <Route path="inbox" element={<OrgInbox />} />
@@ -249,6 +253,7 @@ export default function App() {
               <Route path="creative-materials" element={<SuperCreativeOrMaterials />} />
               <Route path="promo-materials" element={<SuperPromo />} />
               <Route path="works" element={<SuperWorks />} />
+              <Route path="public-shares" element={<AdminPublicShares />} />
               <Route path="hackathon" element={<SuperHackathon />} />
               <Route path="inbox" element={<SuperInbox />} />
               <Route path="mcp-connectors" element={<SuperConnectors />} />

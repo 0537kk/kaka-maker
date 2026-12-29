@@ -61,7 +61,7 @@ function migrateRbac(db) {
   db.exec('BEGIN IMMEDIATE');
   try {
     const version = Number(db.prepare('PRAGMA user_version').get().user_version);
-    if (version > 5) throw new Error('数据库版本超出当前服务端支持范围');
+    if (version > 6) throw new Error('数据库版本超出当前服务端支持范围');
     db.exec(fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8'));
     if (version === 0) {
       const columns = new Set(db.prepare('PRAGMA table_info(handoffs)').all().map(c => c.name));
@@ -142,6 +142,11 @@ function migrateRbac(db) {
       db.exec("UPDATE teaching_feature_platform SET enabled=0,revision=revision+1 WHERE enabled<>0");
       db.exec("UPDATE teaching_feature_org SET enabled=0,student_enabled=0,revision=revision+1 WHERE enabled<>0 OR student_enabled<>0");
       db.exec('PRAGMA user_version = 5');
+    }
+    if(version<6){
+      // Pre-v6 partial records cannot prove valid review/public activation. Preserve history, retire them.
+      db.exec("UPDATE public_work_shares SET status='revoked',revoked_at=datetime('now'),revocation_reason='旧分享需重新审核',revision=revision+1 WHERE status IN ('pending','approved')");
+      db.exec('PRAGMA user_version = 6');
     }
     db.exec('COMMIT');
   } catch (err) {

@@ -4,6 +4,7 @@ import Mascot from '../components/Mascot.jsx';
 import VisionTool from './VisionTool.jsx';
 import KnowledgeTool from './KnowledgeTool.jsx';
 import TeachingTools from './TeachingTools.jsx';
+import PublicShare,{publicShareAccess} from './PublicShare.jsx';
 import {teachingAccess,classroomDisplay} from '../teaching-tools.mjs';
 import {knowledgeAccess,knowledgeModelFor} from '../knowledge-references.mjs';
 import { cloudRequest, k } from '../cloud.js';
@@ -73,6 +74,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
   const [visionTool,setVisionTool]=useState(null);
   const [knowledgeTool,setKnowledgeTool]=useState(null);
   const [teachingTool,setTeachingTool]=useState(null);
+  const [sharingTool,setSharingTool]=useState(null);
   const [mediaPrompt, setMediaPrompt] = useState('');
   const [mediaModel, setMediaModel] = useState(null);
   const [mediaModelsLoading, setMediaModelsLoading] = useState(false);
@@ -115,6 +117,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
   const activeIsDemo = !activeModelUnavailable&&(activeModel.demo || activeModel.provider === 'local');
   const knowledgeAllowed=knowledgeAccess(session);
   const teachingAllowed=teachingAccess(session);
+  const sharingAllowed=publicShareAccess(session);
   const knowledgeModel=access.ai?knowledgeModelFor(engine,activeModelId,activeModel):null;
   const knowledgeModelKey=knowledgeModel?[knowledgeModel.id,knowledgeModel.provider,knowledgeModel.upstream_model,knowledgeModel.binding_version].join(':'):'readonly:'+activeModelId+':'+String(engine?.upstreamModel||'');
   const modelShort = activeModelUnavailable?'kaka-code（不可用）':activeIsDemo?'kaka-local':activeModelId==='kaka-code'?`kaka-code · ${activeModel.upstream_model||'编程模型'}`:(activeModel.upstream_model||activeModelId);
@@ -486,7 +489,14 @@ export default function Workspace({ user, session, access, notify, engine, onMod
     finally { setRefreshingModels(false); }
   }
 
+  function openSharingTool(){
+    const cur=projectRef.current?.meta;
+    if(!sharingAllowed||!cur?.cloudWorkId||bindingAccess[cur.id]!=='owner'||opening||loading||cur.id!==currentIdRef.current||!Number.isSafeInteger(session?.epoch)||mediaBusy)return;
+    mediaSeqRef.current++;setMediaTool(null);setVisionTool(null);setKnowledgeTool(null);setTeachingTool(null);setPlusOpen(false);setModelOpen(false);setMaterialsOpen(false);
+    setSharingTool({projectId:cur.id,epoch:session.epoch});
+  }
   function openTeachingTool(){
+    setSharingTool(null);
     const cur=projectRef.current?.meta;
     if(!teachingAllowed||!cur||opening||loading||cur.id!==currentIdRef.current||!Number.isSafeInteger(session?.epoch)||mediaBusy)return;
     mediaSeqRef.current++;setMediaTool(null);setVisionTool(null);setKnowledgeTool(null);setPlusOpen(false);setModelOpen(false);setMaterialsOpen(false);
@@ -501,13 +511,14 @@ export default function Workspace({ user, session, access, notify, engine, onMod
     setTimeout(()=>textareaRef.current?.focus(),60);
   }
   function openKnowledgeTool(){
+    setSharingTool(null);
     const cur=projectRef.current?.meta;
     if(!knowledgeAllowed||!cur||opening||loading||cur.id!==currentIdRef.current||!Number.isSafeInteger(session?.epoch)||mediaBusy)return;
     mediaSeqRef.current++;setMediaTool(null);setVisionTool(null);setTeachingTool(null);setPlusOpen(false);setModelOpen(false);setMaterialsOpen(false);
     setKnowledgeTool({projectId:cur.id,projectTitle:cur.title,epoch:session.epoch,initialQuestion:draft});
   }
   function openVisionTool(){
-    setKnowledgeTool(null);setTeachingTool(null);
+    setSharingTool(null);setKnowledgeTool(null);setTeachingTool(null);
     const cur=projectRef.current?.meta;
     if(!access.ai||!engine?.visionModel||!cur||opening||loading||cur.id!==currentIdRef.current||!Number.isSafeInteger(session?.epoch))return;
     if(mediaBusy)return;
@@ -516,7 +527,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
   }
 
   async function openMediaTool(kind, label, noun) {
-    setVisionTool(null);setKnowledgeTool(null);setTeachingTool(null);
+    setSharingTool(null);setVisionTool(null);setKnowledgeTool(null);setTeachingTool(null);
     if(!access.ai){notify('当前账号没有 AI 创作权限，请联系机构管理员。','error');return;}
     const seq = ++mediaSeqRef.current;
     const slot = kind === 'audio' ? 'kaka-voice' : `kaka-${kind}`;
@@ -642,7 +653,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
     const seq=++openSeqRef.current;
     const current=()=>mountedRef.current&&seq===openSeqRef.current;
     // 切换作品后，旧媒体对话框/轮询不再作用于新作品。
-    mediaSeqRef.current++;setMediaTool(null);setVisionTool(null);setKnowledgeTool(null);setTeachingTool(null);setMediaBusy(false);
+    mediaSeqRef.current++;setMediaTool(null);setVisionTool(null);setKnowledgeTool(null);setTeachingTool(null);setSharingTool(null);setMediaBusy(false);
     if (runningRef.current) await stopActive(true);
     if (isRunBusy(runRef.current)) {
       const oldRun = runRef.current;
@@ -1191,6 +1202,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
             <div className="km-cloud-revs"><div><small>本机最新</small><b>{curRev ? `r${curRev}` : '—'}</b></div><div><small>社区展示</small><b>{isPublished && pubRev ? `r${pubRev}` : '未发布'}</b></div><div><small>数据位置</small><b>{isPublished ? '云端 + 本机' : curRev ? '云端 + 本机' : '仅本机'}</b></div></div>
             <div className="km-cloud-actions">
               {canPublish && <button type="button" className="km-btn km-publish-btn" onClick={publish} disabled={publishing || runningHere}><Icon name="rocket" size={14} />{publishing ? '发布中…' : (isPublished ? '发布新版本' : '发布到社区')}</button>}
+              {sharingAllowed&&meta.cloudWorkId&&bindingAllowed&&<button type="button" className="km-ghost-btn" onClick={openSharingTool} disabled={publishing||syncing}><Icon name="lock" size={13}/>公开分享</button>}
               {isPublished && cloudWrite && <button type="button" className="km-ghost-btn" onClick={unpublish} disabled={publishing || runningHere}><Icon name="lock" size={13} />撤回发布</button>}
               <button type="button" className="km-ghost-btn km-sync-btn" onClick={syncToCloud} disabled={!cloudWrite || syncing || runningHere || cloudStatus === 'taken_down' || !hasIndex}><Icon name="cloudUp" size={14} />{syncing ? '同步中…' : (meta.cloudWorkId ? '同步新版本' : '同步到云端')}</button>
             </div>
@@ -1205,6 +1217,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
         </div>
       </aside>
 
+      {sharingAllowed&&sharingTool&&sharingTool.projectId===meta.id&&sharingTool.epoch===session?.epoch&&<PublicShare key={sharingTool.epoch+':'+sharingTool.projectId} session={session} projectId={sharingTool.projectId} notify={notify} onClose={()=>setSharingTool(null)}/>}
       {teachingAllowed&&teachingTool&&teachingTool.projectId===meta.id&&teachingTool.epoch===session?.epoch&&<TeachingTools key={teachingTool.epoch+':'+teachingTool.projectId} session={session} projectId={teachingTool.projectId} projectTitle={teachingTool.projectTitle} classroom={teachingTool.classroom} canInsert={access.ai&&!runningHere} notify={notify} onInsertDraft={insertTeachingDraft} onClose={()=>setTeachingTool(null)}/>}
       {knowledgeAllowed&&knowledgeTool&&knowledgeTool.projectId===meta.id&&knowledgeTool.epoch===session?.epoch&&<KnowledgeTool key={knowledgeTool.epoch+':'+knowledgeTool.projectId+':'+knowledgeModelKey} session={session} projectId={knowledgeTool.projectId} projectTitle={knowledgeTool.projectTitle} initialQuestion={knowledgeTool.initialQuestion} model={knowledgeModel} notify={notify} onModelChange={onModelChange} onClose={()=>setKnowledgeTool(null)}/>}
       {access.ai&&visionTool&&visionTool.projectId===meta.id&&visionTool.epoch===session?.epoch&&<VisionTool key={visionTool.epoch+':'+visionTool.projectId} session={session} projectId={visionTool.projectId} projectTitle={visionTool.projectTitle} notify={notify} onClose={()=>setVisionTool(null)}/>}

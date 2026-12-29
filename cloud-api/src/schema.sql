@@ -156,3 +156,66 @@ CREATE TABLE IF NOT EXISTS teaching_feature_org (
   PRIMARY KEY(org_id,item_key), CHECK(student_enabled<=enabled)
 );
 CREATE INDEX IF NOT EXISTS idx_teaching_feature_org_key ON teaching_feature_org(item_key,org_id);
+
+-- Reviewed static public cards; only token digests, never raw link tokens, are stored.
+CREATE TABLE IF NOT EXISTS public_work_shares (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, org_id INTEGER NOT NULL, owner_id INTEGER NOT NULL, owner_role TEXT NOT NULL,
+  work_id INTEGER NOT NULL, revision_id INTEGER NOT NULL, revision_number INTEGER NOT NULL,
+  snapshot_hash TEXT NOT NULL, card_hash TEXT NOT NULL, title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
+  image_png BLOB, image_hash TEXT,
+  public_content INTEGER NOT NULL CHECK(public_content=1), guardian_permission INTEGER NOT NULL CHECK(guardian_permission=1),
+  image_rights INTEGER NOT NULL CHECK(image_rights=1), copyright INTEGER NOT NULL CHECK(copyright=1), image_from_work INTEGER NOT NULL DEFAULT 0 CHECK(image_from_work IN (0,1)),
+  status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','approved','rejected','revoked')),
+  revision INTEGER NOT NULL DEFAULT 1, requested_at TEXT NOT NULL DEFAULT (datetime('now')), reviewed_at TEXT, reviewed_by INTEGER, review_reason TEXT,
+  revoked_at TEXT, revoked_by INTEGER, revocation_reason TEXT, token_digest TEXT UNIQUE, issued_at TEXT, expires_at TEXT,
+  CHECK((image_png IS NULL AND image_hash IS NULL AND image_from_work=0) OR (image_png IS NOT NULL AND image_hash IS NOT NULL AND image_from_work=1))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_public_share_one_active_request ON public_work_shares(work_id) WHERE status IN ('pending','approved');
+CREATE INDEX IF NOT EXISTS idx_public_share_org_status ON public_work_shares(org_id,status,id);
+CREATE INDEX IF NOT EXISTS idx_public_share_owner ON public_work_shares(owner_id,work_id,id);
+CREATE INDEX IF NOT EXISTS idx_public_share_revision ON public_work_shares(revision_id);
+CREATE TRIGGER IF NOT EXISTS retire_share_on_work_change AFTER UPDATE OF status,published_revision_id,org_id,user_id ON works WHEN NEW.status IS NOT OLD.status OR NEW.published_revision_id IS NOT OLD.published_revision_id OR NEW.org_id IS NOT OLD.org_id OR NEW.user_id IS NOT OLD.user_id
+BEGIN
+  UPDATE public_work_shares SET status='revoked',revoked_at=datetime('now'),revocation_reason='社区发布状态或发布版本已变更',revision=revision+1 WHERE work_id=OLD.id AND status IN ('pending','approved');
+END;
+CREATE TRIGGER IF NOT EXISTS retire_share_on_work_delete AFTER DELETE ON works
+BEGIN
+  UPDATE public_work_shares SET status='revoked',revoked_at=datetime('now'),revocation_reason='原作品已删除',revision=revision+1 WHERE work_id=OLD.id AND status IN ('pending','approved');
+END;
+CREATE TRIGGER IF NOT EXISTS retire_share_on_revision_change AFTER UPDATE ON work_revisions
+BEGIN
+  UPDATE public_work_shares SET status='revoked',revoked_at=datetime('now'),revocation_reason='审核快照已变更',revision=revision+1 WHERE revision_id=OLD.id AND status IN ('pending','approved');
+END;
+CREATE TRIGGER IF NOT EXISTS retire_share_on_revision_delete AFTER DELETE ON work_revisions
+BEGIN
+  UPDATE public_work_shares SET status='revoked',revoked_at=datetime('now'),revocation_reason='审核快照已删除',revision=revision+1 WHERE revision_id=OLD.id AND status IN ('pending','approved');
+END;
+CREATE TRIGGER IF NOT EXISTS retire_share_on_account_change AFTER UPDATE OF status,org_id,role ON users WHEN NEW.status IS NOT OLD.status OR NEW.org_id IS NOT OLD.org_id OR NEW.role IS NOT OLD.role
+BEGIN
+  UPDATE public_work_shares SET status='revoked',revoked_at=datetime('now'),revocation_reason='作品账号状态或身份已变更',revision=revision+1 WHERE owner_id=OLD.id AND status IN ('pending','approved');
+END;
+CREATE TRIGGER IF NOT EXISTS retire_share_on_account_delete AFTER DELETE ON users
+BEGIN
+  UPDATE public_work_shares SET status='revoked',revoked_at=datetime('now'),revocation_reason='作品账号已删除',revision=revision+1 WHERE owner_id=OLD.id AND status IN ('pending','approved');
+END;
+CREATE TRIGGER IF NOT EXISTS retire_share_on_org_change AFTER UPDATE OF status ON orgs WHEN NEW.status IS NOT OLD.status
+BEGIN
+  UPDATE public_work_shares SET status='revoked',revoked_at=datetime('now'),revocation_reason='所属机构状态已变更',revision=revision+1 WHERE org_id=OLD.id AND status IN ('pending','approved');
+END;
+CREATE TRIGGER IF NOT EXISTS retire_share_on_org_delete AFTER DELETE ON orgs
+BEGIN
+  UPDATE public_work_shares SET status='revoked',revoked_at=datetime('now'),revocation_reason='所属机构已删除',revision=revision+1 WHERE org_id=OLD.id AND status IN ('pending','approved');
+END;
+
+-- Display card and approval basis are immutable. Any out-of-band change retires
+-- the request, so restoring old bytes/text cannot resurrect its prior bearer link.
+CREATE TRIGGER IF NOT EXISTS retire_share_on_card_change
+AFTER UPDATE OF org_id,owner_id,owner_role,work_id,revision_id,revision_number,snapshot_hash,card_hash,title,description,image_png,image_hash,public_content,guardian_permission,image_rights,copyright,image_from_work ON public_work_shares
+WHEN NEW.org_id IS NOT OLD.org_id OR NEW.owner_id IS NOT OLD.owner_id OR NEW.owner_role IS NOT OLD.owner_role
+  OR NEW.work_id IS NOT OLD.work_id OR NEW.revision_id IS NOT OLD.revision_id OR NEW.revision_number IS NOT OLD.revision_number
+  OR NEW.snapshot_hash IS NOT OLD.snapshot_hash OR NEW.card_hash IS NOT OLD.card_hash OR NEW.title IS NOT OLD.title OR NEW.description IS NOT OLD.description
+  OR NEW.image_png IS NOT OLD.image_png OR NEW.image_hash IS NOT OLD.image_hash OR NEW.public_content IS NOT OLD.public_content
+  OR NEW.guardian_permission IS NOT OLD.guardian_permission OR NEW.image_rights IS NOT OLD.image_rights OR NEW.copyright IS NOT OLD.copyright OR NEW.image_from_work IS NOT OLD.image_from_work
+BEGIN
+  UPDATE public_work_shares SET status='revoked',revoked_at=datetime('now'),revocation_reason='已审核的静态展示内容已变更',revision=revision+1 WHERE id=OLD.id AND status IN ('pending','approved');
+END;

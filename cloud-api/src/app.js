@@ -13,6 +13,7 @@ import worksRoutes from './routes/works.js';
 import assignmentRoutes from './routes/assignments.js';
 import knowledgeRoutes from './routes/knowledge.js';
 import teachingFeatureRoutes from './routes/teaching-features.js';
+import publicWorkShareRoutes from './routes/public-work-shares.js';
 import aiRoutes from './routes/ai.js';
 import { runtimeConfigForClient } from './ai-provider.js';
 import { HttpError } from './crud.js';
@@ -27,7 +28,7 @@ export function stripSecrets(value) {
   if (value && typeof value === 'object') {
     const out = {};
     for (const [k, v] of Object.entries(value)) {
-      if (['password_hash', 'api_key', 'api_key_enc', 'key_enc', 'secret_key', 'private_key', 'token_version'].includes(k)) continue;
+      if (['password_hash', 'api_key', 'api_key_enc', 'key_enc', 'secret_key', 'private_key', 'token_version','token_digest'].includes(k)) continue;
       out[k] = stripSecrets(v);
     }
     return out;
@@ -84,6 +85,7 @@ export async function buildApp({ db, cloudDir = CLOUD_DIR, logger = false } = {}
     await assignmentRoutes(instance, { db: database, cloudDir });
     await knowledgeRoutes(instance,{db:database});
     await teachingFeatureRoutes(instance,{db:database});
+    await publicWorkShareRoutes(instance,{db:database,cloudDir});
     await aiRoutes(instance, { db: database });
   });
 

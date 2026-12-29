@@ -16,6 +16,7 @@ const {CODE_MODEL_ID,CODE_GATEWAY,CODE_MEETING_TEMPLATE,validUpstreamModelId,nam
 const {VISION_PATH,normalizeVisionBinding,validateVisionPayload,matchesVisionBinding,visionMeetingPath}=require('./vision-policy.cjs');
 const {ROOT:KNOWLEDGE_ROOT,ANSWER_PATH:KNOWLEDGE_ANSWER,normalizeKnowledgeModels,validateKnowledgeSend,assertResolvedReferences,assertKnowledgeAnswer,samePin,knowledgeAnswerPath}=require('./knowledge-policy.cjs');
 const {ROOT:TEACHING_ROOT,MCP_PATH,PROTOCOL:MCP_PROTOCOL,SKILLS:TEACHING_SKILLS,normalizeCatalog:normalizeTeachingCatalog,intersectMcpTools,prepareToolArguments,normalizeToolResult,normalizeSkill}=require('./teaching-policy.cjs');
+const {ROOT:SHARE_ROOT,CAP:SHARE_CAP,MAX_SHARE_PNG,SHARE_PNG_PREFIX,assertOwnedWork,assertPublishedRevision,validateShareScreenshot,prepareShareRequest,normalizeShareDto,prepareShareIssue,safePublicShareUrl}=require('./public-share-policy.cjs');
 
 const APP_ROOT = path.join(__dirname, '..');
 const RENDERER_DIST = path.join(APP_ROOT, 'dist');
@@ -56,6 +57,7 @@ let runtimeMeetingId=null; // 全部真实模型续轮使用检查过的课堂�
 let engineStartOperation=null;
 let visionOperation=null;
 let teachingOperation=null;
+let sharingOperation=null;
 let refreshingModels = false;
 const engineDir = () => process.env.KAKA_ENGINE_DIR || (app.isPackaged ? path.join(activeRuntimeEnv?.engineRoot || path.join(userData || '', 'runtime-env', 'engine'), 'kaka') : path.join(DEV_ENGINE_ROOT, 'kaka'));
 const engineRootDir = () => process.env.KAKA_ENGINE_ROOT || (app.isPackaged ? (activeRuntimeEnv?.engineRoot || path.join(userData || '', 'runtime-env', 'engine')) : DEV_ENGINE_ROOT);
@@ -283,7 +285,7 @@ function clearSession() {
   sessionVerified = false;
   activeAccount=null;projectsRoot=null;
   sessionEpoch+=1;stopProjectRunsForProject(null);
-  runtimeMeetingId=null;engineStartOperation=null;visionOperation=null;teachingOperation=null;
+  runtimeMeetingId=null;engineStartOperation=null;visionOperation=null;teachingOperation=null;sharingOperation=null;
   session = { token: null, user: null, org: null };
   cloudModelCatalog = localModelCatalog('signed-out');
   preferredModelId = null;namedSelectionRequired=false;modelSelectionOperation=null;refreshingModels=false;catalogRefreshSequence++;
@@ -349,7 +351,7 @@ function applyVerifiedMe(me) {
 // ---------------------------------------------------------------------------
 // 云端代理（渲染层永远拿不到 token；所有请求经主进程带鉴权头）
 // ---------------------------------------------------------------------------
-async function cloudFetch(method, apiPath, body, timeoutMs = 20000, authToken = undefined) {
+async function cloudFetch(method, apiPath, body, timeoutMs = 20000, authToken = undefined, {noRedirect=false}={}) {
   const requestEpoch=sessionEpoch;
   const m = String(method || 'GET').toUpperCase();
   if (!['GET', 'POST', 'PUT', 'DELETE'].includes(m)) throw new Error('不支持的请求方法');
@@ -362,7 +364,7 @@ async function cloudFetch(method, apiPath, body, timeoutMs = 20000, authToken = 
   if (body !== undefined && m !== 'GET' && m !== 'HEAD') { headers['Content-Type'] = 'application/json'; payload = JSON.stringify(body); }
   let res;
   try {
-    res = await fetch(`${API_BASE}${p}`, { method: m, headers, body: payload, signal: AbortSignal.timeout(timeoutMs) });
+    res = await fetch(`${API_BASE}${p}`, { method: m, headers, body: payload, signal: AbortSignal.timeout(timeoutMs), ...(noRedirect?{redirect:'error'}:{}) });
   } catch (e) {
     if(requestEpoch!==sessionEpoch)return changedSession();
     return { ok: false, status: 0, error: { message: `连接不上云端服务（${API_BASE}）。请确认云服务已启动，或检查网络后重试。`, code: 'network_error' } };
@@ -376,6 +378,123 @@ async function cloudFetch(method, apiPath, body, timeoutMs = 20000, authToken = 
     return { ok: false, status: res.status, error };
   }
   return { ok: true, status: res.status, data: parsed };
+}
+
+// ---------------------------------------------------------------------------
+// Owner-only reviewed public showcase. No renderer-selected work ID, arbitrary
+// endpoint, filesystem path, raw source snapshot, or external link destination.
+const shareError=(message,code='share_unavailable',status=409)=>Object.assign(new Error(message),{code,status});
+const sharePositive=v=>Number.isSafeInteger(v)&&v>0;
+function sharingProject(projectId,epoch,workId){
+  if(!Number.isSafeInteger(epoch)||epoch!==sessionEpoch)throw shareError('登录会话已变更，请重新打开公开分享。','session_changed');
+  if(!signedIn(SHARE_CAP)||!signedIn('class.read'))throw shareError('当前账号没有公开分享权限，课堂短时交接不能公开分享。','forbidden',403);
+  requireProject('work.read','work.manage',SHARE_CAP);
+  const meta=requireExistingProject(safeProjectId(projectId));
+  if(!sharePositive(meta.cloudWorkId)||workId!==undefined&&meta.cloudWorkId!==workId)throw shareError('请先同步本人的作品到云端，作品绑定变化时请重新打开分享。','share_binding_changed');
+  return meta;
+}
+async function shareCloud(method,p,body){
+  const r=await cloudFetch(method,p,body,20000,undefined,{noRedirect:true});
+  if(!r.ok)throw shareError(r.error?.message||'无法确认公开分享状态。',r.error?.code||'share_unavailable',r.status||503);
+  return r.data;
+}
+async function ownedShareWork(projectId,epoch){
+  const meta=sharingProject(projectId,epoch),reply=await shareCloud('GET','/api/org/cloud/works/'+meta.cloudWorkId);
+  return assertOwnedWork(reply?.data,sharingProject(projectId,epoch,meta.cloudWorkId),session.user);
+}
+async function ownedShareDetail(shareId,work,projectId,epoch){
+  if(!sharePositive(shareId))throw shareError('分享编号不正确。','invalid_share_request',400);
+  const r=await shareCloud('GET',SHARE_ROOT+'/'+shareId);
+  sharingProject(projectId,epoch,work.id);
+  return normalizeShareDto(r?.data,work.id,shareId,session.user);
+}
+function sharingWorkDto(work){
+  let published_revision=null;
+  if(work.status==='published'){
+    published_revision=assertPublishedRevision(work,work.published_revision?.id);
+    if(work.published_revision_id!==undefined&&work.published_revision_id!==published_revision.id)throw shareError('服务器发布版本无法确认。','share_revision_changed');
+  }
+  return {id:work.id,status:work.status,published_revision};
+}
+async function readSharePreview(share,work,projectId,epoch,expectedImageHash){
+  if(!share.has_image||share.image_hash!==expectedImageHash)throw shareError('审核截图已变化或不存在，请刷新。','share_state_changed');
+  sharingProject(projectId,epoch,work.id);
+  let res;
+  try{res=await fetch(API_BASE+SHARE_ROOT+'/'+share.id+'/preview.png',{method:'GET',headers:{Authorization:'Bearer '+session.token,Accept:'image/png'},redirect:'error',signal:AbortSignal.timeout(15000)});}
+  catch{throw shareError('暂时无法安全读取审核截图。','network_error',503);}
+  sharingProject(projectId,epoch,work.id);
+  if(!res.ok){
+    if(res.status===401)expireSession({status:401,error:{code:'session_revoked',message:'登录已失效，请重新登录。'}});
+    throw shareError('审核截图已不可访问。','share_preview_unavailable',res.status);
+  }
+  if(res.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase()!=='image/png'||Number(res.headers.get('Content-Length'))>MAX_SHARE_PNG||!res.body)
+    throw shareError('服务器审核截图格式不正确。','invalid_share_screenshot',502);
+  const reader=res.body.getReader(),chunks=[];let total=0,completed=false;
+  try{
+    for(;;){
+      const {done,value}=await reader.read();sharingProject(projectId,epoch,work.id);
+      if(done){completed=true;break;}
+      total+=value.byteLength;
+      if(total>MAX_SHARE_PNG)throw shareError('审核截图超过安全大小限制。','invalid_share_screenshot',502);
+      chunks.push(Buffer.from(value));
+    }
+  }finally{if(!completed)try{await reader.cancel();}catch{}reader.releaseLock();}
+  const bytes=Buffer.concat(chunks,total);
+  if(crypto.createHash('sha256').update(bytes).digest('hex')!==share.image_hash)throw shareError('审核截图内容校验失败。','share_preview_changed',409);
+  const image_data_uri=validateShareScreenshot(SHARE_PNG_PREFIX+bytes.toString('base64'));
+  sharingProject(projectId,epoch,work.id);
+  return {image_data_uri,image_hash:share.image_hash};
+}
+async function sharingRequest(operation,envelope={}){
+  if(!envelope||Object.keys(envelope).some(k=>!['projectId','expectedEpoch','input','shareId','page','expectedImageHash'].includes(k)))return {ok:false,status:400,error:{code:'invalid_share_request',message:'公开分享请求包含未知字段。'}};
+  const {projectId,expectedEpoch,input,shareId,page=1,expectedImageHash}=envelope;
+  if(sharingOperation)return {ok:false,status:409,error:{code:'share_busy',message:'上一项分享操作仍在进行，请稍候。'}};
+  const op={projectId,epoch:expectedEpoch};sharingOperation=op;
+  try{
+    const work=await ownedShareWork(projectId,expectedEpoch);
+    let data;
+    if(operation==='list'){
+      if(!sharePositive(page)||page>1_000_000)throw shareError('分享页码不正确。','invalid_share_request',400);
+      const r=await shareCloud('GET',SHARE_ROOT+'?work_id='+work.id+'&page='+page+'&page_size=20');
+      if(!Array.isArray(r?.data)||r.data.length>20||!Number.isSafeInteger(r.total)||r.total<r.data.length||r.page!==page||r.page_size!==20)
+        throw shareError('服务器分享记录不完整。','invalid_share_response',502);
+      data={work:sharingWorkDto(work),shares:r.data.map(v=>normalizeShareDto(v,work.id,undefined,session.user)),total:r.total,page,page_size:20};
+    }else if(operation==='request'){
+      const body=prepareShareRequest(input,work);
+      sharingProject(projectId,expectedEpoch,work.id);
+      const r=await shareCloud('POST',SHARE_ROOT,body);
+      const share=normalizeShareDto(r?.data,work.id,undefined,session.user);
+      const expectedImage=body.image_data_uri?crypto.createHash('sha256').update(Buffer.from(body.image_data_uri.slice(SHARE_PNG_PREFIX.length),'base64')).digest('hex'):null;
+      if(share.image_hash!==expectedImage||share.revision_id!==body.revision_id||share.title!==body.title||share.description!==body.description||share.status!=='pending')throw shareError('申请状态无法核对，请刷新记录，不要重复提交。','invalid_share_response',502);
+      data={share};
+    }else{
+      const share=await ownedShareDetail(shareId,work,projectId,expectedEpoch);
+      if(operation==='preview')data=await readSharePreview(share,work,projectId,expectedEpoch,expectedImageHash);
+      else if(operation==='issue'){
+        const body=prepareShareIssue(input,share,work);
+        sharingProject(projectId,expectedEpoch,work.id);
+        // No raw link can be restored from list/detail. The server returns a
+        // one-time random token path only after an explicit issue/rotation.
+        const r=await shareCloud('POST',SHARE_ROOT+'/'+share.id+'/issue',body);
+        const issued=normalizeShareDto(r?.data,work.id,share.id,session.user);
+        if(issued.status!=='approved'||issued.link_state!=='active'||issued.revision_id!==share.revision_id||
+          issued.snapshot_hash!==share.snapshot_hash||issued.image_hash!==share.image_hash)throw shareError('链接状态无法核对，请刷新记录。','invalid_share_response',502);
+        data={share:issued,public_url:safePublicShareUrl(API_BASE,r.data.public_path)};
+      }else if(operation==='revoke'){
+        if(!input||typeof input!=='object'||Array.isArray(input)||input.confirmed!==true||Object.keys(input).some(k=>!['confirmed','reason'].includes(k))||input.reason!==undefined&&(typeof input.reason!=='string'||input.reason.length>200))
+          throw shareError('请明确确认撤销这项分享。','confirmation_required',400);
+        if(!share.can_revoke)throw shareError('该分享已经不可撤销，请刷新状态。','share_state_changed');
+        sharingProject(projectId,expectedEpoch,work.id);
+        const r=await shareCloud('POST',SHARE_ROOT+'/'+share.id+'/revoke',input.reason?.trim()?{reason:input.reason.trim()}:{});
+        const revoked=normalizeShareDto(r?.data,work.id,share.id,session.user);
+        if(revoked.status!=='revoked')throw shareError('撤销状态尚未确认，请刷新。','invalid_share_response',502);
+        data={share:revoked};
+      }else throw shareError('不支持该操作。','invalid_share_request',400);
+    }
+    sharingProject(projectId,expectedEpoch,work.id);
+    return {ok:true,data};
+  }catch(e){return expectedEpoch!==sessionEpoch?changedSession():{ok:false,status:e.status||409,error:{code:e.code||'share_unavailable',message:e.message||'公开分享暂不可用。'}};}
+  finally{if(sharingOperation===op)sharingOperation=null;}
 }
 
 // ---------------------------------------------------------------------------
@@ -931,6 +1050,7 @@ function registerIpc() {
     catch{return {ok:false,status:400,error:{code:'invalid_path',message:'接口地址不正确。'}};}
     // RAG answers must use the project/session-bound agent bridge, not a
     // generic cloud request that could bypass the explicit model/refs consent.
+    if(endpoint===SHARE_ROOT||endpoint.startsWith(SHARE_ROOT+'/'))return {ok:false,status:403,error:{code:'share_ipc_required',message:'公开分享必须从已验证的本人作品操作。'}};
     if(endpoint===MCP_PATH||endpoint.startsWith(MCP_PATH+'/')||endpoint===TEACHING_ROOT||endpoint.startsWith(TEACHING_ROOT+'/'))return {ok:false,status:403,error:{code:'teaching_ipc_required',message:'教学工具必须通过当前作品的官方只读抽屉访问。'}};
     if(endpoint===KNOWLEDGE_ANSWER||endpoint.startsWith(KNOWLEDGE_ANSWER+'/'))return {ok:false,status:403,error:{code:'agent_send_required',message:'请通过知识库引用问答确认后发送。'}};
     if(endpoint.startsWith(KNOWLEDGE_ROOT+'/')&&!signedIn('knowledge.search'))return {ok:false,status:403,error:{code:'forbidden',message:'当前账号未开通知识库检索权限。'}};
@@ -1204,6 +1324,9 @@ function registerIpc() {
     }
     return files;
   });
+
+  // ---- owner-only reviewed public sharing ----
+  for(const operation of ['list','request','preview','issue','revoke'])ipcMain.handle('sharing:'+operation,(_e,envelope)=>sharingRequest(operation,envelope));
 
   // ---- official teaching tools and inert skill templates ----
   ipcMain.handle('teaching:catalog',async(_e,{projectId,expectedEpoch}={})=>{
