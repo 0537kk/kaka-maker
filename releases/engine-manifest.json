@@ -23,8 +23,8 @@
   },
   "tarball": {
     "file": "kaka-hermes-runtime-0.18.21-kaka.2.tar.gz",
-    "bytes": 76178294,
-    "sha256": "e03eebfe3bdc6e269e07bee4e4a53550d1a987838afc6cda18b26aca2598bf81",
+    "bytes": 74926126,
+    "sha256": "8b71eae4f477a71e107fa033b131794939545892ed7d8cf5c45717900880e3e2",
     "served_at": "runtime/kaka-hermes-runtime-0.18.21-kaka.2.tar.gz"
   },
   "included": [

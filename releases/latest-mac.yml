@@ -1,11 +1,11 @@
 version: 1.0.0
 files:
   - url: KakaMaker-1.0.0-mac-arm64.zip
-    sha512: Yd5m1CQgqdmy8dRpBUnhQTit8jNnr4CDn8AdRWDCw4dSAbvABaZsNjTHD/9sFYggE6soLfJKiQ+Ly7SWWzmjJw==
-    size: 97829470
+    sha512: p/SA+oEI+r8Q37PrJfLqsLVxGnzbmShbs1dGg5yvMofiCpHOYoo9kfPkV1zcbfASp/kjF7UMmWyO0rwJQy7Opw==
+    size: 119754609
 path: KakaMaker-1.0.0-mac-arm64.zip
-sha512: Yd5m1CQgqdmy8dRpBUnhQTit8jNnr4CDn8AdRWDCw4dSAbvABaZsNjTHD/9sFYggE6soLfJKiQ+Ly7SWWzmjJw==
-releaseDate: '2026-12-29T07:11:29.574Z'
+sha512: p/SA+oEI+r8Q37PrJfLqsLVxGnzbmShbs1dGg5yvMofiCpHOYoo9kfPkV1zcbfASp/kjF7UMmWyO0rwJQy7Opw==
+releaseDate: '2026-12-29T16:26:36.779Z'
 releaseNotes: |-
   咔咔创客 1.0.0：本机真实 Hermes Agent（hermes-agent 0.18.21，fork commit 73ebbb3）+ 创意工坊 + 机构作品社区 + 课程中心。
   安装包不内置 Python / Hermes：每次启动自动检查本机运行环境，缺失或损坏时从咔咔自营运行时镜像下载、SHA-256 校验、原子补全；对话、工具调用、文件写入与流式事件均由上游 Hermes Agent 进程执行。

@@ -2,7 +2,7 @@
   "name": "咔咔创客",
   "version": "1.0.0",
   "channel": "stable",
-  "released_at": "2026-12-29T07:11:21.393Z",
+  "released_at": "2026-12-29T16:26:27.526Z",
   "notes": [
     "咔咔创客 1.0.0：本机真实 Hermes Agent（hermes-agent 0.18.21，fork commit 73ebbb3）+ 创意工坊 + 机构作品社区 + 课程中心。",
     "安装包不内置 Python / Hermes：每次启动自动检查本机运行环境，缺失或损坏时从咔咔自营运行时镜像下载、SHA-256 校验、原子补全；对话、工具调用、文件写入与流式事件均由上游 Hermes Agent 进程执行。",
@@ -17,7 +17,7 @@
     "version": "0.18.21-kaka.2",
     "manifest": "runtime-manifest.json",
     "tarball": "runtime/kaka-hermes-runtime-0.18.21-kaka.2.tar.gz",
-    "sha256": "e03eebfe3bdc6e269e07bee4e4a53550d1a987838afc6cda18b26aca2598bf81"
+    "sha256": "8b71eae4f477a71e107fa033b131794939545892ed7d8cf5c45717900880e3e2"
   },
   "platform": "darwin-arm64"
 }

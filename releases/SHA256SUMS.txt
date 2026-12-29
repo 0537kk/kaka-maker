@@ -1,4 +1,4 @@
-a33d88523833965e8f13b21e73f0fcad137297205c657f80f39e764eac256448  KakaMaker-1.0.0-mac-arm64.zip
-e03eebfe3bdc6e269e07bee4e4a53550d1a987838afc6cda18b26aca2598bf81  runtime-mirror/kaka-hermes-runtime-0.18.21-kaka.2.tar.gz
-18bec2147125745167a630d36d3f458fa61e5dfc766deead18ca4a98d1f59798  runtime-mirror/runtime-manifest.json
-3542590151a8e584c1f27e5011c99b9ab0815b07e4e25cc407851181364450e6  update.json
+2a55276d28b8a5bb4dac887d44df5575ef817cab0c0dc9a496293f05ace946d9  KakaMaker-1.0.0-mac-arm64.zip
+8b71eae4f477a71e107fa033b131794939545892ed7d8cf5c45717900880e3e2  runtime-mirror/kaka-hermes-runtime-0.18.21-kaka.2.tar.gz
+0cd58508be4958a4d5b0aa9a9232f872d6d8f149e4b9444f282a373dab1ccb2f  runtime-mirror/runtime-manifest.json
+858adc4f703249441873ad23579c1049ea06a4e456d93095e77f1d837cc2608d  update.json
