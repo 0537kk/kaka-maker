@@ -6,6 +6,7 @@ import { HttpError, registerCrud, boolInt } from '../crud.js';
 import {retireAuthTickets} from '../auth-mfa.js';
 import { publicProviderConfig, saveProviderConfig, saveModelBinding, testProviderConnection, discoverProviderModels, ensureProvider, validateCodePrice } from '../ai-provider.js';
 
+import {acceptanceSnapshot,acceptancePlan} from '../ai-acceptance.js';
 import {publicAsrConfig,saveAsrConfig} from '../asr-service.js';
 import {publicSmsStatus} from '../sms-service.js';
 import { validateOrgServiceWindow, orgServiceError } from '../org-service-window.js';
@@ -301,6 +302,8 @@ export default async function adminRoutes(app, { db }) {
 
   // ---------- 真实大模型供应商（DeepSeek / 豆包）配置 ----------
   // API Key 只接受写入；GET 永远只返回是否已配置与末四位提示。
+  app.get('/api/admin/ai-acceptance', {preHandler:guard(db,['platform_admin'],'ai.manage')},async(_req,reply)=>{reply.header('Cache-Control','no-store');return {data:acceptanceSnapshot(db)};});
+  app.post('/api/admin/ai-acceptance/plan', {preHandler:guard(db,['platform_admin'],'ai.manage')},async(req,reply)=>{reply.header('Cache-Control','no-store');return {data:acceptancePlan(db,req.body)};});
   app.get('/api/admin/ai-provider', { preHandler: admin }, async () => ({ data: publicProviderConfig(db) }));
   app.put('/api/admin/ai-provider', { preHandler: admin }, async (req) => {const data=saveProviderConfig(db,req.body||{}); auditAction(db,req,{action:'ai.provider.update',target_type:'provider'}); return {data};});
   app.post('/api/admin/ai-provider/test', { preHandler: admin }, async (req) => ({ data: await testProviderConnection(db, req.body?.provider) }));

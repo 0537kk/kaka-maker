@@ -3,6 +3,7 @@ import {changedDefaultRate,RATE_PRECEDENCE,parseRateLimit} from './rate-limit-po
 // 平台管理端 · 计费与模型 / 用量记录 / 在线充值（原创本地实现）
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import CodeModelPanel from './CodeModelPanel.jsx';
+import FleetAiAcceptance from './FleetAiAcceptance.jsx';
 import AsrConfigPanel from './AsrConfigPanel.jsx';
 import StudentMediaPolicyPanel from './StudentMediaReviewPanel.jsx';
 import SmsStatusPanel from './SmsStatusPanel.jsx';
@@ -256,6 +257,7 @@ export function SuperBilling() {
                 modelsQ.setData(next); providerQ.setData(result.config); void reloadModels().catch(()=>{});
               }} />)}
             <AsrConfigPanel refreshNonce={asrRefresh}/>
+            <FleetAiAcceptance/>
             <DataTable loading={modelsQ.loading} rows={legacyModels} emptyText="还没有配置 AI 模型" emptyDesc="点击下方按钮添加模型。" columns={[
               { key: 'name', title: '模型', render: (m) => <div><div className="row" style={{ gap: 6 }}><b className="mono">{m.name}</b>{m.is_default ? <Badge tone="purple"><BadgeCheck size={11} />默认</Badge> : null}</div><div className="small muted" style={{ marginTop: 3 }}>{isKakaRow(m) ? (m.provider === 'doubao' ? '豆包' : ['deepseek', 'doubao'].includes(m.provider) ? 'DeepSeek' : '未绑定供应商') : (m.provider || '—')} · <span className="mono">{m.base_url || '未设置地址'}</span>{isKakaRow(m) ? <> · 实际调用 <span className="mono">{m.upstream_model || '未设置'}</span></> : null}</div></div> },
               { key: 'modality', title: '能力类型', render: (m) => <Badge tone={MODALITY_TONE[m.modality] || 'gray'}>{modalityLabel(m.modality)}</Badge> },
