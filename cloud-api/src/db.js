@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const DATA_DIR = process.env.KAKA_DATA_DIR || path.resolve(__dirname, '..', 'data');
 export const CLOUD_DIR = path.join(DATA_DIR, 'cloud');
-export const CURRENT_SCHEMA_VERSION = 24;
+export const CURRENT_SCHEMA_VERSION = 25;
 
 export function openDb(dbPath = process.env.KAKA_DB || path.join(DATA_DIR, 'kaka.sqlite')) {
   fs.mkdirSync(path.dirname(dbPath), { recursive: true });
@@ -336,6 +336,13 @@ function migrateRbac(db) {
       CREATE TRIGGER IF NOT EXISTS creative_material_managed_immutable BEFORE UPDATE ON creative_materials WHEN NEW.blob_id IS NOT OLD.blob_id OR (OLD.blob_id IS NOT NULL AND (NEW.org_id IS NOT OLD.org_id OR NEW.type IS NOT OLD.type OR NEW.url IS NOT OLD.url OR NEW.cover IS NOT OLD.cover)) BEGIN SELECT RAISE(ABORT,'immutable creative asset binding'); END;
       CREATE TRIGGER IF NOT EXISTS creative_material_no_delete BEFORE DELETE ON creative_materials WHEN OLD.blob_id IS NOT NULL BEGIN SELECT RAISE(ABORT,'archive managed asset'); END;
     `);
+    if(version<25){
+      for(const table of ['academic_sessions','academic_roster','academic_leaves','academic_session_events','academic_lesson_ledger','academic_requests']){
+        if(Number(db.prepare('SELECT COUNT(*) n FROM '+table).get().n)>0)throw new Error('教务迁移发现未核对的历史记录');
+      }
+      // Never infer dated classes, confirmed attendance or lesson credits from legacy schedule/meetings.
+      db.exec('PRAGMA user_version = 25');
+    }
     db.exec('COMMIT');
   } catch (err) {
     db.exec('ROLLBACK');

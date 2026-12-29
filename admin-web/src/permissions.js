@@ -2,7 +2,7 @@
 const ROUTE_POLICY = {
  '/org': ['org.read'], '/org/accounts': ['account.manage'],
  '/org/classes': ['class.read','class.manage','account.manage','billing.manage'], '/org/classes/:id': ['class.read','class.manage','account.manage','billing.manage'],
- '/org/courses':['course.read'], '/org/courses/:id':['course.read'], '/org/courses/:id/learn':['course.read'], '/org/library/:id':['course.read'],
+ '/org/academic':['academic.manage'], '/org/courses':['course.read'], '/org/courses/:id':['course.read'], '/org/courses/:id/learn':['course.read'], '/org/library/:id':['course.read'],
  '/org/assignments':['assignment.read'], '/org/knowledge-bases':['knowledge.manage'], '/org/teaching-tools':['teaching_tools.manage'],
  '/org/teacher-training':['training.read'], '/org/teacher-training/:id':['training.read'],
  '/org/works':['work.read'], '/org/works/data':['report.read'], '/org/public-shares':['public_share.review'], '/org/hackathon':['hackathon.review'],

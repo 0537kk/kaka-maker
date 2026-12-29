@@ -22,6 +22,7 @@ import {OrgInvoices,AdminInvoices} from './pages/InvoicePages.jsx';
 import PermissionAuditPage from './pages/PermissionAuditPage.jsx';
 import { bindAuth, ToastProvider, ConfirmProvider, AppShell, Loading, Button, EmptyState } from './components.jsx';
 import LoginPage from './pages/LoginPage.jsx';
+import OrgAcademic from './pages/AcademicPage.jsx';
 import AccountSecurityPanel from './pages/AccountSecurityPanel.jsx';
 import {
   OrgHome, OrgAccounts, OrgClasses, OrgClassDetail, OrgBillingPackages, OrgStudentOrders, OrgRecharge,
@@ -48,6 +49,7 @@ const NAV_ORG = [
     title: '教学管理',
     items: [
       { to: '/org/classes', label: '班级管理', icon: Users, end: false },
+      { to: '/org/academic', label: '教务与课消', icon: ClipboardCheck },
       { to: '/org/accounts', label: '账号管理', icon: UserCog },
       { to: '/org/guardian-links', label: '家长学习摘要授权', icon: ShieldCheck },
       { to: '/org/student-protection', label: '学生保护许可', icon: ShieldCheck },
@@ -313,6 +315,7 @@ export default function App() {
               <Route path="knowledge-bases" element={<OrgKnowledge />} />
               <Route path="teaching-tools" element={<OrgTeachingTools />} />
               <Route path="classes" element={<OrgClasses />} />
+              <Route path="academic" element={<OrgAcademic />} />
               <Route path="classes/:id" element={<OrgClassDetail />} />
               <Route path="courses" element={<OrgCourses />} />
               <Route path="courses/:id" element={<OrgCourseDetail />} />

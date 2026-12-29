@@ -751,3 +751,115 @@ CREATE TRIGGER IF NOT EXISTS student_content_event_no_delete BEFORE DELETE ON st
 CREATE TRIGGER IF NOT EXISTS student_content_event_no_replace BEFORE INSERT ON student_content_events
  WHEN EXISTS(SELECT 1 FROM student_content_events WHERE id=NEW.id OR (usage_id IS NOT NULL AND usage_id=NEW.usage_id AND stage=NEW.stage))
  BEGIN SELECT RAISE(ABORT,'immutable content safety event'); END;
+-- Explicit dated academic sessions are independent from the old weekly
+-- schedule_json, realtime meeting login events, assignments and AI points.
+CREATE TABLE IF NOT EXISTS academic_sessions (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, org_id INTEGER NOT NULL, class_id INTEGER NOT NULL,
+ class_name TEXT NOT NULL, teacher_id INTEGER NOT NULL, teacher_name TEXT NOT NULL,
+ lesson_id INTEGER, lesson_title TEXT, start_at TEXT NOT NULL, end_at TEXT NOT NULL,
+ room_label TEXT NOT NULL DEFAULT '', room_key TEXT NOT NULL DEFAULT '',
+ lesson_units INTEGER NOT NULL CHECK(lesson_units BETWEEN 1 AND 100),
+ kind TEXT NOT NULL CHECK(kind IN ('regular','makeup')), source_session_id INTEGER, makeup_student_id INTEGER,
+ status TEXT NOT NULL DEFAULT 'scheduled' CHECK(status IN ('scheduled','cancelled','attendance_confirmed','settled')),
+ revision INTEGER NOT NULL DEFAULT 1 CHECK(revision>=1), meeting_id INTEGER UNIQUE,
+ created_by INTEGER NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+ confirmed_by INTEGER, confirmed_at TEXT, settled_by INTEGER, settled_at TEXT,
+ CHECK((kind='regular' AND source_session_id IS NULL AND makeup_student_id IS NULL) OR
+       (kind='makeup' AND source_session_id IS NOT NULL AND makeup_student_id IS NOT NULL)),
+ CHECK(start_at<end_at)
+);
+CREATE INDEX IF NOT EXISTS idx_academic_sessions_calendar ON academic_sessions(org_id,start_at,end_at,status);
+CREATE INDEX IF NOT EXISTS idx_academic_sessions_class ON academic_sessions(org_id,class_id,start_at);
+CREATE INDEX IF NOT EXISTS idx_academic_sessions_makeup ON academic_sessions(org_id,source_session_id,makeup_student_id,status);
+CREATE TABLE IF NOT EXISTS academic_roster (
+ session_id INTEGER NOT NULL, org_id INTEGER NOT NULL, student_id INTEGER NOT NULL, student_name TEXT NOT NULL,
+ status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending','present','late','absent','excused')),
+ note TEXT NOT NULL DEFAULT '', joined_at TEXT,
+ PRIMARY KEY(session_id,student_id)
+);
+CREATE INDEX IF NOT EXISTS idx_academic_roster_student ON academic_roster(org_id,student_id,session_id);
+CREATE TABLE IF NOT EXISTS academic_leaves (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, org_id INTEGER NOT NULL, session_id INTEGER NOT NULL, student_id INTEGER NOT NULL, student_name TEXT NOT NULL,
+ reason TEXT NOT NULL DEFAULT '', status TEXT NOT NULL CHECK(status IN ('pending','approved','rejected','withdrawn','needs_review')),
+ revision INTEGER NOT NULL DEFAULT 1, requested_at TEXT NOT NULL, reviewed_at TEXT, reviewed_by INTEGER, review_reason TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_academic_leaves_session ON academic_leaves(org_id,session_id,student_id,id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_academic_one_open_leave ON academic_leaves(session_id,student_id) WHERE status IN ('pending','approved','needs_review');
+CREATE TABLE IF NOT EXISTS academic_session_events (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, org_id INTEGER NOT NULL, session_id INTEGER NOT NULL, actor_id INTEGER NOT NULL, actor_role TEXT NOT NULL,
+ action TEXT NOT NULL, reason TEXT, detail_json TEXT NOT NULL DEFAULT '{}', created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_academic_events_session ON academic_session_events(session_id,id);
+CREATE TRIGGER IF NOT EXISTS academic_events_no_update BEFORE UPDATE ON academic_session_events BEGIN SELECT RAISE(ABORT,'immutable academic history'); END;
+CREATE TRIGGER IF NOT EXISTS academic_events_no_delete BEFORE DELETE ON academic_session_events BEGIN SELECT RAISE(ABORT,'immutable academic history'); END;
+CREATE TABLE IF NOT EXISTS academic_lesson_ledger (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, org_id INTEGER NOT NULL, student_id INTEGER NOT NULL, student_name TEXT NOT NULL, actor_id INTEGER NOT NULL,
+ kind TEXT NOT NULL CHECK(kind IN ('grant','consume')), units_signed INTEGER NOT NULL,
+ balance_after INTEGER NOT NULL CHECK(balance_after>=0), session_id INTEGER, source_session_id INTEGER,
+ reason TEXT NOT NULL, created_at TEXT NOT NULL,
+ CHECK((kind='grant' AND units_signed>0 AND session_id IS NULL AND source_session_id IS NULL) OR (kind='consume' AND units_signed<0 AND session_id IS NOT NULL))
+);
+CREATE INDEX IF NOT EXISTS idx_academic_ledger_student ON academic_lesson_ledger(org_id,student_id,id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_academic_consume_once ON academic_lesson_ledger(org_id,session_id,student_id) WHERE kind='consume';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_academic_makeup_once ON academic_lesson_ledger(org_id,source_session_id,student_id) WHERE kind='consume' AND source_session_id IS NOT NULL;
+CREATE TRIGGER IF NOT EXISTS academic_ledger_no_update BEFORE UPDATE ON academic_lesson_ledger BEGIN SELECT RAISE(ABORT,'immutable academic ledger'); END;
+CREATE TRIGGER IF NOT EXISTS academic_ledger_no_delete BEFORE DELETE ON academic_lesson_ledger BEGIN SELECT RAISE(ABORT,'immutable academic ledger'); END;
+CREATE TRIGGER IF NOT EXISTS academic_ledger_no_replace BEFORE INSERT ON academic_lesson_ledger
+ WHEN EXISTS(SELECT 1 FROM academic_lesson_ledger WHERE id=NEW.id OR (NEW.kind='consume' AND kind='consume' AND org_id=NEW.org_id AND student_id=NEW.student_id AND (session_id=NEW.session_id OR (NEW.source_session_id IS NOT NULL AND source_session_id=NEW.source_session_id))))
+ BEGIN SELECT RAISE(ABORT,'immutable academic ledger'); END;
+CREATE TABLE IF NOT EXISTS academic_requests (
+ org_id INTEGER NOT NULL, actor_id INTEGER NOT NULL, operation TEXT NOT NULL,
+ request_id TEXT NOT NULL, request_digest TEXT NOT NULL, ref_id INTEGER NOT NULL, created_at TEXT NOT NULL,
+ PRIMARY KEY(org_id,actor_id,operation,request_id)
+);
+CREATE TRIGGER IF NOT EXISTS academic_requests_no_update BEFORE UPDATE ON academic_requests BEGIN SELECT RAISE(ABORT,'immutable academic request'); END;
+CREATE TRIGGER IF NOT EXISTS academic_requests_no_delete BEFORE DELETE ON academic_requests BEGIN SELECT RAISE(ABORT,'immutable academic request'); END;
+CREATE TRIGGER IF NOT EXISTS academic_requests_no_replace BEFORE INSERT ON academic_requests
+ WHEN EXISTS(SELECT 1 FROM academic_requests WHERE org_id=NEW.org_id AND actor_id=NEW.actor_id AND operation=NEW.operation AND request_id=NEW.request_id)
+ BEGIN SELECT RAISE(ABORT,'immutable academic request'); END;
+-- Once confirmed, session identity/plan and complete roster are frozen. The
+-- only permitted terminal transition afterwards is explicit one-time settlement.
+CREATE TRIGGER IF NOT EXISTS academic_session_no_delete BEFORE DELETE ON academic_sessions BEGIN SELECT RAISE(ABORT,'immutable academic session history'); END;
+CREATE TRIGGER IF NOT EXISTS academic_session_no_replace BEFORE INSERT ON academic_sessions
+ WHEN EXISTS(SELECT 1 FROM academic_sessions WHERE id=NEW.id)
+ BEGIN SELECT RAISE(ABORT,'immutable academic session history'); END;
+CREATE TRIGGER IF NOT EXISTS academic_session_identity BEFORE UPDATE ON academic_sessions WHEN
+ NEW.id IS NOT OLD.id OR NEW.org_id IS NOT OLD.org_id OR NEW.class_id IS NOT OLD.class_id OR NEW.class_name IS NOT OLD.class_name OR
+ NEW.lesson_id IS NOT OLD.lesson_id OR NEW.lesson_title IS NOT OLD.lesson_title OR NEW.lesson_units IS NOT OLD.lesson_units OR
+ NEW.kind IS NOT OLD.kind OR NEW.source_session_id IS NOT OLD.source_session_id OR NEW.makeup_student_id IS NOT OLD.makeup_student_id OR
+ NEW.created_by IS NOT OLD.created_by OR NEW.created_at IS NOT OLD.created_at OR
+ OLD.status IN ('cancelled','settled') OR
+ OLD.status='attendance_confirmed' AND (NEW.status<>'settled' OR NEW.teacher_id IS NOT OLD.teacher_id OR NEW.teacher_name IS NOT OLD.teacher_name OR
+ NEW.start_at IS NOT OLD.start_at OR NEW.end_at IS NOT OLD.end_at OR NEW.room_label IS NOT OLD.room_label OR NEW.room_key IS NOT OLD.room_key OR
+ NEW.meeting_id IS NOT OLD.meeting_id OR NEW.confirmed_by IS NOT OLD.confirmed_by OR NEW.confirmed_at IS NOT OLD.confirmed_at) OR
+ OLD.status='scheduled' AND NEW.status NOT IN ('scheduled','attendance_confirmed','cancelled') OR
+ OLD.meeting_id IS NOT NULL AND NEW.meeting_id IS NOT OLD.meeting_id
+ BEGIN SELECT RAISE(ABORT,'immutable academic session state'); END;
+CREATE TRIGGER IF NOT EXISTS academic_roster_insert_frozen BEFORE INSERT ON academic_roster
+ WHEN NOT EXISTS(SELECT 1 FROM academic_sessions WHERE id=NEW.session_id AND org_id=NEW.org_id AND status='scheduled')
+ BEGIN SELECT RAISE(ABORT,'frozen academic attendance'); END;
+CREATE TRIGGER IF NOT EXISTS academic_roster_update_frozen BEFORE UPDATE ON academic_roster
+ WHEN NEW.session_id IS NOT OLD.session_id OR NEW.org_id IS NOT OLD.org_id OR NEW.student_id IS NOT OLD.student_id OR NEW.student_name IS NOT OLD.student_name
+ OR NOT EXISTS(SELECT 1 FROM academic_sessions WHERE id=OLD.session_id AND org_id=OLD.org_id AND status='scheduled')
+ BEGIN SELECT RAISE(ABORT,'frozen academic attendance'); END;
+CREATE TRIGGER IF NOT EXISTS academic_roster_delete_frozen BEFORE DELETE ON academic_roster
+ WHEN NOT EXISTS(SELECT 1 FROM academic_sessions WHERE id=OLD.session_id AND org_id=OLD.org_id AND status='scheduled')
+ BEGIN SELECT RAISE(ABORT,'frozen academic attendance'); END;
+CREATE TRIGGER IF NOT EXISTS academic_leave_no_delete BEFORE DELETE ON academic_leaves BEGIN SELECT RAISE(ABORT,'immutable academic leave history'); END;
+CREATE TRIGGER IF NOT EXISTS academic_leave_no_replace BEFORE INSERT ON academic_leaves WHEN EXISTS(SELECT 1 FROM academic_leaves WHERE id=NEW.id)
+ BEGIN SELECT RAISE(ABORT,'immutable academic leave history'); END;
+CREATE TRIGGER IF NOT EXISTS academic_leave_frozen BEFORE UPDATE ON academic_leaves WHEN
+ NEW.id IS NOT OLD.id OR NEW.org_id IS NOT OLD.org_id OR NEW.session_id IS NOT OLD.session_id OR NEW.student_id IS NOT OLD.student_id OR
+ NEW.student_name IS NOT OLD.student_name OR NEW.reason IS NOT OLD.reason OR NEW.requested_at IS NOT OLD.requested_at OR
+ NOT EXISTS(SELECT 1 FROM academic_sessions WHERE id=OLD.session_id AND org_id=OLD.org_id AND status='scheduled')
+ BEGIN SELECT RAISE(ABORT,'immutable academic leave history'); END;
+CREATE TRIGGER IF NOT EXISTS academic_events_no_replace BEFORE INSERT ON academic_session_events WHEN EXISTS(SELECT 1 FROM academic_session_events WHERE id=NEW.id)
+ BEGIN SELECT RAISE(ABORT,'immutable academic history'); END;
+CREATE TRIGGER IF NOT EXISTS academic_ledger_validate BEFORE INSERT ON academic_lesson_ledger
+ WHEN NEW.balance_after<>(SELECT COALESCE(SUM(units_signed),0) FROM academic_lesson_ledger WHERE org_id=NEW.org_id AND student_id=NEW.student_id)+NEW.units_signed
+ OR NEW.balance_after>1000000000
+ OR NEW.kind='grant' AND NEW.units_signed>1000000
+ OR NEW.kind='consume' AND NOT EXISTS(SELECT 1 FROM academic_sessions s JOIN academic_roster r ON r.session_id=s.id AND r.org_id=s.org_id
+  WHERE s.id=NEW.session_id AND s.org_id=NEW.org_id AND s.status='attendance_confirmed' AND s.lesson_units=-NEW.units_signed
+  AND r.student_id=NEW.student_id AND r.status IN ('present','late') AND s.source_session_id IS NEW.source_session_id)
+ BEGIN SELECT RAISE(ABORT,'invalid academic ledger entry'); END;

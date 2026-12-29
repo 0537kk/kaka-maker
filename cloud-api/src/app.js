@@ -8,6 +8,7 @@ import { openDb, CLOUD_DIR } from './db.js';
 import { guard, assertAuthConfig } from './auth.js';
 import authRoutes from './routes/auth.js';
 import {registerAccountBatchRoutes} from './routes/account-batches.js';
+import {registerAcademicRoutes} from './routes/academic.js';
 import adminRoutes from './routes/admin.js';
 import orgRoutes from './routes/org.js';
 import worksRoutes from './routes/works.js';
@@ -112,6 +113,7 @@ export async function buildApp({ db, cloudDir = CLOUD_DIR, logger = false, payme
     installOrgRateRoutes(instance,database);
     await authRoutes(instance, { db: database });
     registerAccountBatchRoutes(instance,database);
+    registerAcademicRoutes(instance,database);
     // 课程内容：机构侧 / 平台侧
     // 课程中心面向机构内所有已登录角色：学员可以浏览学习，教师可查看备课提示词，管理员可维护课包。
     // 写权限在 routes/courses.js 内按角色与课程来源再做细分校验。
