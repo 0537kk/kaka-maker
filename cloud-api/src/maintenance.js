@@ -154,7 +154,7 @@ export function maintenanceTick({dbPath,confirmMaintenance,env=process.env}={}){
  const file=safeDatabase(dbPath);
  // Check read-only first: no creation or migration even for historical DB.
  const probe=new DatabaseSync(file,{readOnly:true});
- try{guard(row(probe,'PRAGMA user_version').user_version===CURRENT_SCHEMA_VERSION&&Boolean(row(probe,"SELECT 1 ok FROM sqlite_master WHERE type='table' AND name='operations_maintenance_state'")),'maintenance_schema_mismatch','维护要求已由当前服务迁移的数据库。');}finally{probe.close();}
+ try{probe.exec('PRAGMA busy_timeout=5000');guard(row(probe,'PRAGMA user_version').user_version===CURRENT_SCHEMA_VERSION&&Boolean(row(probe,"SELECT 1 ok FROM sqlite_master WHERE type='table' AND name='operations_maintenance_state'")),'maintenance_schema_mismatch','维护要求已由当前服务迁移的数据库。');}finally{probe.close();}
  const db=new DatabaseSync(file);
  try{db.exec('PRAGMA busy_timeout=5000');guard(row(db,'PRAGMA user_version').user_version===CURRENT_SCHEMA_VERSION,'maintenance_schema_mismatch','数据库版本已变化。');const result=runMaintenance(db);return {result:result.state,data:maintenanceStatus(db)};}finally{db.close();}
 }

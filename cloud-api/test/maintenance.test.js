@@ -63,8 +63,8 @@ test('disabled CLI and unknown/old database do not create or migrate, two allowe
  const missing=path.join(f.root,'must-not-exist.sqlite');assert.notEqual(execCli(['tick','--db',missing,'--confirm-maintenance']).status,0);assert.equal(fs.existsSync(missing),false);
  const old=path.join(f.root,'old.sqlite');{const d=new DatabaseSync(old);d.exec('CREATE TABLE fixture(x); PRAGMA user_version=1');d.close();}
  const before=fs.readFileSync(old);assert.notEqual(execCli(['tick','--db',old,'--confirm-maintenance']).status,0);assert.deepEqual(fs.readFileSync(old),before);
- const run=()=>new Promise((resolve,reject)=>{const p=spawn(process.execPath,[CLI,...args],{env:{...process.env,NODE_ENV:'test',KAKA_MAINTENANCE_ENABLED:'true'},stdio:['ignore','pipe','pipe']});let s='';p.stdout.on('data',b=>s+=b);p.on('error',reject);p.on('close',status=>resolve({status,s}));});
- const both=await Promise.all([run(),run()]);assert.deepEqual(both.map(x=>x.status),[0,0]);assert.equal(both.filter(x=>JSON.parse(x.s).result==='succeeded').length,1);
+ const run=()=>new Promise((resolve,reject)=>{const p=spawn(process.execPath,[CLI,...args],{env:{...process.env,NODE_ENV:'test',KAKA_MAINTENANCE_ENABLED:'true'},stdio:['ignore','pipe','pipe']});let s='',stderr='';p.stdout.on('data',b=>s+=b);p.stderr.on('data',b=>stderr+=b);p.on('error',reject);p.on('close',status=>resolve({status,s,stderr}));});
+ const both=await Promise.all([run(),run()]);assert.deepEqual(both.map(x=>x.status),[0,0],JSON.stringify(both));assert.equal(both.filter(x=>JSON.parse(x.s).result==='succeeded').length,1);
  const check=new DatabaseSync(f.file,{readOnly:true});assert.equal(maintenanceStatus(check).attempts,1);check.close();
 });
 test('platform only read-only fixed maintenance state, public readiness unchanged',async t=>{
