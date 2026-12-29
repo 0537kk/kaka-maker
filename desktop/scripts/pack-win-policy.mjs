@@ -33,17 +33,18 @@ function mirror(value){
 }
 export function parsePackWinArgs(argv,{platform=process.platform,arch=process.arch}={}){
  if(platform!=='win32'||arch!=='x64')fail('windows_x64_required','Windows x64 packaging must run on an actual Windows x64 host');
- const flags={'--python-root':'pythonRoot','--site-packages':'sitePackages','--electron-zip-dir':'electronZipDir','--electron-sha256':'electronSha256','--mirror-base':'mirrorBase','--out':'out'},opts={};
+ const flags={'--python-root':'pythonRoot','--site-packages':'sitePackages','--electron-zip-dir':'electronZipDir','--electron-sha256':'electronSha256','--mirror-base':'mirrorBase','--out':'out','--update-trust':'updateTrustPath'},opts={};
  for(let i=0;i<argv.length;i++){
   const arg=argv[i];if(arg==='--development-unsigned'){
    if(opts.developmentUnsigned)invalid();opts.developmentUnsigned=true;continue;
   }
-  const k=flags[arg];if(!k||Object.hasOwn(opts,k)||typeof argv[i+1]!=='string'||argv[i+1].startsWith('--'))invalid();
+  const k=Object.hasOwn(flags,arg)?flags[arg]:null;if(!k||Object.hasOwn(opts,k)||typeof argv[i+1]!=='string'||argv[i+1].startsWith('--'))invalid();
   opts[k]=argv[++i];
  }
  if(!opts.developmentUnsigned)fail('development_unsigned_required','Explicit development-only unsigned build acknowledgement is required');
- if(Object.values(flags).some(k=>typeof opts[k]!=='string'))invalid();
+ if(Object.values(flags).some(k=>k!=='updateTrustPath'&&typeof opts[k]!=='string'))invalid();
  for(const k of ['pythonRoot','sitePackages','electronZipDir','out'])opts[k]=validateWindowsAbsolute(opts[k]);
+ if(opts.updateTrustPath!==undefined){opts.updateTrustPath=validateWindowsAbsolute(opts.updateTrustPath);if(!/\.json$/i.test(opts.updateTrustPath))invalid();}
  if(!/\\\.venv\\Lib\\site-packages$/i.test(opts.sitePackages)||!/^[a-f0-9]{64}$/i.test(opts.electronSha256))invalid();
  opts.electronSha256=opts.electronSha256.toLowerCase();opts.mirrorBase=mirror(opts.mirrorBase);
  return Object.freeze(opts);

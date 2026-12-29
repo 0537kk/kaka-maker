@@ -28,6 +28,8 @@ jobs:
       - name: Run synthetic, cross-platform contracts (no binary downloads or builds)
         shell: pwsh
         run: node --test desktop/test/pack-win.test.mjs desktop/test/runtime-platform.test.mjs desktop/test/runtime-bootstrap.test.mjs
+      - name: Synthetic signed update and public trust resource contracts
+        run: node --test desktop/test/signed-update.test.mjs desktop/test/update-trust-pack.test.mjs
 
   macos-source-regression:
     name: macOS source checks and renderer builds
@@ -49,6 +51,8 @@ jobs:
           node -e "if(process.platform!=='darwin'||process.versions.node.split('.')[0]!=='22')process.exit(1)"
       - name: Run synthetic runtime and packaging contracts
         run: node --test desktop/test/pack-win.test.mjs desktop/test/runtime-platform.test.mjs desktop/test/runtime-bootstrap.test.mjs
+      - name: Synthetic signed update and public trust resource contracts
+        run: node --test desktop/test/signed-update.test.mjs desktop/test/update-trust-pack.test.mjs
       - name: Install locked npm dependencies
         run: |
           npm --prefix cloud-api ci --no-audit --no-fund

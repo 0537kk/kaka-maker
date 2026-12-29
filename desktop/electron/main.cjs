@@ -8,6 +8,7 @@ const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
 const { HermesRuntime } = require('./hermes-runtime.cjs');
 const { RuntimeBootstrap } = require('./runtime-bootstrap.cjs');
+const {createUpdateClient,offlineUpdateInfo,errorResult:updateErrorResult}=require('./update-client.cjs');
 const {safeProjectRelative,assertPe64,completePythonAllowed}=require('./runtime-platform.cjs');
 const { decodeMediaDataUrl, downloadMediaUrl, saveMediaAsset } = require('./media-assets.cjs');
 const { capabilitiesFromMe, identityValid, desktopAllowed, sessionFailure } = require('./session-policy.cjs');
@@ -1484,17 +1485,15 @@ async function restartRuntimePipeline({start=true}={}) {
 // 更新源信息（离线检查：读取随发布物附带的 update.json）
 // ---------------------------------------------------------------------------
 function readUpdateInfo() {
-  const candidates = app.isPackaged
-    ? [path.join(process.resourcesPath, 'update.json'), path.join(APP_ROOT, 'update.json')]
-    : [path.join(APP_ROOT, '..', 'releases', 'update.json'), path.join(APP_ROOT, 'update.json')];
-  for (const file of candidates) {
-    try {
-      const info = JSON.parse(fs.readFileSync(file, 'utf8'));
-      return { ...info, current_version: app.getVersion(), has_update: String(info.version || '') !== app.getVersion() && Boolean(info.version) };
-    } catch { /* try next */ }
-  }
-  return { current_version: app.getVersion(), version: app.getVersion(), has_update: false, notes: ['当前已是最新版本'], channel: 'stable', feed_url: '' };
+  const files=app.isPackaged
+    ?[path.join(process.resourcesPath,'update.json'),path.join(APP_ROOT,'update.json')]
+    :[path.join(APP_ROOT,'..','releases','update.json'),path.join(APP_ROOT,'update.json')];
+  return offlineUpdateInfo({files,currentVersion:app.getVersion()});
 }
+const signedUpdateClient=createUpdateClient({
+  isPackaged:()=>app.isPackaged,userData:()=>userData,resourcesPath:()=>process.resourcesPath,
+  currentVersion:()=>app.getVersion(),platform:process.platform,arch:process.arch,
+});
 
 // ---------------------------------------------------------------------------
 // IPC 注册
@@ -1512,6 +1511,11 @@ function registerIpc() {
     };
   });
   ipcMain.handle('app:update-info', () => readUpdateInfo());
+  ipcMain.handle('app:check-update', (event,...args)=>{
+    if(args.length||event?.sender&&mainWindow?.webContents&&event.sender!==mainWindow.webContents||
+       event?.senderFrame&&event?.sender?.mainFrame&&event.senderFrame!==event.sender.mainFrame)return updateErrorResult(app.getVersion(),'invalid_update_request');
+    return signedUpdateClient.check();
+  });
   ipcMain.handle('app:open-projects-dir', async () => { try { requireProject('work.manage');requireChatIdle();const repaired=recoverAccountLocalRecords(activeAccount);if(repaired.blocked.length)throw checkpointError('有作品恢复尚未完成，请先处理检查点记录。','checkpoint_recovery_required'); await shell.openPath(projectPath(projectsRoot,{mustExist:true})); return { ok: true }; } catch (e) { return { ok: false, error: e.message }; } });
   ipcMain.handle('app:show-item', (_e, rel) => {
     try { requireProject('work.manage');

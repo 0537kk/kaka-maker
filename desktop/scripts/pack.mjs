@@ -14,11 +14,15 @@ import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { prepareMacMirror } from './pack-win-policy.mjs';
+import {readPackUpdateTrust,stagePackUpdateTrust,verifyPackUpdateTrust} from './update-trust-pack.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DESKTOP = path.resolve(__dirname, '..');
 const REPLICA = path.resolve(DESKTOP, '..');
 const RELEASES = path.join(REPLICA, 'releases');
+const macUpdateTarget={platform:'darwin',arch:'arm64'};
+// Verify before touching any prior release or staging directory.
+const updateTrust=readPackUpdateTrust(process.env.KAKA_UPDATE_TRUST_FILE,macUpdateTarget);
 const ENGINE_SRC = path.join(REPLICA, 'engine', 'kaka');
 const ENGINE_HOME = path.join(REPLICA, 'engine');
 const SITE_PACKAGES_SRC = path.join(ENGINE_HOME, '.venv', 'lib', 'python3.12', 'site-packages');
@@ -190,13 +194,18 @@ fs.writeFileSync(path.join(RELEASES, 'update.json'), JSON.stringify(updateInfo, 
 console.log(`[pack] Electron ${electronVersion} · ${APP_NAME} ${pkg.version} · darwin/arm64`);
 const packOut = path.join(RELEASES, '.pack');
 fs.rmSync(packOut, { recursive: true, force: true });
-const appPaths = await packager({
+const updateTrustTemp=updateTrust?fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()),'kaka-update-trust-')):null;
+let appPaths;
+try {
+const updateTrustResource=updateTrustTemp?stagePackUpdateTrust(updateTrustTemp,updateTrust,macUpdateTarget):null;
+appPaths = await packager({
   dir: DESKTOP, out: packOut, name: APP_NAME, platform: 'darwin', arch: 'arm64', electronVersion, ...packDownload,
   appVersion: pkg.version, appBundleId: 'cn.kakamaker.desktop', appCategoryType: 'public.app-category.education', appCopyright: `Copyright © 2026 ${APP_NAME}`, icon: path.join(DESKTOP, 'build', 'icon.icns'), asar: true, prune: false, overwrite: true,
-  extraResource: [runtimeManifestPath, path.join(RELEASES, 'update.json')],
+  extraResource: [runtimeManifestPath, path.join(RELEASES, 'update.json'), ...(updateTrustResource?[updateTrustResource]:[])],
   ignore: [/^\/node_modules\/(?!ws(\/|$))/, /^\/scripts(\/|$)/, /^\/build(\/|$)/, /^\/vite\.config\.mjs$/, /^\/index\.html$/, /^\/src(\/|$)/],
   quiet: true,
 });
+} finally {if(updateTrustTemp)fs.rmSync(updateTrustTemp,{recursive:true,force:true});}
 if (!appPaths || !appPaths.length) throw new Error('packager 未返回任何 .app 路径');
 // 兼容不同版本返回的路径层级：找到真正含 Contents/Info.plist 的 bundle
 const isBundle = (p) => fs.existsSync(path.join(p, 'Contents', 'Info.plist'));
@@ -209,6 +218,7 @@ for (const p of appPaths) {
   }
 }
 if (!builtApp) throw new Error('未在 packager 输出中找到 .app bundle：' + JSON.stringify(appPaths));
+verifyPackUpdateTrust(path.join(builtApp,'Contents','Resources'),updateTrust,macUpdateTarget);
 const archDir = path.join(RELEASES, 'mac-arm64');
 const finalApp = path.join(archDir, `${APP_NAME}.app`);
 fs.rmSync(archDir, { recursive: true, force: true });

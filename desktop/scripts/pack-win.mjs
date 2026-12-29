@@ -6,6 +6,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {spawnSync} from 'node:child_process';
 import runtime from '../electron/runtime-platform.cjs';
+import {readPackUpdateTrust,stagePackUpdateTrust,verifyPackUpdateTrust} from './update-trust-pack.mjs';
 import {parsePackWinArgs,physicalDirectory,validateWindowsAbsolute,hashPackFile,scanPackTree,copyPackTree,
  selectTrackedEngineFiles,selectTrackedDesktopFiles,copyTrackedFile,verifyWindowsPythonFiles,stageElectronZip,
  skipDependencyPath,skipPythonPath,runtimeArchiveFilename,planDependencyRecords,verifyDependencyRecords,fail} from './pack-win-policy.mjs';
@@ -112,6 +113,7 @@ function fileSums(root){
  return scanPackTree(root,{maxBytes:16*1024**3}).filter(e=>!e.directory).map(e=>({path:e.relative,...hashPackFile(e.full)})).sort((a,b)=>a.path<b.path?-1:a.path>b.path?1:0);
 }
 async function buildWindows(opts){
+ const updateTrust=readPackUpdateTrust(opts.updateTrustPath,target);
  const pythonInput=physicalDirectory(opts.pythonRoot),siteInput=physicalDirectory(opts.sitePackages),zipInput=physicalDirectory(opts.electronZipDir);
  verifyWindowsPythonFiles(pythonInput);
  const {out,parent}=prepareDestination(opts,[pythonInput,siteInput,zipInput]);
@@ -159,6 +161,7 @@ async function buildWindows(opts){
   const manifestPath=path.join(mirror,'runtime-manifest-win32-x64.json');writeJson(manifestPath,manifest);
   fs.writeFileSync(archivePath+'.sha256',archive.sha256+'  '+tarName+'\n',{flag:'wx'});
   const resources=path.join(stage,'extra-resources');fs.mkdirSync(resources);
+  const updateTrustResource=stagePackUpdateTrust(resources,updateTrust,target);
   fs.copyFileSync(manifestPath,path.join(resources,'runtime-manifest.json'),fs.constants.COPYFILE_EXCL);
   writeJson(path.join(resources,'update.json'),{name:'咔咔创客',version:pkg.version,channel:'development-unsigned',platform:'win32-x64',feed_url:'',notes:['仅 Windows x64 开发测试，未执行代码签名，不适合正式分发。'],engine:{version:runtimeVersion,manifest:'runtime-manifest.json',tarball:tarName,sha256:archive.sha256}});
   const renderer=path.join(stage,'renderer'),appStage=path.join(stage,'app-source');
@@ -174,12 +177,13 @@ async function buildWindows(opts){
   const built=await packager({dir:appStage,out:packOut,tmpdir:packTemp,name:'KakaMaker',executableName:'KakaMaker',platform:'win32',arch:'x64',
     electronVersion:nodeBuild.electron.version,electronZipDir:zipStage,appVersion:pkg.version,asar:true,prune:false,overwrite:false,quiet:true,
     win32metadata:{CompanyName:'KAKA MAKER',FileDescription:'KAKA MAKER development unsigned','requested-execution-level':'asInvoker'},
-    extraResource:[path.join(resources,'runtime-manifest.json'),path.join(resources,'update.json')]});
+    extraResource:[path.join(resources,'runtime-manifest.json'),path.join(resources,'update.json'),...(updateTrustResource?[updateTrustResource]:[])]});
   if(!Array.isArray(built)||built.length!==1||!inside(packOut,built[0])||!equalPath(path.dirname(built[0]),packOut))safeError('electron_pack_failed');
   const packaged=physicalDirectory(built[0]),exe=path.join(packaged,'KakaMaker.exe');
   assertPe64(exe);
   const appAsar=path.join(packaged,'resources','app.asar'),embedded=path.join(packaged,'resources','runtime-manifest.json');
   if(hashPackFile(appAsar).bytes<1||hashPackFile(embedded).sha256!==hashPackFile(manifestPath).sha256)safeError('electron_pack_failed');
+  verifyPackUpdateTrust(path.join(packaged,'resources'),updateTrust,target);
   scanPackTree(packaged);
   const portable=path.join(result,'KakaMaker-win32-x64');fs.renameSync(packaged,portable);
   writeJson(path.join(result,'BUILD-UNSIGNED.json'),{kind:'windows-development-portable',platform:'win32',arch:'x64',development_unsigned:true,signing_performed:false,installer_generated:false,app_version:pkg.version,

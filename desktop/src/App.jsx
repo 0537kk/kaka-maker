@@ -15,6 +15,7 @@ import StudentClassroom from './pages/StudentClassroom.jsx';
 import TeacherAssignments from './pages/TeacherAssignments.jsx';
 import StudentAssignments from './pages/StudentAssignments.jsx';
 import SafetyReports from './pages/SafetyReports.jsx';
+import SignedUpdatePanel from './components/SignedUpdatePanel.jsx';
 
 const NAV = [
   { key: 'studentClassroom', label: '我的课堂', icon: 'book' },
@@ -101,8 +102,6 @@ export default function App() {
   const [classroomSelection,setClassroomSelection]=useState(null);
   const [toast, setToast] = useState(null);
   const [aboutOpen, setAboutOpen] = useState(false);
-  const [updateInfo, setUpdateInfo] = useState(null);
-  const [updateBusy, setUpdateBusy] = useState(false);
   const [projects, setProjects] = useState([]);
   const [currentId, setCurrentId] = useState(null);
   const [newSessionNonce, setNewSessionNonce] = useState(0);
@@ -116,6 +115,7 @@ export default function App() {
   function adoptSession(reply,{login=false}={}) {
     const next=normalizeSession(reply);
     if(!next)return false;
+    const previous=sessionRef.current;if(previous&&(previous.epoch!==next.epoch||previous.user?.id!==next.user?.id||previous.org?.id!==next.org?.id))setAboutOpen(false);
     sessionRef.current=next;setSession(next);setAuthNotice('');
     if(reply.storage)setInfo(old=>old?{...old,paths:{...old.paths,projects:reply.storage.projects||null},legacy_projects_pending:Boolean(reply.storage.legacy_projects_pending)}:old);
     if(login){setClassroomSelection(null);setPage(firstPage(desktopAccess(next)));}
@@ -237,16 +237,7 @@ export default function App() {
     await k.auth.logout().catch(() => {});
   }
 
-  async function openAbout() {
-    setAboutOpen(true); setUpdateInfo(null); setUpdateBusy(true); setUserMenuOpen(false);
-    try { setUpdateInfo(await k.app.updateInfo()); } catch (e) { setUpdateInfo({ error: e.message }); }
-    finally { setUpdateBusy(false); }
-  }
-  async function checkUpdate() {
-    setUpdateBusy(true);
-    try { setUpdateInfo(await k.app.updateInfo()); notify('已经读取到最新的更新源信息啦', 'info'); } catch (e) { notify('检查更新失败：' + e.message, 'error'); }
-    finally { setUpdateBusy(false); }
-  }
+  function openAbout() {setAboutOpen(true);setUserMenuOpen(false);}
   async function restartEngine() {
     try { await k.engine.restart(); setEngine({ state: 'starting', stage: '正在重新启动' }); notify('正在重新启动 Hermes Agent…', 'info'); } catch (e) { notify('重启失败：' + e.message, 'error'); }
   }
@@ -388,16 +379,7 @@ export default function App() {
               <b><Icon name="cpu" size={14} /> 本机引擎如何工作</b>
               <p>每次启动时，Electron 主进程先检查本机运行环境，缺失或损坏会自动从咔咔镜像下载并校验；随后启动上游 <span className="mono">hermes-agent</span> WebSocket 网关，通过 JSON-RPC 创建会话、提交提示词、接收流式事件。模型决策与文件写入由 Hermes Agent 的运行时和工具执行。{modelUnavailable?<>所选模型暂不可用。不会切换到其他模型，请在工坊主动重新选择可用模型。</>:isCloudModel(engine) ? <>当前经咔咔云端网关调用 {providerLabel(engine)} 的 <span className="mono">{engine.upstreamModel || engine.model}</span>，API Key 只保存在云端，不会下发到本机页面或写入 Hermes 配置。</> : <>当前尚未启用真实模型，接的是 <span className="mono">kaka-local</span> 本地演示模型（不是在线大模型，不联网）。平台管理员可在管理后台填写云模型 API Key 后启用。</>}</p>
             </div>
-            <div className="about-update">
-              <div className="about-update-head"><b><Icon name="cloud" size={15} /> 更新源</b><button type="button" className="ghost-btn" onClick={checkUpdate} disabled={updateBusy}>{updateBusy ? '检查中…' : '检查更新'}</button></div>
-              {!updateInfo ? <p className="about-muted">{updateBusy ? '正在读取更新信息…' : ''}</p> : updateInfo.error ? <p className="about-muted">{updateInfo.error}</p> : (
-                <div className="update-body">
-                  <p>{updateInfo.has_update ? <>发现新版本 <b>v{updateInfo.version}</b>，可以从更新源获取。</> : <><Icon name="check" size={14} /> 当前已是最新版本 <b>v{updateInfo.current_version}</b>（{updateInfo.channel || 'stable'} 通道）</>}</p>
-                  {(updateInfo.notes || []).length > 0 && <ul>{updateInfo.notes.map((n, i) => <li key={i}>{n}</li>)}</ul>}
-                  {updateInfo.feed_url && <p className="feed-line">更新源：<span className="mono">{updateInfo.feed_url}</span></p>}
-                </div>
-              )}
-            </div>
+            <SignedUpdatePanel key={String(sessionId)+':'+String(sessionEpoch)}/>
             <div className="about-foot">
               {access.workspace&&<button type="button" className="ghost-btn" onClick={async()=>{try{const r=await k.app.openProjectsDir();notify(r?.ok?'已打开当前账号专属作品文件夹':(r?.error||'无法打开作品文件夹'),r?.ok?'info':'error');}catch(e){notify(e.message||'无法打开作品文件夹','error');}}}><Icon name="folder" size={15}/>打开作品文件夹</button>}
               <span>仅站内社区 · 不提供对外分享站 · © 2026 KAKA MAKER</span>

@@ -62,11 +62,12 @@ try {
   };
   const a=add(orgA),b=add(orgA),c=add(orgB),platform=add(null,'platform_admin'),recoveryUser=add(orgB);
   app=await buildApp({db,cloudDir:path.join(cloudData,'files')});
-  let blockedAiCalls=0;
+  let blockedAiCalls=0,updateFixtureRequests=0;
   // Deliberately expose a restricted test capability subset, while all auth, data and
   // authorization requests still execute the production Fastify handlers over test SQLite.
   server=http.createServer(async(req,res)=>{
     try {
+      if(/^\/(?:updates?|releases)(?:\/|\?|$)/.test(req.url))updateFixtureRequests++;
       if(req.url.startsWith('/api/org/ai/')) {blockedAiCalls++;res.writeHead(403,{'content-type':'application/json'});res.end(JSON.stringify({error:{code:'forbidden',message:'AI disabled in isolation fixture'}}));return;}
       const chunks=[];for await(const chunk of req)chunks.push(chunk);
       const headers={...req.headers};delete headers.connection;delete headers['content-length'];delete headers['transfer-encoding'];
@@ -116,6 +117,16 @@ try {
   assert.equal((await info()).paths.projects,null);
   assert.equal((await call('list')).ok,false);
   pass('未验证身份没有工作区路径且IPC拒绝');
+  // A development/current-source app has no embedded trusted update feed.
+  // The genuine preload/main IPC may be called explicitly, but never invents
+  // a signed update or sends the caller's credentials to the fixture API.
+  const offlineUpdate=await page.evaluate(()=>window.kaka.app.updateInfo());
+  assert.equal(offlineUpdate.status,'offline');assert.equal(offlineUpdate.signed,false);
+  const unconfiguredUpdate=await page.evaluate(()=>window.kaka.app.checkUpdate());
+  assert.equal(unconfiguredUpdate.status,'not_configured');assert.equal(unconfiguredUpdate.signed,false);
+  assert.equal(unconfiguredUpdate.artifact,undefined);assert.equal(updateFixtureRequests,0);
+  pass('真实Electron未配置签名更新源时显式检查安全拒绝，不显示下载链接');
+
   if(process.env.KAKA_E2E_SMS){
     // Explicit dev SMS service; this synthetic number will never receive a real message.
     const rec=await page.evaluate(()=>window.kaka.auth.recoveryStatus());assert.ok(rec.ok);assert.equal(rec.data.mode,'dev');assert.equal(rec.data.reset_available,true);

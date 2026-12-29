@@ -7,6 +7,7 @@ contextBridge.exposeInMainWorld('kaka', {
   app: {
     info: invoke('app:info'),
     updateInfo: invoke('app:update-info'),
+    checkUpdate: invoke('app:check-update'),
     openProjectsDir: invoke('app:open-projects-dir'),
   },
   auth: {
