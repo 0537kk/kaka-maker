@@ -31,6 +31,7 @@ import { registerSafetyReportRoutes } from './routes/safety-reports.js';
 import { registerCourseRoutes } from './routes/courses.js';
 import { trustedProxyConfig } from './ops-config.js';
 import { operationsMonitor } from './operations.js';
+import { maintenanceStatus } from './maintenance.js';
 import { openRuntimeFile } from './runtime-file.js';
 import { installOrgRateRoutes } from './org-rate-limits.js';
 import registerCourseAssetRoutes from './routes/course-assets.js';
@@ -110,6 +111,9 @@ export async function buildApp({ db, cloudDir = CLOUD_DIR, logger = false, payme
     // A closed/unavailable database cannot establish a current platform identity.
     try{return await operationsGuard(req,reply);}catch{return reply.code(503).send({error:{message:'运行状态暂不可用',code:'operations_unavailable'}});}
   }},async ()=>({data:operations.status()}));
+  app.get('/api/admin/operations/maintenance',{onRequest:noStore,preHandler:operationsGuard},async (_req,reply)=>{
+    try{return {data:maintenanceStatus(database)};}catch{return reply.code(503).send({error:{code:'maintenance_unavailable',message:'维护状态暂不可用'}});}
+  });
 
   await app.register(async (instance) => {
     installOrgRateRoutes(instance,database);

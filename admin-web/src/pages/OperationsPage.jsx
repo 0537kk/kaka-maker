@@ -4,6 +4,7 @@ import {auth,fmtNum,useAuth} from '../api.js';
 import {Badge,Button,EmptyState,Loading,PageHeader,StatCard} from '../components.jsx';
 import {guardianSecureTransport} from './guardian-policy.js';
 import {operationsAccess,readOperationsStatus} from './operations-policy.js';
+import OperationsMaintenancePanel from './OperationsMaintenancePanel.jsx';
 
 const CHECK_NAMES={database:'数据库',schema:'数据库架构',cloud_storage:'云端私有存储',admin_web:'管理端资源'};
 const CHECK_STATES={ok:'正常',mismatch:'版本不匹配',unavailable:'不可用'};
@@ -95,6 +96,7 @@ function OperationsDashboard({user}){
   <main data-testid="operations-status" aria-busy={loading}>
    {changed?<Notice error>登录状态已变化，请重新登录并打开运行监控。</Notice>:loading?<Loading text="正在读取实际运行状态…"/>:data?<Snapshot data={data}/>:<Notice error>{state.error||'运行状态未能核对，请稍后手动刷新。'}</Notice>}
   </main>
+  <OperationsMaintenancePanel user={user} token={token} sessionChanged={changed}/>
  </>;
 }
 export function OperationsStatusPage({user}){

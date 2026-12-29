@@ -1,0 +1,12 @@
+# TEMPLATE ONLY. A deployer explicitly enables after testing isolated replicas.
+[Unit]
+Description=KAKA cloud local maintenance timer
+
+[Timer]
+OnCalendar=*:0/5
+Persistent=true
+RandomizedDelaySec=20
+Unit=kaka-cloud-maintenance.service
+
+[Install]
+WantedBy=timers.target

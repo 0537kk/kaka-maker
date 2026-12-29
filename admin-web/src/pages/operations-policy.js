@@ -54,3 +54,24 @@ export async function readOperationsStatus({user,token,signal,location=globalThi
  if(!response.ok)throw new OperationsError(response.status,response.status===401||response.status===403&&revokedCodes.has(body?.error?.code));
  return parseOperationsStatus(body);
 }
+
+const cleanupFields=['login_buckets','mfa_enrollments','mfa_challenges','sms_verify_events','guardian_rate_events','org_rate_events','expired_sms_challenges','expired_media_reviews'];
+const abnormalFields=['wechat_pending','refund_held','video_pending'];
+const safeCounts=(d,keys,max)=>d===null?null:d&&keys.every(k=>k==='expired_media_reviews'&&d[k]===null||count(d[k])&&d[k]<=max)?Object.fromEntries(keys.map(k=>[k,d[k]])):undefined;
+export function parseMaintenanceStatus(reply){
+ const d=reply?.data;const times=['started_at','finished_at','last_success_at','next_run_at'];
+ if(!d||!['never_run','running','succeeded','failed'].includes(d.state)||!count(d.attempts)||typeof d.needs_attention!=='boolean'||d.count_cap!==10000||times.some(k=>d[k]!==null&&!utcIso(d[k])))throw Error('维护状态未能核对。');
+ const cleanup=safeCounts(d.cleanup,cleanupFields,1000),abnormal=safeCounts(d.abnormal,abnormalFields,d.count_cap);
+ if(cleanup===undefined||abnormal===undefined||(cleanup===null)!==(abnormal===null)||(d.last_success_at===null)!==(cleanup===null)||
+  (d.state==='never_run'?(d.attempts!==0||times.some(k=>d[k]!==null)||cleanup!==null||d.needs_attention):d.attempts===0||!d.started_at||!d.next_run_at)||
+  (d.state==='running'?d.finished_at!==null:d.state!=='never_run'&&d.finished_at===null)||
+  d.state==='succeeded'&&!d.last_success_at||d.state==='failed'&&!d.needs_attention||abnormal&&Object.values(abnormal).some(n=>n>0)&&!d.needs_attention)throw Error('维护状态未能核对。');
+ return {state:d.state,attempts:d.attempts,...Object.fromEntries(times.map(k=>[k,d[k]])),needs_attention:d.needs_attention,cleanup,abnormal,count_cap:d.count_cap};
+}
+export async function readMaintenanceStatus({user,token,signal,location=globalThis.location,secureContext=globalThis.isSecureContext},fetcher=globalThis.fetch){
+ if(!operationsAccess(user)||typeof token!=='string'||!token||!guardianSecureTransport(location,secureContext)||signal?.aborted)throw new OperationsError(403);
+ let r;try{r=await fetcher('/api/admin/operations/maintenance',{method:'GET',headers:{Accept:'application/json',Authorization:'Bearer '+token},cache:'no-store',redirect:'error',credentials:'omit',signal});}catch{throw new OperationsError(0);}
+ if(signal?.aborted||!r.ok||!r.headers.get('content-type')?.includes('application/json'))throw new OperationsError(r.status);
+ let b;try{b=await r.json();}catch{throw new OperationsError(0);}
+ if(signal?.aborted)throw new OperationsError(0);return parseMaintenanceStatus(b);
+}

@@ -983,3 +983,15 @@ CREATE TABLE IF NOT EXISTS reference_media_requests (
  status TEXT NOT NULL CHECK(status IN('pending','succeeded','failed')), usage_id INTEGER, job_id INTEGER UNIQUE,
  created_at TEXT NOT NULL, finished_at TEXT, UNIQUE(org_id,user_id,request_id)
 );
+
+-- v29: opt-in local operations scheduler. Only aggregate counters are retained.
+-- No provider request, raw URL, credentials, actor or child identifiers.
+CREATE TABLE IF NOT EXISTS operations_maintenance_state (
+ id INTEGER PRIMARY KEY CHECK(id=1),
+ status TEXT NOT NULL CHECK(status IN ('running','succeeded','failed')),
+ attempts INTEGER NOT NULL CHECK(attempts>0),
+ started_ms INTEGER NOT NULL, finished_ms INTEGER, last_success_ms INTEGER,
+ next_run_ms INTEGER NOT NULL, lease_token TEXT, lease_expires_ms INTEGER,
+ failure_code TEXT CHECK(failure_code IS NULL OR failure_code='maintenance_failed'),
+ cleanup_json TEXT, abnormal_json TEXT
+);

@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const DATA_DIR = process.env.KAKA_DATA_DIR || path.resolve(__dirname, '..', 'data');
 export const CLOUD_DIR = path.join(DATA_DIR, 'cloud');
-export const CURRENT_SCHEMA_VERSION = 28;
+export const CURRENT_SCHEMA_VERSION = 29;
 
 export function openDb(dbPath = process.env.KAKA_DB || path.join(DATA_DIR, 'kaka.sqlite')) {
   fs.mkdirSync(path.dirname(dbPath), { recursive: true });
@@ -400,6 +400,10 @@ function migrateRbac(db) {
     if(version<28){
       if(Number(db.prepare('SELECT COUNT(*) n FROM reference_media_requests').get().n)>0)throw new Error('参考媒体迁移发现未经核对的历史请求');
       db.exec('PRAGMA user_version = 28');
+    }
+    if(version<29){
+      if(Number(db.prepare('SELECT COUNT(*) n FROM operations_maintenance_state').get().n)>0)throw new Error('运维维护迁移发现未核对的历史状态');
+      db.exec('PRAGMA user_version = 29');
     }
     db.exec('COMMIT');
   } catch (err) {
