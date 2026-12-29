@@ -22,6 +22,7 @@ export function SuperBilling() {
   const toast = useToast(); const confirm = useConfirm();
   const settingsQ = useAsync(() => api('/admin/settings'), []);
   const modelsQ = useAsync(() => api('/admin/ai-models?page_size=100'), []);
+  const providerQ = useAsync(() => api('/admin/ai-provider'), []);
   const { orgMap } = useOrgs();
   const [tab, setTab] = useState('models');
   const [form, setForm] = useState({ name: '', points_per_yuan: 100, region: 80, seat: 90, rate: 60, sms: 'dev', ai: 'demo', notice: '', platformName: '咔咔创客' });
@@ -35,8 +36,18 @@ export function SuperBilling() {
     });
   }, [settingsQ.data]);
   const models = modelsQ.data || [];
-  const [mModal, setMModal] = useState(null); const [mf, setMf] = useState({}); const [mErr, setMErr] = useState(''); const [mBusy, setMBusy] = useState(false);
+  const [mModal, setMModal] = useState(null); const [mf, setMf] = useState({}); const [mErr, setMErr] = useState(''); const [mBusy, setMBusy] = useState(false); const [mTesting, setMTesting] = useState(false);
   const [toggling, setToggling] = useState(null);
+  const provider = providerQ.data || null;
+  const reloadModels = async () => { await Promise.all([providerQ.reload(true), modelsQ.reload(true)]); };
+  const isKakaRow = (m) => m?.name === 'kaka-chat' && m?.provider === 'deepseek';
+  const isKakaModal = mModal?.mode === 'edit' && mModal.model?.name === 'kaka-chat';
+  const deepSeekStatus = (m) => {
+    if (provider?.active && m.enabled) return { label: '已启用', tone: 'green' };
+    if (!provider?.key_configured) return { label: '待填写 API Key', tone: 'amber' };
+    if (!provider?.enabled) return { label: '已保存 Key · 未启用', tone: 'amber' };
+    return { label: '已停用', tone: 'gray' };
+  };
 
   const saveSettings = async () => {
     if (!form.platformName.trim()) { toast.error('平台名称不能为空'); return; }
@@ -46,20 +57,66 @@ export function SuperBilling() {
       await api('/admin/settings', { method: 'PUT', body: { settings: {
         'platform.name': form.platformName.trim(), 'platform.notice': form.notice || '', 'billing.points_per_yuan': Number(form.points_per_yuan),
         'region.warning_ratio': Number(form.region) / 100, 'seat.warning_ratio': Number(form.seat) / 100, 'access.rate_limit_default': Number(form.rate) || 60,
-        'sms.mode': form.sms, 'ai.mode': form.ai,
+        'sms.mode': form.sms,
       } } });
       toast.success('平台设置已保存'); setSaved(true); await settingsQ.reload(true); setTimeout(() => setSaved(false), 2500);
     } catch (e) { toast.error(e); } finally { setSaving(false); }
   };
 
   const openModel = (m) => {
-    setMErr('');
-    setMf(m ? { name: m.name || '', provider: m.provider || '', base_url: m.base_url || '', modality: m.modality || 'chat', input_price: m.input_price ?? 0, output_price: m.output_price ?? 0, price_per_call: m.price_per_call ?? 0, currency: m.currency || 'CNY', enabled: !!m.enabled, is_default: !!m.is_default } : { name: '', provider: 'kaka', base_url: 'mock://kaka-demo', modality: 'chat', input_price: 1, output_price: 2, price_per_call: 0, currency: 'CNY', enabled: true, is_default: false });
+    setMErr(''); setMTesting(false);
+    if (m?.name === 'kaka-chat') {
+      setMf({
+        name: m.name, provider: 'deepseek', base_url: provider?.base_url || m.base_url || 'https://api.deepseek.com',
+        modality: 'chat', input_price: m.input_price ?? 1, output_price: m.output_price ?? 2, price_per_call: 0, currency: m.currency || 'CNY',
+        enabled: !!m.enabled, is_default: !!m.is_default,
+        upstream_model: provider?.upstream_model || 'deepseek-chat', api_key: '', allow_demo_fallback: !!provider?.allow_demo_fallback, clear_key: false,
+      });
+    } else {
+      setMf(m ? { name: m.name || '', provider: m.provider || '', base_url: m.base_url || '', modality: m.modality || 'chat', input_price: m.input_price ?? 0, output_price: m.output_price ?? 0, price_per_call: m.price_per_call ?? 0, currency: m.currency || 'CNY', enabled: !!m.enabled, is_default: !!m.is_default, api_key: '', clear_key: false } : { name: '', provider: 'kaka', base_url: 'mock://kaka-demo', modality: 'chat', input_price: 1, output_price: 2, price_per_call: 0, currency: 'CNY', enabled: true, is_default: false, api_key: '', clear_key: false });
+    }
     setMModal({ mode: m ? 'edit' : 'create', model: m });
+  };
+  const testSavedProvider = async () => {
+    if (mf.api_key?.trim() || mf.clear_key) { setMErr('请先点击“保存配置”保存 Key 的更改，再测试已保存的连接。'); return; }
+    setMErr(''); setMTesting(true);
+    try {
+      const payload = await api('/admin/ai-provider/test', { method: 'POST', body: {} });
+      const res = payload?.data || payload;
+      if (res.ok) toast.success(res.message || 'DeepSeek 连接成功'); else toast.error(res.message || 'DeepSeek 连接失败');
+      await providerQ.reload(true);
+    } catch (e) { setMErr(e.message || String(e)); } finally { setMTesting(false); }
   };
   const saveModel = async () => {
     setMErr('');
     if (!mf.name.trim()) { setMErr('请填写模型名称'); return; }
+    if (isKakaModal) {
+      const key = (mf.api_key || '').trim();
+      if (mf.clear_key && key) { setMErr('不能同时填写新 Key 和清除已存 Key，请二选一。'); return; }
+      if (mf.enabled && !provider?.key_configured && !key) { setMErr('启用 DeepSeek 真实模型前，请先填写 API Key。'); return; }
+      if (mf.clear_key && !key) {
+        const ok = await confirm({ title: '清除 DeepSeek API Key', danger: true, okText: '确认清除', message: '清除后真实模型会立即停用，桌面端将回到 kaka-local 本地演示模型。确定继续吗？' });
+        if (!ok) return;
+      }
+      setMBusy(true);
+      try {
+        const providerBody = {
+          base_url: (mf.base_url || '').trim(), default_model: 'kaka-chat', upstream_model: (mf.upstream_model || '').trim() || 'deepseek-chat',
+          enabled: !!mf.enabled, allow_demo_fallback: !!mf.allow_demo_fallback, clear_key: !!mf.clear_key && !key,
+        };
+        if (key) providerBody.api_key = key;
+        const payload = await api('/admin/ai-provider', { method: 'PUT', body: providerBody });
+        const res = payload?.data || payload;
+        await api(`/admin/ai-models/${mModal.model.id}`, { method: 'PUT', body: {
+          provider: 'deepseek', base_url: res?.base_url || providerBody.base_url, modality: 'chat',
+          input_price: Number(mf.input_price) || 0, output_price: Number(mf.output_price) || 0, price_per_call: 0,
+          currency: mf.currency || 'CNY', is_default: mf.is_default ? 1 : 0,
+        } });
+        toast.success(res?.active ? 'DeepSeek 真实模型已保存并启用' : 'DeepSeek 配置已保存');
+        setMModal(null); await reloadModels();
+      } catch (e) { setMErr(e.message || String(e)); } finally { setMBusy(false); }
+      return;
+    }
     setMBusy(true);
     const body = { name: mf.name.trim(), provider: mf.provider || '', base_url: mf.base_url || '', modality: mf.modality, input_price: Number(mf.input_price) || 0, output_price: Number(mf.output_price) || 0, price_per_call: Number(mf.price_per_call) || 0, currency: mf.currency || 'CNY', enabled: mf.enabled ? 1 : 0, is_default: mf.is_default ? 1 : 0 };
     try {
@@ -68,6 +125,16 @@ export function SuperBilling() {
     } catch (e) { setMErr(e.message); } finally { setMBusy(false); }
   };
   const toggleModel = async (m) => {
+    if (isKakaRow(m)) {
+      if (!provider?.active) { openModel(m); return; }
+      setToggling(m.id);
+      try {
+        await api('/admin/ai-provider', { method: 'PUT', body: { enabled: false } });
+        toast.success('已停用 kaka-chat 的真实模型，桌面端回到 kaka-local 本地演示');
+        await reloadModels();
+      } catch (e) { toast.error(e); } finally { setToggling(null); }
+      return;
+    }
     setToggling(m.id);
     try { await api(`/admin/ai-models/${m.id}`, { method: 'PUT', body: { enabled: m.enabled ? 0 : 1 } }); toast.success(m.enabled ? `已停用「${m.name}」` : `已启用「${m.name}」`); await modelsQ.reload(true); } catch (e) { toast.error(e); } finally { setToggling(null); }
   };
@@ -79,20 +146,21 @@ export function SuperBilling() {
 
   return (
     <>
-      <PageHeader title="计费与模型" icon={CircleDollarSign} sub="配置平台积分兑换比例、预警阈值、演示通道，以及 AI 引擎可选用的模型与计费单价。" actions={<Button variant="outline" icon={RefreshCw} onClick={() => { settingsQ.reload().catch(() => {}); modelsQ.reload().catch(() => {}); }}>刷新</Button>} />
+      <PageHeader title="计费与模型" icon={CircleDollarSign} sub="管理 AI 模型与计费单价；在 kaka-chat 的模型配置中填写 DeepSeek API Key，以及设置平台运营参数。" actions={<Button variant="outline" icon={RefreshCw} onClick={() => { settingsQ.reload().catch(() => {}); modelsQ.reload().catch(() => {}); providerQ.reload().catch(() => {}); }}>刷新</Button>} />
       <div className="card pad-0 mb16">
         <div style={{ padding: '8px 14px 0' }}><Tabs value={tab} onChange={setTab} tabs={[{ key: 'models', label: 'AI 模型与计费单价', icon: Cpu, count: models.length }, { key: 'settings', label: '平台运营设置', icon: Settings2 }]} /></div>
         {tab === 'models' ? (
           <div style={{ padding: '0 12px 14px' }}>
-            <div className="notice info" style={{ margin: '6px 4px 12px' }}><Info size={15} /><span>当前为本地演示环境：AI 网关默认不请求任何外部大模型，回复与生成内容由离线模拟模板产生，但<strong>积分扣减、用量记录与单次上限均按下方价格真实计算</strong>。接入真实模型需要在引擎侧实现网关适配并配置供应商密钥。</span></div>
+            {providerQ.error ? <div className="login-err" style={{ margin: '8px 4px' }}>{providerQ.error.message || String(providerQ.error)}</div> : null}
+            <div className="notice info" style={{ margin: '6px 4px 12px' }}><Info size={15} /><span>{provider?.active ? <><b className="mono">kaka-chat</b> 当前为 DeepSeek 真实模型，实际调用 <b className="mono">{provider.upstream_model}</b>；如需修改 API Key 或实际模型，请点下方 kaka-chat 的“编辑”。</> : provider?.key_configured ? <>已为 <b className="mono">kaka-chat</b> 保存 DeepSeek API Key（{provider.key_hint || '已加密'}），真实模型尚未启用；桌面端当前使用 <b className="mono">kaka-local</b> 演示。点下方 kaka-chat 的“编辑”可启用。</> : <><b className="mono">kaka-chat</b> 尚未填写 DeepSeek API Key；点下方 kaka-chat 的“编辑”填写并启用。未启用时桌面端使用 <b className="mono">kaka-local</b> 离线演示。</>}{!provider?.active && provider?.allow_demo_fallback ? ' 本地演示作为回退候选项保留。' : ''}</span></div>
             <DataTable loading={modelsQ.loading} rows={models} emptyText="还没有配置 AI 模型" emptyDesc="点击下方按钮添加模型。" columns={[
-              { key: 'name', title: '模型', render: (m) => <div><div className="row" style={{ gap: 6 }}><b className="mono">{m.name}</b>{m.is_default ? <Badge tone="purple"><BadgeCheck size={11} />默认</Badge> : null}</div><div className="small muted" style={{ marginTop: 3 }}>{m.provider || '—'} · <span className="mono">{m.base_url || '未设置地址'}</span></div></div> },
+              { key: 'name', title: '模型', render: (m) => <div><div className="row" style={{ gap: 6 }}><b className="mono">{m.name}</b>{m.is_default ? <Badge tone="purple"><BadgeCheck size={11} />默认</Badge> : null}</div><div className="small muted" style={{ marginTop: 3 }}>{m.provider || '—'} · <span className="mono">{m.base_url || '未设置地址'}</span>{isKakaRow(m) ? <> · 实际调用 <span className="mono">{provider?.upstream_model || 'deepseek-chat'}</span></> : null}</div></div> },
               { key: 'modality', title: '能力类型', render: (m) => <Badge tone={MODALITY_TONE[m.modality] || 'gray'}>{modalityLabel(m.modality)}</Badge> },
               { key: 'price', title: '计费方式', render: (m) => ['image', 'video', 'audio'].includes(m.modality) ? <div className="small"><b>{fmtNum(m.price_per_call)}</b> 积分 / 次</div> : <div className="small">输入 <b>{fmtNum(m.input_price)}</b> / 千 tokens<br />输出 <b>{fmtNum(m.output_price)}</b> / 千 tokens</div> },
               { key: 'currency', title: '结算币种', render: (m) => <span className="small muted">{m.currency || 'CNY'}</span> },
-              { key: 'enabled', title: '状态', render: (m) => <StatusBadge status={m.enabled ? 'active' : 'disabled'} label={m.enabled ? '已启用' : '已停用'} /> },
+              { key: 'enabled', title: '状态', render: (m) => { if (isKakaRow(m)) { const st = deepSeekStatus(m); return <Badge tone={st.tone} dot>{st.label}</Badge>; } return <StatusBadge status={m.enabled ? 'active' : 'disabled'} label={m.enabled ? '已启用' : '已停用'} />; } },
               { key: '__ops', title: '操作', width: 1, render: (m) => <div className="actions">
-                <Switch checked={!!m.enabled} disabled={toggling === m.id} onChange={() => toggleModel(m)} />
+                <Switch checked={isKakaRow(m) ? !!provider?.active : !!m.enabled} disabled={toggling === m.id} onChange={() => toggleModel(m)} />
                 {!m.is_default ? <Button size="sm" variant="ghost" icon={BadgeCheck} onClick={() => setDefault(m)}>设为默认</Button> : null}
                 <Button size="sm" variant="ghost" icon={Pencil} onClick={() => openModel(m)}>编辑</Button>
                 <Button size="sm" variant="ghost-danger" icon={Trash2} onClick={() => removeModel(m)}>删除</Button>
@@ -109,7 +177,7 @@ export function SuperBilling() {
               <Field label="区域积分预警阈值（%）" hint="区域用量达到额度的一定比例时在“区域预警”中提示"><Input type="number" value={form.region} onChange={(e) => setForm((f) => ({ ...f, region: e.target.value }))} /></Field>
               <Field label="席位使用率预警阈值（%）" hint="教师 / 学员账号接近席位上限时提示"><Input type="number" value={form.seat} onChange={(e) => setForm((f) => ({ ...f, seat: e.target.value }))} /></Field>
               <Field label="默认课程访问限流（次/分钟）" hint="新建机构的默认限流参考值"><Input type="number" value={form.rate} onChange={(e) => setForm((f) => ({ ...f, rate: e.target.value }))} /></Field>
-              <Field label="演示模式标识" hint="本地演示版本建议保持默认"><Input value={`短信通道：${form.sms} · AI 通道：${form.ai}`} disabled /></Field>
+              <Field label="当前通道状态" hint="AI 通道由“AI 模型与计费单价”里的 DeepSeek 配置控制"><Input value={`短信通道：${form.sms} · AI 通道：${provider?.active ? `DeepSeek（${provider.upstream_model}）` : 'kaka-local 本地演示'}`} disabled /></Field>
               <Field label="平台公告 / 登录页提示" className="span2"><Textarea rows={3} value={form.notice} onChange={(e) => setForm((f) => ({ ...f, notice: e.target.value }))} placeholder="展示给所有登录用户的平台提示" /></Field>
             </div>
             <div className="row wrap" style={{ gap: 10, marginTop: 16 }}>
@@ -120,17 +188,41 @@ export function SuperBilling() {
         )}
       </div>
 
-      <Modal open={!!mModal} title={mModal?.mode === 'create' ? '添加 AI 模型' : `编辑模型 · ${mModal?.model?.name || ''}`} onClose={() => setMModal(null)} width={580}
-        footer={<><Button variant="outline" onClick={() => setMModal(null)}>取消</Button><Button icon={Save} onClick={saveModel} loading={mBusy}>{mModal?.mode === 'create' ? '添加模型' : '保存配置'}</Button></>}>
+      <Modal open={!!mModal} title={mModal?.mode === 'create' ? '添加 AI 模型' : `编辑模型 · ${mModal?.model?.name || ''}`} onClose={() => setMModal(null)} width={620}
+        footer={<><Button variant="outline" onClick={() => setMModal(null)}>取消</Button>{isKakaModal ? <Button variant="outline" icon={Activity} onClick={testSavedProvider} loading={mTesting} disabled={!provider?.key_configured || mBusy || !!(mf.api_key || '').trim() || !!mf.clear_key}>测试已保存的连接</Button> : null}<Button icon={Save} onClick={saveModel} loading={mBusy} disabled={mTesting}>{mModal?.mode === 'create' ? '添加模型' : '保存配置'}</Button></>}>
         {mErr ? <div className="login-err">{mErr}</div> : null}
         <div className="stack" style={{ gap: 12 }}>
           <div className="form-grid">
-            <Field label="模型名称（调用标识）" required><Input value={mf.name || ''} onChange={(e) => setMf((f) => ({ ...f, name: e.target.value }))} placeholder="例如：kaka-chat-pro" /></Field>
-            <Field label="能力类型" required><Select value={mf.modality || 'chat'} onChange={(e) => setMf((f) => ({ ...f, modality: e.target.value }))} options={Object.entries(MODALITY_LABEL).map(([value, label]) => ({ value, label }))} /></Field>
-            <Field label="供应商标识"><Input value={mf.provider || ''} onChange={(e) => setMf((f) => ({ ...f, provider: e.target.value }))} placeholder="例如：kaka / 自定义" /></Field>
+            <Field label="模型名称（调用标识）" required><Input value={mf.name || ''} disabled={isKakaModal} onChange={(e) => setMf((f) => ({ ...f, name: e.target.value }))} placeholder="例如：kaka-chat-pro" /></Field>
+            <Field label="能力类型" required><Select value={mf.modality || 'chat'} disabled={isKakaModal} onChange={(e) => setMf((f) => ({ ...f, modality: e.target.value }))} options={Object.entries(MODALITY_LABEL).map(([value, label]) => ({ value, label }))} /></Field>
+            <Field label="供应商"><Input value={mf.provider || ''} disabled={isKakaModal} onChange={(e) => setMf((f) => ({ ...f, provider: e.target.value }))} placeholder="例如：kaka / 自定义" /></Field>
             <Field label="结算币种"><Input value={mf.currency || 'CNY'} onChange={(e) => setMf((f) => ({ ...f, currency: e.target.value }))} placeholder="CNY" /></Field>
-            <Field label="上游地址 / 适配器 URI" className="span2" hint="仅作引擎适配器路由说明，本地演示环境不会发起真实网络请求"><Input value={mf.base_url || ''} onChange={(e) => setMf((f) => ({ ...f, base_url: e.target.value }))} placeholder="mock://kaka-demo" /></Field>
+            <Field label="上游地址 / Base URL" className="span2" hint={isKakaModal ? 'DeepSeek OpenAI-compatible 地址，默认 https://api.deepseek.com；保存后真实调用会发往该地址。' : '仅作引擎适配器路由说明，本地演示环境不会发起真实网络请求'}><Input value={mf.base_url || ''} onChange={(e) => setMf((f) => ({ ...f, base_url: e.target.value }))} placeholder={isKakaModal ? 'https://api.deepseek.com' : 'mock://kaka-demo'} /></Field>
           </div>
+          {isKakaModal ? (
+            <div className="card" style={{ background: '#f8fbff', border: '1px solid #dbe7ff', padding: 14, borderRadius: 14 }}>
+              <div className="row between wrap" style={{ gap: 8, marginBottom: 4 }}>
+                <div style={{ fontWeight: 700, fontSize: 13 }}><Zap size={14} style={{ verticalAlign: -2, color: 'var(--primary)' }} /> DeepSeek 接入 <span className="small muted" style={{ fontWeight: 400 }}>· kaka-chat 的真实模型配置</span></div>
+                <Badge tone={provider?.active ? 'green' : provider?.key_configured ? 'amber' : 'gray'} dot>{provider?.active ? '已启用' : provider?.key_configured ? '已保存 Key · 未启用' : '尚未填写 Key'}</Badge>
+              </div>
+              <div className="small muted" style={{ marginBottom: 10 }}>桌面端模型按钮只显示模型名；控制台标识保留 <span className="mono">kaka-chat</span>，已有单价、积分台账与用量记录继续沿用。</div>
+              <div className="form-grid">
+                <Field label="DeepSeek API Key" hint={provider?.key_configured ? `已加密保存 ${provider.key_hint || ''}；留空保持原 Key，输入新 Key 会替换。` : '由你自行填写 DeepSeek API Key，保存后只显示末四位。'}>
+                  <Input type="password" autoComplete="new-password" spellCheck={false} value={mf.api_key || ''} onChange={(e) => setMf((f) => ({ ...f, api_key: e.target.value, clear_key: false }))} placeholder={provider?.key_configured ? `${provider.key_hint || '已保存'}（留空不修改）` : 'sk-...（仅写入，不回显）'} disabled={!!mf.clear_key} />
+                </Field>
+                <Field label="DeepSeek 模型名" hint="发给 DeepSeek 的实际模型标识；客户端模型按钮将只显示此模型名。">
+                  <Input list="kaka-deepseek-models" value={mf.upstream_model || ''} onChange={(e) => setMf((f) => ({ ...f, upstream_model: e.target.value }))} placeholder="deepseek-chat" />
+                  <datalist id="kaka-deepseek-models">{(provider?.available_models || ['deepseek-chat', 'deepseek-reasoner']).map((id) => <option key={id} value={id} />)}</datalist>
+                </Field>
+              </div>
+              <div className="row wrap" style={{ gap: 22, marginTop: 10 }}>
+                <label className="row" style={{ gap: 8 }}><Switch checked={!!mf.allow_demo_fallback} onChange={(v) => setMf((f) => ({ ...f, allow_demo_fallback: v }))} /><span className="small">允许桌面端手动切回 kaka-local 离线演示</span></label>
+                {provider?.key_configured ? <label className="row" style={{ gap: 8 }}><Switch checked={!!mf.clear_key} disabled={!!(mf.api_key || '').trim()} onChange={(v) => setMf((f) => ({ ...f, clear_key: v, enabled: v ? false : f.enabled }))} /><span className="small" style={{ color: 'var(--red, #d64545)' }}>保存时清除已存 Key</span></label> : null}
+              </div>
+              <div className="small muted" style={{ marginTop: 10 }}>API Key 只在服务端加密保存（<span className="mono">{provider?.secret_storage || 'AES-256-GCM'}</span>）；桌面端通过登录令牌经云端代理调用，不会拿到供应商密钥。保存后再测试已保存的连接。</div>
+              {provider?.last_test_status && provider.last_test_status !== 'untested' ? <div className="notice" style={{ marginTop: 10, marginBottom: 0, background: provider.last_test_status === 'ok' ? '#effbf4' : '#fff5f5', border: 'none' }}>{provider.last_test_status === 'ok' ? <CheckCircle2 size={15} /> : <AlertTriangle size={15} />}<span>{provider.last_test_status === 'ok' ? '连接测试成功：' : '连接测试失败：'}{provider.last_test_message || provider.last_test_status}{provider.last_tested_at ? `（${fmtTime(provider.last_tested_at)}）` : ''}</span></div> : null}
+            </div>
+          ) : null}
           <div className="card" style={{ background: '#fafbff', padding: 14, borderRadius: 14 }}>
             <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 10 }}><Coins size={14} style={{ verticalAlign: -2, color: 'var(--orange)' }} /> 积分计费单价</div>
             {['image', 'video', 'audio'].includes(mf.modality) ? (
@@ -143,10 +235,10 @@ export function SuperBilling() {
             )}
           </div>
           <div className="row wrap" style={{ gap: 22 }}>
-            <label className="row" style={{ gap: 8 }}><Switch checked={!!mf.enabled} onChange={(v) => setMf((f) => ({ ...f, enabled: v }))} /><span className="small">启用该模型</span></label>
+            <label className="row" style={{ gap: 8 }}><Switch checked={!!mf.enabled} onChange={(v) => setMf((f) => ({ ...f, enabled: v, ...(isKakaModal && v ? { clear_key: false } : {}) }))} /><span className="small">{isKakaModal ? '启用该模型（开启 DeepSeek 真实调用）' : '启用该模型'}</span></label>
             <label className="row" style={{ gap: 8 }}><Switch checked={!!mf.is_default} onChange={(v) => setMf((f) => ({ ...f, is_default: v }))} /><span className="small">设为该能力类型的默认模型</span></label>
           </div>
-          <div className="notice info" style={{ marginBottom: 0 }}><Info size={15} /><span>保存后，机构端 AI 调用将按此处的启用状态、默认设置与单价计费并写入用量记录。</span></div>
+          <div className="notice info" style={{ marginBottom: 0 }}><Info size={15} /><span>{isKakaModal ? '保存后 kaka-chat 的 DeepSeek 配置、API Key、启用状态与计费单价一并生效；关闭“启用该模型”或清除 Key 时，桌面端回到 kaka-local 本地演示。' : '保存后，机构端 AI 调用将按此处的启用状态、默认设置与单价计费并写入用量记录。'}</span></div>
         </div>
       </Modal>
     </>

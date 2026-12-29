@@ -1,11 +1,11 @@
 {
   "base": "http://127.0.0.1:8787",
-  "started_at": "2026-12-28T15:03:36.577Z",
+  "started_at": "2026-12-29T03:48:43.582Z",
   "accounts": [
     {
       "role": "org_admin",
       "url": "http://127.0.0.1:8787/org",
-      "title": "晚上好，林晓（机构管理员） 👋"
+      "title": "上午好，林晓（机构管理员） 👋"
     },
     {
       "role": "platform_admin",
@@ -20,7 +20,7 @@
       "route": "/org",
       "ok": true,
       "status": 200,
-      "title": "晚上好，林晓（机构管理员） 👋",
+      "title": "上午好，林晓（机构管理员） 👋",
       "errors": []
     },
     {
@@ -400,7 +400,7 @@
       "errors": []
     }
   ],
-  "finished_at": "2026-12-28T15:04:10.349Z",
+  "finished_at": "2026-12-29T03:49:14.062Z",
   "summary": {
     "total": 48,
     "passed": 48,

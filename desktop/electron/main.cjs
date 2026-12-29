@@ -37,6 +37,9 @@ let activeRuntimeEnv = null;
 let bootstrapRuntime = null;
 let pipelinePromise = null;
 let pipelineGeneration = 0;
+let cloudModelCatalog = { mode: 'demo', source: 'local', default_model: 'kaka-local', models: [], allow_demo_fallback: true, provider_configured: false, upstream_model: null, error: null };
+let preferredModelId = null;
+let appliedModelSignature = null;
 const engineDir = () => process.env.KAKA_ENGINE_DIR || (app.isPackaged ? path.join(activeRuntimeEnv?.engineRoot || path.join(userData || '', 'runtime-env', 'engine'), 'kaka') : path.join(DEV_ENGINE_ROOT, 'kaka'));
 const engineRootDir = () => process.env.KAKA_ENGINE_ROOT || (app.isPackaged ? (activeRuntimeEnv?.engineRoot || path.join(userData || '', 'runtime-env', 'engine')) : DEV_ENGINE_ROOT);
 
@@ -171,13 +174,15 @@ function restoreSession() {
 }
 function clearSession() {
   session = { token: null, user: null, org: null };
+  cloudModelCatalog = localModelCatalog('signed-out');
+  preferredModelId = null;
   try { fs.rmSync(sessionFile(), { force: true }); } catch { /* ignore */ }
 }
 
 // ---------------------------------------------------------------------------
 // 云端代理（渲染层永远拿不到 token；所有请求经主进程带鉴权头）
 // ---------------------------------------------------------------------------
-async function cloudFetch(method, apiPath, body) {
+async function cloudFetch(method, apiPath, body, timeoutMs = 20000) {
   const m = String(method || 'GET').toUpperCase();
   if (!['GET', 'POST', 'PUT', 'DELETE'].includes(m)) throw new Error('不支持的请求方法');
   const p = String(apiPath || '');
@@ -188,7 +193,7 @@ async function cloudFetch(method, apiPath, body) {
   if (body !== undefined && m !== 'GET' && m !== 'HEAD') { headers['Content-Type'] = 'application/json'; payload = JSON.stringify(body); }
   let res;
   try {
-    res = await fetch(`${API_BASE}${p}`, { method: m, headers, body: payload, signal: AbortSignal.timeout(20000) });
+    res = await fetch(`${API_BASE}${p}`, { method: m, headers, body: payload, signal: AbortSignal.timeout(timeoutMs) });
   } catch (e) {
     return { ok: false, status: 0, error: { message: `连接不上云端服务（${API_BASE}）。请确认云服务已启动，或检查网络后重试。`, code: 'network_error' } };
   }
@@ -209,6 +214,149 @@ function emitEngine(evt) {
   try { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('engine:event', evt); } catch { /* ignore */ }
 }
 function runtimeVerbose() { return process.env.KAKA_HERMES_LOG === '1' || process.env.KAKA_HERMES_LOG === 'true'; }
+
+// ---------------------------------------------------------------------------
+// 模型选择：云端只下发“可用模型目录 + 代理路径”，供应商 API Key 永远留云端。
+// 管理员启用 DeepSeek 后，kaka-chat 的 Hermes 请求经本机云端代理转发；
+// 未登录、未配置、云端不可达或配置明确允许时，可明确回退到 kaka-local 本地演示。
+// ---------------------------------------------------------------------------
+const MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$/;
+const LOCAL_MODEL_OPTION = Object.freeze({
+  id: 'kaka-local', label: 'kaka-local · 本地离线演示', provider: 'local', demo: true,
+  description: '本地离线规则演示模型：不联网、不调用 DeepSeek、不消耗外部 API',
+});
+
+function localModelCatalog(source = 'local', error = null) {
+  return {
+    mode: 'demo', source, default_model: LOCAL_MODEL_OPTION.id, provider_configured: false,
+    upstream_model: null, gateway_path: '/api/org/ai/hermes/v1', allow_demo_fallback: true,
+    models: [{ ...LOCAL_MODEL_OPTION }], error,
+  };
+}
+
+function cleanModelText(value, fallback, max = 100) {
+  const text = String(value ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max);
+  return text || fallback;
+}
+
+function normalizeCloudModelCatalog(raw, source = 'cloud') {
+  if (!raw || typeof raw !== 'object' || raw.mode !== 'deepseek') return localModelCatalog(source);
+  const rawModels = Array.isArray(raw.models) ? raw.models.slice(0, 16) : [];
+  const real = [];
+  for (const item of rawModels) {
+    if (!item || typeof item !== 'object' || item.demo === true || item.provider !== 'deepseek') continue;
+    const id = String(item.id || '');
+    if (!MODEL_ID_RE.test(id) || real.some(m => m.id === id)) continue;
+    const upstream = MODEL_ID_RE.test(String(item.upstream_model || raw.upstream_model || '')) ? String(item.upstream_model || raw.upstream_model) : 'deepseek-chat';
+    const label = cleanModelText(item.label, `DeepSeek · ${upstream}`, 70);
+    real.push({
+      id, label, provider: 'deepseek', demo: false, upstream_model: upstream,
+      description: cleanModelText(item.description, `DeepSeek 真实模型（${upstream}）· 云端代理转发 · 按 token 结算机构积分`),
+    });
+  }
+  if (!real.length) return localModelCatalog(source);
+  const allowDemo = raw.allow_demo_fallback === true;
+  const models = allowDemo ? [...real, { ...LOCAL_MODEL_OPTION }] : real;
+  const requestedDefault = String(raw.default_model || '');
+  const defaultModel = real.some(m => m.id === requestedDefault) ? requestedDefault : real[0].id;
+  const gatewayPath = typeof raw.gateway_path === 'string' && /^\/api\/[A-Za-z0-9_\-/]{1,120}$/.test(raw.gateway_path) && !raw.gateway_path.includes('..')
+    ? raw.gateway_path : '/api/org/ai/hermes/v1';
+  return {
+    mode: 'deepseek', source, default_model: defaultModel, upstream_model: real.find(m => m.id === defaultModel)?.upstream_model || 'deepseek-chat',
+    gateway_path: gatewayPath, allow_demo_fallback: allowDemo, provider_configured: true, models, error: null,
+  };
+}
+
+function modelPreferenceFile() { return path.join(userData, 'model-preference.json'); }
+function loadPreferredModel() {
+  try {
+    const obj = JSON.parse(fs.readFileSync(modelPreferenceFile(), 'utf8'));
+    const id = obj && obj.byUser && session.user ? obj.byUser[String(session.user.id)] : null;
+    return typeof id === 'string' && MODEL_ID_RE.test(id) ? id : null;
+  } catch { return null; }
+}
+function savePreferredModel(id) {
+  if (!session.user) return;
+  try {
+    let obj = {};
+    try { obj = JSON.parse(fs.readFileSync(modelPreferenceFile(), 'utf8')) || {}; } catch { /* first write */ }
+    const byUser = obj.byUser && typeof obj.byUser === 'object' ? { ...obj.byUser } : {};
+    byUser[String(session.user.id)] = id;
+    atomicWrite(modelPreferenceFile(), JSON.stringify({ byUser }, null, 2));
+  } catch { /* 偏好保存失败不影响当前选择 */ }
+}
+
+function demoModelConfig() {
+  return {
+    mode: 'hermes-local-demo', provider: 'local', id: LOCAL_MODEL_OPTION.id, label: 'kaka-local 本地演示模型',
+    upstreamModel: null, gatewayBaseUrl: null, token: null,
+  };
+}
+
+function effectiveModelConfig() {
+  if (cloudModelCatalog.mode !== 'deepseek' || !session.token) return demoModelConfig();
+  const wanted = preferredModelId || cloudModelCatalog.default_model;
+  let opt = cloudModelCatalog.models.find(m => m.id === wanted);
+  if (!opt || (opt.demo && !cloudModelCatalog.allow_demo_fallback)) opt = cloudModelCatalog.models.find(m => !m.demo) || cloudModelCatalog.models[0];
+  if (!opt || opt.demo) return demoModelConfig();
+  return {
+    mode: 'deepseek', provider: 'deepseek', id: opt.id, label: opt.label, upstreamModel: opt.upstream_model || cloudModelCatalog.upstream_model || 'deepseek-chat',
+    gatewayBaseUrl: `${API_BASE}${cloudModelCatalog.gateway_path || '/api/org/ai/hermes/v1'}`, token: session.token,
+  };
+}
+
+function modelDisplayMeta(cfg) {
+  if (cfg.mode === 'deepseek') {
+    return {
+      model: cfg.id, modelLabel: `DeepSeek · ${cfg.upstreamModel}`, upstreamModel: cfg.upstreamModel, mode: 'deepseek',
+      modeLabel: `Hermes Agent · DeepSeek ${cfg.upstreamModel}`, provider: 'deepseek', demo: false, routing: 'cloud-proxy',
+    };
+  }
+  return {
+    model: 'kaka-local', modelLabel: 'kaka-local 本地演示模型', upstreamModel: null, mode: 'hermes-local-demo',
+    modeLabel: 'Hermes Agent · kaka-local 本地演示模型', provider: 'local', demo: true, routing: 'local-builtin',
+  };
+}
+
+function publicModelCatalog() {
+  const c = cloudModelCatalog;
+  return {
+    models: c.models.map(m => ({ id: m.id, label: m.label, provider: m.provider, demo: !!m.demo, upstream_model: m.upstream_model || null, description: m.description })),
+    modelCatalogMode: c.mode, modelCatalogSource: c.source, modelCatalogError: c.error || null,
+    allowDemoFallback: c.mode === 'deepseek' ? !!c.allow_demo_fallback : true,
+    providerConfigured: !!c.provider_configured,
+  };
+}
+
+function decorateEngineStatus(s) {
+  return { ...s, ...modelDisplayMeta(effectiveModelConfig()), ...publicModelCatalog() };
+}
+
+function runtimeSignature(cfg) {
+  const tokenFingerprint = cfg.token ? crypto.createHash('sha256').update(String(cfg.token)).digest('hex').slice(0, 16) : null;
+  return JSON.stringify({ mode: cfg.mode, provider: cfg.provider, id: cfg.id, upstreamModel: cfg.upstreamModel, gatewayBaseUrl: cfg.gatewayBaseUrl, tokenFingerprint });
+}
+
+async function refreshCloudModelCatalog() {
+  if (!session.token) { cloudModelCatalog = localModelCatalog('signed-out'); return cloudModelCatalog; }
+  const r = await cloudFetch('GET', '/api/org/ai/runtime-config', undefined, 3500);
+  if (!session.token) { cloudModelCatalog = localModelCatalog('signed-out'); return cloudModelCatalog; }
+  if (r.ok && r.data && r.data.data) {
+    cloudModelCatalog = normalizeCloudModelCatalog(r.data.data, 'cloud');
+  } else {
+    const message = String(r.error?.message || `云端模型配置暂不可用（HTTP ${r.status || 0}）`).slice(0, 180);
+    cloudModelCatalog = localModelCatalog('fallback', `${message}；本机已回退到 kaka-local 本地演示模型。`);
+  }
+  return cloudModelCatalog;
+}
+
+async function applyModelRouting({ forceRestart = false } = {}) {
+  await refreshCloudModelCatalog();
+  const sig = runtimeSignature(effectiveModelConfig());
+  const changed = forceRestart || sig !== appliedModelSignature;
+  if (changed) await restartRuntimePipeline();
+  return { restarted: changed, config: effectiveModelConfig() };
+}
 
 // 启动依赖顺序与桌面安装器一致：检查/自动补全本机运行环境 → 启动 Hermes 网关。
 // 仅开发工作区保留直接使用 replica/engine/.venv 的快捷路径；KAKA_FORCE_BOOTSTRAP=1 可在源码态演练安装链路。
@@ -240,22 +388,23 @@ function currentEngineStatus() {
   const bootstrap = bootstrapRuntime ? bootstrapRuntime.status() : null;
   if (hermesRuntime) {
     const s = hermesRuntime.status();
-    return { ...s, bootstrap, runtimeSource: bootstrap?.source || (app.isPackaged ? null : 'dev-venv') };
+    return decorateEngineStatus({ ...s, bootstrap, runtimeSource: bootstrap?.source || (app.isPackaged ? null : 'dev-venv') });
   }
+  const meta = modelDisplayMeta(effectiveModelConfig());
   if (bootstrap) {
     const wait = bootstrap.state === 'ready';
-    return {
+    return decorateEngineStatus({
       state: bootstrap.state === 'error' ? 'error' : 'starting',
       stage: wait ? '正在启动 Hermes Agent…' : (bootstrap.stage || '检查本机运行环境'),
-      error: bootstrap.error, ready: false, version: '0.18.21', model: 'kaka-local', engine: 'hermes-agent',
-      mode: 'hermes-local-demo', tools: ['read_file', 'write_file', 'patch', 'search_files'], active: null,
+      error: bootstrap.error, ready: false, version: '0.18.21', ...meta, engine: 'hermes-agent',
+      tools: ['read_file', 'write_file', 'patch', 'search_files'], active: null,
       bootstrap, runtimeSource: bootstrap.source,
-    };
+    });
   }
-  return {
-    state: 'starting', stage: '检查本机运行环境', error: null, ready: false, version: '0.18.21', model: 'kaka-local',
-    engine: 'hermes-agent', mode: 'hermes-local-demo', tools: ['read_file', 'write_file', 'patch', 'search_files'], active: null,
-  };
+  return decorateEngineStatus({
+    state: 'starting', stage: '检查本机运行环境', error: null, ready: false, version: '0.18.21', ...meta,
+    engine: 'hermes-agent', tools: ['read_file', 'write_file', 'patch', 'search_files'], active: null,
+  });
 }
 
 function initRuntimePipeline() {
@@ -266,8 +415,11 @@ function initRuntimePipeline() {
       const devDirect = !app.isPackaged && process.env.KAKA_FORCE_BOOTSTRAP !== '1';
       if (devDirect) {
         activeRuntimeEnv = null;
+        const modelConfig = effectiveModelConfig();
+        appliedModelSignature = runtimeSignature(modelConfig);
         hermesRuntime = new HermesRuntime({
           app, engineRoot: DEV_ENGINE_ROOT, overlayDir: path.join(DEV_ENGINE_ROOT, 'kaka'), userData,
+          modelConfig,
           onEvent: emitEngine, log: (line) => { if (runtimeVerbose()) console.log(`[kaka-engine] ${line}`); },
         });
         await hermesRuntime.start();
@@ -278,16 +430,18 @@ function initRuntimePipeline() {
       if (generation !== pipelineGeneration || shuttingDown) return;
       if (!result || !result.ok) return;
       activeRuntimeEnv = result.env;
+      const modelConfig = effectiveModelConfig();
+      appliedModelSignature = runtimeSignature(modelConfig);
       hermesRuntime = new HermesRuntime({
         app, engineRoot: result.env.engineRoot, overlayDir: path.join(result.env.engineRoot, 'kaka'),
         pythonPath: result.env.python, sitePackages: result.env.sitePackages, runtimeRoot: result.env.root,
-        userData, onEvent: emitEngine, log: (line) => { if (runtimeVerbose()) console.log(`[kaka-engine] ${line}`); },
+        userData, modelConfig, onEvent: emitEngine, log: (line) => { if (runtimeVerbose()) console.log(`[kaka-engine] ${line}`); },
       });
       await hermesRuntime.start();
     } catch (e) {
       if (e && e.code === 'KAKA_BOOTSTRAP_CANCELED') return;
       if (generation === pipelineGeneration && !shuttingDown) {
-        emitEngine({ type: 'gateway', state: 'error', stage: '启动失败', error: String(e?.message || e), version: '0.18.21', model: 'kaka-local' });
+        emitEngine({ type: 'gateway', state: 'error', stage: '启动失败', error: String(e?.message || e), version: '0.18.21', ...modelDisplayMeta(effectiveModelConfig()) });
       }
     } finally {
       if (generation === pipelineGeneration) pipelinePromise = null;
@@ -297,12 +451,12 @@ function initRuntimePipeline() {
 }
 
 async function restartRuntimePipeline() {
-  if (pipelinePromise) return pipelinePromise;
   const oldRuntime = hermesRuntime;
   hermesRuntime = null;
   activeRuntimeEnv = null;
   const oldPromise = pipelinePromise;
   pipelinePromise = null;
+  appliedModelSignature = null;
   pipelineGeneration += 1;
   try { bootstrapRuntime?.cancel(); } catch { /* ignore */ }
   if (oldRuntime) { try { await oldRuntime.shutdown(); } catch { /* ignore */ } }
@@ -336,7 +490,7 @@ function registerIpc() {
     const engine = currentEngineStatus();
     return {
       name: BRAND.name, en: BRAND.en, persona: brandMeta.persona || BRAND.persona, version: app.getVersion(),
-      engineVersion: `Hermes ${engine.version}`, mode: 'hermes-local-demo', engineModeLabel: 'Hermes Agent · 本地演示模型',
+      engineVersion: `Hermes ${engine.version}`, mode: engine.mode, engineModeLabel: engine.modeLabel,
       engineCommit: brandMeta.fork_commit_full || brandMeta.fork_commit || '73ebbb3',
       apiBase: API_BASE, isPackaged: app.isPackaged, platform: process.platform,
       paths: { projects: projectsRoot, engine: activeRuntimeEnv?.root || engineRootDir() }, shareSite: false,
@@ -365,19 +519,25 @@ function registerIpc() {
     const me = await cloudFetch('GET', '/api/auth/me');
     if (me.ok) { session.user = me.data.user; session.org = me.data.org; }
     persistSession();
-    return { ok: true, user: session.user, org: session.org, mode: 'kaka-local-demo' };
+    preferredModelId = loadPreferredModel();
+    try { await applyModelRouting(); } catch { /* 模型路由失败不阻止登录，状态栏可重试 */ }
+    const selected = effectiveModelConfig();
+    return { ok: true, user: session.user, org: session.org, mode: selected.mode, model: selected.id, modelLabel: selected.mode === 'deepseek' ? `DeepSeek · ${selected.upstreamModel}` : 'kaka-local 本地演示模型' };
   });
   ipcMain.handle('auth:me', async () => {
     if (!session.token) return { ok: false, user: null };
     const me = await cloudFetch('GET', '/api/auth/me');
     if (!me.ok) { if (me.status === 401) clearSession(); return { ok: false, status: me.status, error: me.error }; }
     session.user = me.data.user; session.org = me.data.org; persistSession();
+    if (preferredModelId === null) preferredModelId = loadPreferredModel();
+    try { await applyModelRouting(); } catch { /* 稍后由状态栏重试 */ }
     return { ok: true, user: session.user, org: session.org };
   });
   ipcMain.handle('auth:logout', async () => {
     if (hermesRuntime) { try { await hermesRuntime.interrupt(); } catch { /* ignore */ } }
     if (session.token) { try { await cloudFetch('POST', '/api/auth/logout'); } catch { /* ignore */ } }
     clearSession();
+    try { await restartRuntimePipeline(); } catch { /* ignore */ }
     return { ok: true };
   });
 
@@ -500,7 +660,24 @@ function registerIpc() {
   });
   ipcMain.handle('engine:cancel', async (_e, { taskId } = {}) => hermesRuntime ? hermesRuntime.interrupt(taskId) : { ok: true });
   ipcMain.handle('engine:restart', async () => {
-    try { return await restartRuntimePipeline(); } catch (e) { return { ok: false, error: String(e?.message || e) }; }
+    try { await refreshCloudModelCatalog(); return await restartRuntimePipeline(); } catch (e) { return { ok: false, error: String(e?.message || e) }; }
+  });
+  ipcMain.handle('engine:set-model', async (_e, { modelId } = {}) => {
+    try {
+      if (typeof modelId !== 'string' || !MODEL_ID_RE.test(modelId)) return { ok: false, code: 'invalid_model', error: '模型标识不正确。' };
+      if (hermesRuntime?.active) return { ok: false, code: 'engine_busy', error: '阿飞正在创作作品，请等它完成或先停止，再切换模型。' };
+      await refreshCloudModelCatalog();
+      const option = cloudModelCatalog.models.find(m => m.id === modelId);
+      if (!option) return { ok: false, code: 'model_unavailable', error: '这个模型当前不可用，请刷新模型列表或检查管理后台配置。' };
+      if (option.demo && cloudModelCatalog.mode === 'deepseek' && !cloudModelCatalog.allow_demo_fallback) return { ok: false, code: 'demo_disabled', error: '平台管理员未开放离线演示模型，请选择 DeepSeek 模型。' };
+      const previous = preferredModelId;
+      preferredModelId = modelId;
+      savePreferredModel(modelId);
+      try { await applyModelRouting({ forceRestart: true }); }
+      catch (e) { preferredModelId = previous; savePreferredModel(previous); return { ok: false, error: String(e?.message || e) }; }
+      const cfg = effectiveModelConfig();
+      return { ok: true, model: cfg.id, mode: cfg.mode, modelLabel: cfg.mode === 'deepseek' ? `DeepSeek · ${cfg.upstreamModel}` : 'kaka-local 本地演示模型' };
+    } catch (e) { return { ok: false, error: String(e?.message || e) }; }
   });
   ipcMain.handle('runtime:status', () => bootstrapRuntime ? bootstrapRuntime.status() : null);
 }
@@ -557,13 +734,15 @@ function createWindow() {
   return mainWindow;
 }
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   try { app.setAboutPanelOptions({ applicationName: BRAND.name, applicationVersion: app.getVersion(), copyright: 'KAKA MAKER · 本机创意工作台' }); } catch { /* ignore */ }
   userData = app.getPath('userData');
   fs.mkdirSync(userData, { recursive: true });
   projectsRoot = path.join(userData, 'projects');
   fs.mkdirSync(projectsRoot, { recursive: true });
   restoreSession();
+  preferredModelId = loadPreferredModel();
+  try { await refreshCloudModelCatalog(); } catch { cloudModelCatalog = localModelCatalog('fallback', '读取云端模型配置失败；本机已回退到 kaka-local 本地演示模型。'); }
   registerProjectProtocol();
   registerIpc();
   initRuntimePipeline();

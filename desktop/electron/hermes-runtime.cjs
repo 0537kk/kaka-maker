@@ -33,7 +33,7 @@ function freePort() {
 function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
 
 class HermesRuntime {
-  constructor({ app, engineRoot, overlayDir, pythonPath = null, sitePackages = null, runtimeRoot = null, userData, onEvent, log = () => {} }) {
+  constructor({ app, engineRoot, overlayDir, pythonPath = null, sitePackages = null, runtimeRoot = null, userData, modelConfig = null, onEvent, log = () => {} }) {
     this.app = app;
     this.engineRoot = engineRoot;
     this.overlayDir = overlayDir;
@@ -41,6 +41,9 @@ class HermesRuntime {
     this.pythonPath = pythonPath;
     this.sitePackages = sitePackages;
     this.runtimeRoot = runtimeRoot;
+    // 主进程根据云端 runtime-config 选择模型：本地演示（kaka-local）或云端代理的 DeepSeek。
+    // 这里只保存“选择结果 + 登录令牌”，供应商 API Key 永远不进入桌面端。
+    this.modelConfig = modelConfig;
     this.userData = userData;
     this.hermesHome = path.join(userData, 'hermes-home');
     this.onEvent = onEvent || (() => {});
@@ -68,8 +71,10 @@ class HermesRuntime {
   }
 
   _record(tag, line) {
-    const text = String(line || '').trim();
+    let text = String(line || '').trim();
     if (!text) return;
+    if (this.token) text = text.split(this.token).join('[redacted]');
+    if (this.modelConfig?.token) text = text.split(this.modelConfig.token).join('[redacted]');
     for (const part of text.split('\n').slice(-8)) {
       const entry = `[${tag}] ${part}`.slice(0, 500);
       this.logs.push(entry);
@@ -83,13 +88,37 @@ class HermesRuntime {
   }
 
   _gatewayEvent(extra = {}) {
-    this._emit({ type: 'gateway', state: this.state, stage: this.stage, error: this.error, version: this.version, model: MODEL_ID, ...extra });
+    this._emit({ type: 'gateway', state: this.state, stage: this.stage, error: this.error, version: this.version, ...this._modelMeta(), ...extra });
+  }
+
+  _modelProfile() {
+    const c = this.modelConfig && typeof this.modelConfig === 'object' ? this.modelConfig : {};
+    const id = typeof c.id === 'string' ? c.id : '';
+    const gateway = typeof c.gatewayBaseUrl === 'string' ? c.gatewayBaseUrl.replace(/\/+$/, '') : '';
+    let gatewayOk = false;
+    try { const u = new URL(gateway); gatewayOk = ['http:', 'https:'].includes(u.protocol); } catch { /* 非 URL 配置拒绝启用 */ }
+    if (c.mode === 'deepseek' && c.provider === 'deepseek' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$/.test(id) && gatewayOk && typeof c.token === 'string' && c.token.length > 20) {
+      return {
+        model: id, modelLabel: `DeepSeek · ${c.upstreamModel || id}`, upstreamModel: c.upstreamModel || null,
+        mode: 'deepseek', modeLabel: `Hermes Agent · ${c.label || `DeepSeek ${c.upstreamModel || id}`}`, provider: 'deepseek', demo: false,
+        gatewayBaseUrl: gateway, token: c.token,
+      };
+    }
+    return {
+      model: MODEL_ID, modelLabel: 'kaka-local 本地演示模型', upstreamModel: null, mode: 'hermes-local-demo',
+      modeLabel: 'Hermes Agent · kaka-local 本地演示模型', provider: 'local', demo: true, gatewayBaseUrl: null, token: null,
+    };
+  }
+
+  _modelMeta() {
+    const { model, modelLabel, upstreamModel, mode, modeLabel, provider, demo } = this._modelProfile();
+    return { model, modelLabel, upstreamModel, mode, modeLabel, provider, demo };
   }
 
   status() {
     return {
       state: this.state, stage: this.stage, error: this.error, ready: this.state === 'ready' && this.wsOpen,
-      version: this.version, model: MODEL_ID, engine: 'hermes-agent', mode: 'hermes-local-demo', tools: ['read_file', 'write_file', 'patch', 'search_files'],
+      version: this.version, ...this._modelMeta(), engine: 'hermes-agent', tools: ['read_file', 'write_file', 'patch', 'search_files'],
       active: this.active ? { taskId: this.active.taskId, projectId: this.active.projectId } : null,
     };
   }
@@ -128,22 +157,32 @@ class HermesRuntime {
       if (this.ws) { try { this.ws.terminate(); } catch { /* ignore */ } this.ws = null; }
       this.wsOpen = false;
       const py = this._python();
+      const model = this._modelProfile();
       const modelScript = path.join(this.overlayDir, 'hermes_local_model.py');
       const engineEntry = path.join(this.engineRoot, 'hermes_cli', 'web_server.py');
-      if (!fs.existsSync(modelScript)) throw new Error(`缺少 Hermes 本地模型入口：${modelScript}`);
+      if (model.demo && !fs.existsSync(modelScript)) throw new Error(`缺少 Hermes 本地模型入口：${modelScript}`);
       if (!fs.existsSync(engineEntry)) throw new Error(`缺少上游 hermes-agent 源码：${engineEntry}`);
 
-      this.modelPort = Number(process.env.KAKA_MODEL_PORT) || await freePort();
+      this.modelPort = model.demo ? (Number(process.env.KAKA_MODEL_PORT) || await freePort()) : null;
       this.hermesPort = Number(process.env.KAKA_HERMES_PORT) || await freePort();
       this.token = crypto.randomBytes(24).toString('hex');
 
       fs.mkdirSync(this.hermesHome, { recursive: true });
-      const cfg = [
-        'model:',
+      const modelYaml = model.demo ? [
         `  default: "${MODEL_ID}"`,
         '  provider: "custom"',
         `  base_url: "http://127.0.0.1:${this.modelPort}/v1"`,
         '  api_key: "kaka-local-key"',
+      ] : [
+        `  default: "${model.model}"`,
+        '  provider: "custom"',
+        `  base_url: "${model.gatewayBaseUrl}"`,
+        // 只写变量引用：真实值仅存在 Hermes 进程环境中，config.yaml 不落明文令牌。
+        '  api_key: "${KAKA_GATEWAY_TOKEN}"',
+      ];
+      const cfg = [
+        'model:',
+        ...modelYaml,
         '  context_length: 131072',
         '  max_tokens: 2048',
         'terminal:',
@@ -159,20 +198,28 @@ class HermesRuntime {
       const soul = path.join(this.overlayDir, 'home', 'SOUL.md');
       if (fs.existsSync(soul)) fs.copyFileSync(soul, path.join(this.hermesHome, 'SOUL.md'));
 
-      // 1) 本地 OpenAI-compatible 测试模型（只负责推理/工具调用决策）
-      this.stage = '启动本地测试模型';
-      this._gatewayEvent();
-      this.modelProcess = spawn(py.cmd, ['-u', modelScript, '--port', String(this.modelPort)], {
-        cwd: this.overlayDir,
-        env: { ...process.env, ...py.env, PYTHONUNBUFFERED: '1', PYTHONIOENCODING: 'utf-8', PYTHONDONTWRITEBYTECODE: '1', KAKA_MODEL_ID: MODEL_ID },
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
-      this._wireChild(this.modelProcess, 'local-model', '本地测试模型');
-      await this._waitFor(async () => {
-        if (this.modelProcess.exitCode !== null) throw new Error(`本地测试模型提前退出（退出码 ${this.modelProcess.exitCode}）`);
-        const r = await fetch(`http://127.0.0.1:${this.modelPort}/health`, { signal: AbortSignal.timeout(1000) });
-        return r.ok;
-      }, 20000, '本地测试模型启动超时');
+      if (model.demo) {
+        // 1) 本地 OpenAI-compatible 测试模型（只负责推理/工具调用决策）
+        this.stage = '启动本地测试模型';
+        this._gatewayEvent();
+        this.modelProcess = spawn(py.cmd, ['-u', modelScript, '--port', String(this.modelPort)], {
+          cwd: this.overlayDir,
+          env: { ...process.env, ...py.env, PYTHONUNBUFFERED: '1', PYTHONIOENCODING: 'utf-8', PYTHONDONTWRITEBYTECODE: '1', KAKA_MODEL_ID: MODEL_ID },
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        this._wireChild(this.modelProcess, 'local-model', '本地测试模型');
+        await this._waitFor(async () => {
+          if (this.modelProcess.exitCode !== null) throw new Error(`本地测试模型提前退出（退出码 ${this.modelProcess.exitCode}）`);
+          const r = await fetch(`http://127.0.0.1:${this.modelPort}/health`, { signal: AbortSignal.timeout(1000) });
+          return r.ok;
+        }, 20000, '本地测试模型启动超时');
+        if (this.stopping) return this.status();
+      } else {
+        this.modelProcess = null;
+        this.stage = `连接云端 DeepSeek 网关（${model.upstreamModel || model.model}）`;
+        this._gatewayEvent();
+        this._record('model', `using cloud DeepSeek proxy for ${model.model} -> ${model.upstreamModel}`);
+      }
 
       // 2) 上游真正的 hermes-agent 网关（FastAPI + tui_gateway）
       this.stage = '启动 Hermes Agent 网关';
@@ -186,6 +233,8 @@ class HermesRuntime {
         PYTHONUNBUFFERED: '1', PYTHONIOENCODING: 'utf-8', PYTHONDONTWRITEBYTECODE: '1',
       };
       delete hermesEnv.OPENAI_API_KEY;
+      delete hermesEnv.KAKA_GATEWAY_TOKEN;
+      if (!model.demo) hermesEnv.KAKA_GATEWAY_TOKEN = model.token;
       this.hermesProcess = spawn(py.cmd, ['-u', '-c', serverCode], {
         cwd: this.engineRoot, env: hermesEnv, stdio: ['ignore', 'pipe', 'pipe'],
       });
@@ -198,6 +247,7 @@ class HermesRuntime {
         statusJson = await r.json().catch(() => null);
         return Boolean(statusJson);
       }, 45000, 'Hermes 网关启动超时');
+      if (this.stopping) return this.status();
       this.version = String(statusJson?.version || '0.18.21');
       this._record('hermes', `upstream hermes-agent ${this.version} ready at 127.0.0.1:${this.hermesPort}`);
 
@@ -205,11 +255,13 @@ class HermesRuntime {
       this.stage = '连接 Hermes WebSocket 网关';
       this._gatewayEvent();
       await this._connect();
+      if (this.stopping) return this.status();
       this.state = 'ready';
       this.stage = '网关就绪';
       this._gatewayEvent();
       return this.status();
     } catch (e) {
+      if (this.stopping) return this.status();
       this.state = 'error';
       this.error = String(e.message || e);
       this.stage = '启动失败';
@@ -261,6 +313,7 @@ class HermesRuntime {
   async _waitFor(predicate, timeoutMs, message) {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
+      if (this.stopping) { const err = new Error('Hermes 运行时已停止'); err.code = 'KAKA_RUNTIME_STOPPED'; throw err; }
       try { if (await predicate()) return true; } catch { /* keep polling */ }
       await sleep(180);
     }
@@ -423,12 +476,13 @@ class HermesRuntime {
       }
       const taskId = `${projectId}-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
       this.active = { taskId, projectId, sessionId: sess.sessionId, text: instruction, liveText: '', startedAt: nowIso(), interrupted: false, thinkingNoticeShown: false };
-      this._emit({ type: 'started', task: taskId, projectId, sessionId: sess.sessionId, mode: 'hermes-agent', model: MODEL_ID });
+      const modelMeta = this._modelMeta();
+      this._emit({ type: 'started', task: taskId, projectId, sessionId: sess.sessionId, mode: 'hermes-agent', ...modelMeta });
       const r = await this._rpc('prompt.submit', { session_id: sess.sessionId, text: instruction }, 30000);
       if (!r || !['streaming', 'ok', 'queued'].includes(r.status)) {
         // 有些版本返回 queued/ok，若没有明确错误则继续等事件
       }
-      return { ok: true, taskId, sessionId: sess.sessionId, mode: 'hermes-agent', model: MODEL_ID, engineVersion: this.version, createdSession: created };
+      return { ok: true, taskId, sessionId: sess.sessionId, mode: 'hermes-agent', ...this._modelMeta(), engineVersion: this.version, createdSession: created };
     } catch (e) {
       const message = `无法提交给 Hermes Agent：${e.message}`;
       if (this.active && this.active.projectId === projectId) this._failActive(message);

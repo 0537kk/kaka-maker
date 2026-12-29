@@ -36,6 +36,7 @@ contextBridge.exposeInMainWorld('kaka', {
     start: invoke('engine:start'),
     cancel: invoke('engine:cancel'),
     restart: invoke('engine:restart'),
+    setModel: invoke('engine:set-model'),
     onEvent(handler) {
       if (typeof handler !== 'function') return () => {};
       const listener = (_event, payload) => { try { handler(payload); } catch (e) { console.error('engine event handler error', e); } };

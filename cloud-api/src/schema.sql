@@ -73,6 +73,12 @@ CREATE TABLE IF NOT EXISTS knowledge_bases (id INTEGER PRIMARY KEY AUTOINCREMENT
 CREATE TABLE IF NOT EXISTS knowledge_docs (id INTEGER PRIMARY KEY AUTOINCREMENT, kb_id INTEGER, title TEXT, content TEXT, created_at TEXT DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS inbox_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, org_id INTEGER, title TEXT, body TEXT, kind TEXT DEFAULT 'system', read_at TEXT, created_at TEXT DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS ai_models (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE, provider TEXT DEFAULT 'mock', base_url TEXT, modality TEXT DEFAULT 'chat', input_price REAL DEFAULT 0, output_price REAL DEFAULT 0, price_per_call REAL DEFAULT 0, currency TEXT DEFAULT 'CNY', enabled INTEGER DEFAULT 1, is_default INTEGER DEFAULT 0, created_at TEXT DEFAULT (datetime('now')));
+-- 真实大模型供应商配置。API Key 只以 AES-256-GCM 密文保存在服务端，永远不通过接口下发。
+CREATE TABLE IF NOT EXISTS ai_providers (
+  provider TEXT PRIMARY KEY, api_key_enc TEXT, key_last4 TEXT, base_url TEXT, default_model TEXT, upstream_model TEXT DEFAULT 'deepseek-chat',
+  enabled INTEGER DEFAULT 0, allow_demo_fallback INTEGER DEFAULT 0, available_models_json TEXT DEFAULT '[]',
+  last_test_status TEXT, last_test_message TEXT, last_tested_at TEXT, updated_at TEXT
+);
 CREATE TABLE IF NOT EXISTS platform_settings (key TEXT PRIMARY KEY, value_json TEXT, updated_at TEXT);
 CREATE TABLE IF NOT EXISTS mcp_connectors (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, description TEXT, category TEXT, transport TEXT, endpoint TEXT, enabled INTEGER DEFAULT 0, created_at TEXT DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS access_events (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, org_id INTEGER, course_id INTEGER, kind TEXT, detail TEXT, ip TEXT, region TEXT, created_at TEXT DEFAULT (datetime('now')));

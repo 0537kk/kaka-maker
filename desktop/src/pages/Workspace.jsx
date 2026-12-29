@@ -19,7 +19,7 @@ const QUICK = [
 const DEFAULT_TITLES = ['我的第一个创意作品', '我的新创意', '新会话', '未命名作品'];
 const STATUS_META = { local: 'local', synced: 'synced', published: 'published', taken_down: 'taken', unknown_error: 'taken' };
 
-export default function Workspace({ user, notify, onOpenCommunity, onProjectsChange, newSessionNonce = 0, openRequest = null }) {
+export default function Workspace({ user, notify, engine, onModelChange, onOpenCommunity, onProjectsChange, newSessionNonce = 0, openRequest = null }) {
   const [projects, setProjects] = useState([]);
   const [currentId, setCurrentId] = useState(null);
   const [project, setProject] = useState(null);
@@ -43,6 +43,7 @@ export default function Workspace({ user, notify, onOpenCommunity, onProjectsCha
   const [selectedFile, setSelectedFile] = useState(null);
   const [plusOpen, setPlusOpen] = useState(false);
   const [modelOpen, setModelOpen] = useState(false);
+  const [switchingModel, setSwitchingModel] = useState(false);
   const [materialsOpen, setMaterialsOpen] = useState(false);
 
   const projectRef = useRef(null);
@@ -58,6 +59,12 @@ export default function Workspace({ user, notify, onOpenCommunity, onProjectsCha
   const prevNewNonce = useRef(newSessionNonce);
   const prevOpenNonce = useRef(0);
   const mountedRef = useRef(true);
+  const modelOptions = Array.isArray(engine?.models) && engine.models.length ? engine.models : [{ id: 'kaka-local', label: 'kaka-local · 本地离线演示', provider: 'local', demo: true, description: '本地离线规则演示模型：不联网、不调用 DeepSeek、不消耗外部 API' }];
+  const activeModelId = engine?.model || 'kaka-local';
+  const activeModel = modelOptions.find((m) => m.id === activeModelId) || modelOptions[0];
+  const activeIsDemo = activeModel.demo || activeModel.provider === 'local';
+  const modelShort = activeIsDemo ? 'kaka-local' : (activeModel.upstream_model || activeModelId);
+  const modelFooter = activeIsDemo ? 'kaka-local 本地演示模型 · 不联网，不调用外部 API' : `${modelShort} · 经咔咔云端网关调用，按 token 结算机构积分`;
 
   function setCurrentProject(next) { projectRef.current = next; setProject(next); }
   function setLiveAssistantText(text) { liveRef.current = text; setLiveText(text); }
@@ -172,8 +179,22 @@ export default function Workspace({ user, notify, onOpenCommunity, onProjectsCha
     runningRef.current = null;
     setRunning(null); setStatusText(''); setToolInfo(null); setLiveAssistantText('');
     k.engine.cancel({ taskId: run.taskId }).catch(() => {});
-    if (partial) commitAssistant(run.projectId, partial, { interrupted: true });
+    if (partial) commitAssistant(run.projectId, partial, { interrupted: true, modelLabel: run.modelLabel || modelShort });
     if (!silent) notify('已让阿飞停下来啦，想继续时再告诉我就好', 'info');
+  }
+
+  async function switchModel(modelId) {
+    if (modelId === activeModelId || switchingModel) { setModelOpen(false); return; }
+    if (runningRef.current) { notify('阿飞正在创作作品，请等它完成或先停止，再切换模型。', 'info'); return; }
+    setSwitchingModel(true);
+    try {
+      const res = await k.engine.setModel({ modelId });
+      if (!res?.ok) { notify(res?.error || '切换模型失败，请稍后重试。', 'error'); return; }
+      setModelOpen(false);
+      notify(`已切换到 ${res.modelLabel || modelId}，Hermes 正在重新连接…`, 'success');
+      try { const s = await k.engine.status(); if (s) onModelChange?.(s); } catch { /* 状态轮询会继续更新 */ }
+    } catch (e) { notify('切换模型失败：' + (e.message || '本机引擎没有响应'), 'error'); }
+    finally { setSwitchingModel(false); }
   }
 
   async function refreshFiles(pid) {
@@ -230,7 +251,7 @@ export default function Workspace({ user, notify, onOpenCommunity, onProjectsCha
       const finalText = String(evt.reply || liveRef.current || '').trim() || '做好啦，去右边看看效果吧！';
       runningRef.current = null;
       setRunning(null); setStatusText(''); setToolInfo(null); setLiveAssistantText('');
-      commitAssistant(pid, finalText);
+      commitAssistant(pid, finalText, { modelLabel: run.modelLabel || modelShort });
       notify('阿飞完成啦，快看看你的新作品吧 ✨', 'success');
       (async () => {
         try { await refreshAfterEngineFile(pid, 'index.html'); await refreshProjectList(); } catch { /* ignore */ }
@@ -259,14 +280,14 @@ export default function Workspace({ user, notify, onOpenCommunity, onProjectsCha
     if (evt.type === 'error') {
       const partial = liveRef.current.trim(); const msg = evt.message || '刚才卡了一下，再试一次吧。';
       runningRef.current = null; setRunning(null); setStatusText(''); setToolInfo(null); setLiveAssistantText('');
-      commitAssistant(run.projectId, partial ? `${partial}\n\n⚠️ ${msg}` : `⚠️ ${msg}`, { error: true });
+      commitAssistant(run.projectId, partial ? `${partial}\n\n⚠️ ${msg}` : `⚠️ ${msg}`, { error: true, modelLabel: run.modelLabel || modelShort });
       notify('这次没有完成，看看阿飞说了什么', 'error');
       refreshAfterEngineFile(run.projectId, 'index.html').catch(() => {});
       return;
     }
     if (evt.type === 'cancelled' && runningRef.current === run) {
       const partial = liveRef.current.trim(); runningRef.current = null; setRunning(null); setStatusText(''); setToolInfo(null); setLiveAssistantText('');
-      if (partial) commitAssistant(run.projectId, partial, { interrupted: true });
+      if (partial) commitAssistant(run.projectId, partial, { interrupted: true, modelLabel: run.modelLabel || modelShort });
     }
   };
 
@@ -281,7 +302,7 @@ export default function Workspace({ user, notify, onOpenCommunity, onProjectsCha
     setCurrentProject(withUser);
     k.projects.saveMessages({ id: pid, messages: withUser.messages }).catch(() => {});
     if (typeof instructionArg !== 'string' || instructionArg === draft.trim()) setDraft('');
-    const run = { projectId: pid, taskId: null, sessionId: null, instruction: text };
+    const run = { projectId: pid, taskId: null, sessionId: null, instruction: text, modelLabel: modelShort };
     runningRef.current = run; setRunning({ projectId: pid, taskId: null });
     setStatusText('阿飞正在思考…'); setToolInfo(null); setLiveAssistantText(''); setStage('chat'); setPlusOpen(false); setModelOpen(false);
     let res;
@@ -291,10 +312,11 @@ export default function Workspace({ user, notify, onOpenCommunity, onProjectsCha
     if (!res || !res.ok) {
       const msg = res?.error || 'Hermes 引擎暂时不可用，请稍后再试。';
       runningRef.current = null; setRunning(null); setStatusText(''); setToolInfo(null);
-      commitAssistant(pid, `⚠️ 哎呀，阿飞现在开不了工：${msg}`, { error: true });
+      commitAssistant(pid, `⚠️ 哎呀，阿飞现在开不了工：${msg}`, { error: true, modelLabel: run.modelLabel || modelShort });
       notify('Hermes 引擎没有成功响应', 'error'); return;
     }
     run.taskId = res.taskId; run.sessionId = res.sessionId || null;
+    run.modelLabel = res.mode === 'deepseek' ? `DeepSeek · ${res.upstreamModel || 'deepseek-chat'}` : 'kaka-local';
     setRunning({ projectId: pid, taskId: res.taskId, sessionId: run.sessionId });
   }
 
@@ -482,14 +504,14 @@ export default function Workspace({ user, notify, onOpenCommunity, onProjectsCha
                     ) : (
                       <div className="km-msg assistant" key={`${m.at || i}-${i}`}>
                         <div className="km-ai-avatar"><Mascot size={34} /></div>
-                        <div className="km-ai-body"><div className="km-ai-name">阿飞 <small>咔咔创客的创意搭档</small></div><div className={`km-bubble ai-bubble ${m.error ? 'is-error' : ''}`}>{m.content}{m.interrupted && <span className="km-interrupted">已停止</span>}</div></div>
+                        <div className="km-ai-body"><div className="km-ai-name">阿飞 <small>{m.modelLabel ? `Hermes Agent · ${m.modelLabel}` : '咔咔创客的创意搭档'}</small></div><div className={`km-bubble ai-bubble ${m.error ? 'is-error' : ''}`}>{m.content}{m.interrupted && <span className="km-interrupted">已停止</span>}</div></div>
                       </div>
                     ))}
                     {runningHere && (
                       <div className="km-msg assistant">
                         <div className="km-ai-avatar"><Mascot size={34} /></div>
                         <div className="km-ai-body">
-                          <div className="km-ai-name">阿飞 <small>Hermes Agent · kaka-local</small></div>
+                          <div className="km-ai-name">阿飞 <small>Hermes Agent · {modelShort}</small></div>
                           {toolBusy && <div className="km-tool-chip"><span className="km-spin" /><Icon name="terminal" size={13} /><span>{toolLabel}</span></div>}
                           <div className="km-bubble ai-bubble streaming">{liveText || statusText || '阿飞正在思考…'}<span className="km-caret" /></div>
                         </div>
@@ -503,7 +525,7 @@ export default function Workspace({ user, notify, onOpenCommunity, onProjectsCha
               <div className="km-composer-wrap">
                 <div className="km-quick-row" aria-label="创作工具">
                   {[['image', '生成图片', '图片'], ['video', '生成视频', '视频'], ['mic', '生成播客', '播客'], ['audio', '生成配音', '配音']].map(([icon, label, kind]) => (
-                    <button type="button" key={label} className="km-tool-btn" onClick={() => notify(`当前是 Hermes 本地演示模型，还没有接入${kind}生成工具；试试让它做网页小作品吧。`, 'info')}><Icon name={icon} size={15} />{label}</button>
+                    <button type="button" key={label} className="km-tool-btn" onClick={() => notify(`当前还没有接入${kind}生成工具；试试让阿飞做网页小作品吧。`, 'info')}><Icon name={icon} size={15} />{label}</button>
                   ))}
                 </div>
                 <div className={`km-composer ${runningHere ? 'is-running' : ''}`}>
@@ -516,8 +538,14 @@ export default function Workspace({ user, notify, onOpenCommunity, onProjectsCha
                   {modelOpen && (
                     <div className="km-pop km-model-pop" role="menu" aria-label="模型">
                       <div className="km-pop-title">Hermes Agent 模型路由</div>
-                      <button type="button" className="active" onClick={() => setModelOpen(false)}><span className="km-model-check"><Icon name="check" size={13} /></span><div><b>kaka-local</b><small>本地演示模型 · 工具调用 write_file</small></div></button>
-                      <div className="km-pop-note">当前为离线演示：模型由 kaka-local 扮演，Agent 循环、工具执行与会话上下文由真实 Hermes Agent 提供。接入在线模型时在 Hermes 配置中更换 model/provider。</div>
+                      {modelOptions.map((m) => {
+                        const selected = m.id === activeModelId;
+                        return <button type="button" key={m.id} className={selected ? 'active' : ''} disabled={runningHere || switchingModel} onClick={() => switchModel(m.id)}>
+                          <span className="km-model-check">{selected && <Icon name="check" size={13} />}</span>
+                          <div><b>{m.label || m.id}</b><small>{m.description || (m.demo ? '本地离线演示模型' : 'DeepSeek 真实模型 · 云端代理转发')}</small></div>
+                        </button>;
+                      })}
+                      <div className="km-pop-note">{activeIsDemo ? '当前是离线演示：模型由 kaka-local 提供，Agent 循环、工具执行与会话上下文由真实 Hermes Agent 驱动，不联网。' : '当前由 Hermes Agent 经咔咔云端网关调用 DeepSeek；API Key 保存在云端，不会下发到本机。切换模型会重启本地网关。'}{engine?.modelCatalogError ? ` ${engine.modelCatalogError}` : ''}</div>
                     </div>
                   )}
                   <textarea ref={textareaRef} id="km-prompt" aria-label="跟阿飞说说你想做什么" rows={1} value={draft} placeholder="跟阿飞说说你想做什么" disabled={runningHere}
@@ -528,7 +556,7 @@ export default function Workspace({ user, notify, onOpenCommunity, onProjectsCha
                     <button type="button" className="km-plus-btn" title="灵感模板" aria-label="灵感模板" onClick={() => { setPlusOpen((v) => !v); setModelOpen(false); }}><Icon name="plus" size={17} /></button>
                     <span className="km-input-hint">{runningHere ? '阿飞正在用 Hermes 处理…' : 'Enter 发送 · Shift + Enter 换行'}</span>
                     <div className="km-composer-right">
-                      <button type="button" className="km-model-btn" aria-label="选择模型" onClick={() => { setModelOpen((v) => !v); setPlusOpen(false); }}><span className="km-model-dot" />Hermes · kaka-local<Icon name="chevronDown" size={13} /></button>
+                      <button type="button" className="km-model-btn" aria-label="选择模型" disabled={runningHere || switchingModel} title={runningHere ? '创作进行中，暂时不能切换模型' : '选择 Hermes 使用的模型'} onClick={() => { setModelOpen((v) => !v); setPlusOpen(false); }}><span className={`km-model-dot ${activeIsDemo ? '' : 'is-real'}`} />{switchingModel ? '正在切换…' : modelShort}<Icon name="chevronDown" size={13} /></button>
                       <button type="button" className="km-tool-icon" title="语音输入（演示环境未接入）" aria-label="语音输入" onClick={() => notify('本地演示环境还没有接入语音识别，先用文字告诉我吧。', 'info')}><Icon name="mic" size={16} /></button>
                       {runningHere ? (
                         <button type="button" className="km-send-btn stop" title="停止生成" aria-label="停止生成" onClick={() => stopActive(false)}><Icon name="stop" size={12} fill="currentColor" /></button>
@@ -538,7 +566,7 @@ export default function Workspace({ user, notify, onOpenCommunity, onProjectsCha
                     </div>
                   </div>
                 </div>
-                <div className="km-composer-foot"><span><i className="km-dot green" />由 Hermes Agent 驱动</span><span>·</span><span>kaka-local 本地演示模型不会联网</span></div>
+                <div className="km-composer-foot"><span><i className="km-dot green" />由 Hermes Agent 驱动</span><span>·</span><span>{modelFooter}</span></div>
               </div>
             </div>
           ) : stage === 'preview' ? (

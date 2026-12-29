@@ -6,6 +6,7 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { openDb, rows, row, run, tx, now, insertRow, addPoints, DATA_DIR, CLOUD_DIR } from './db.js';
 import { hashPassword, randomCode } from './auth.js';
+import { ensureProvider, DEEPSEEK, DEFAULT_BASE_URL } from './ai-provider.js';
 
 const daysFromNow = (d) => new Date(Date.now() + d * 86400000).toISOString().slice(0, 19).replace('T', ' ');
 const svgCover = (title, c1, c2, sub = '咔咔创客 · 示例作品') => {
@@ -16,6 +17,7 @@ const svgCover = (title, c1, c2, sub = '咔咔创客 · 示例作品') => {
 export function seedDatabase(db, cloudDir = CLOUD_DIR) {
   if (Number(row(db, 'SELECT COUNT(*) AS n FROM users').n) > 0) return { seeded: false, message: '数据库已有用户，跳过种子数据' };
   fs.mkdirSync(cloudDir, { recursive: true });
+  ensureProvider(db);
   const accounts = [];
   let out = {};
 
@@ -28,7 +30,7 @@ export function seedDatabase(db, cloudDir = CLOUD_DIR) {
     const settings = {
       'platform.name': '咔咔创客', 'sms.mode': 'dev', 'ai.mode': 'demo', 'billing.points_per_yuan': 100,
       'region.warning_ratio': 0.8, 'seat.warning_ratio': 0.9, 'access.rate_limit_default': 60,
-      'platform.notice': '欢迎使用咔咔创客云端控制台（演示环境：AI 为离线模拟模型，支付为模拟通道）。',
+      'platform.notice': '欢迎使用咔咔创客云端控制台（kaka-chat 已接入 DeepSeek 真实模型；平台管理员填写 API Key 前使用本地演示模型，支付仍为模拟通道）。',
     };
     for (const [k, v] of Object.entries(settings)) insertRow(db, 'platform_settings', { key: k, value_json: JSON.stringify(v), updated_at: t });
     const models = [
@@ -36,6 +38,8 @@ export function seedDatabase(db, cloudDir = CLOUD_DIR) {
       ['kaka-image', 'kaka', 'image', 0, 0, 8, 1, 0], ['kaka-video', 'kaka', 'video', 0, 0, 50, 1, 0], ['kaka-voice', 'kaka', 'audio', 0, 0, 4, 1, 0],
     ];
     for (const [name, provider, modality, ip, op, ppc, en, def] of models) insertRow(db, 'ai_models', { name, provider, base_url: 'mock://kaka-demo', modality, input_price: ip, output_price: op, price_per_call: ppc, currency: 'CNY', enabled: en, is_default: def, created_at: t });
+    // kaka-chat 已从 kaka 模拟模型改为 DeepSeek 真实模型（API Key 由管理员稍后在控制台填写，不在种子中写死）。
+    run(db, "UPDATE ai_models SET provider = ?, base_url = ?, modality = 'chat' WHERE name = 'kaka-chat'", [DEEPSEEK, DEFAULT_BASE_URL]);
     const connectors = [
       ['课程素材库', '官方素材与课件的只读检索连接器（演示占位，默认未启用）。', '内容', 'http', 'https://mcp.example.invalid/course-assets', 0],
       ['课堂计时器', '让 AI 读取课堂剩余时间并提醒老师（演示占位，默认未启用）。', '课堂', 'http', 'https://mcp.example.invalid/timer', 0],
@@ -169,7 +173,7 @@ loop();
     insertRow(db, 'hackathon_settings', { org_id: org1, season: '2026 春季创意黑客松', reward_points: 100, student_entry_enabled: 1, status: 'active', updated_at: t });
     insertRow(db, 'hackathon_submissions', { org_id: org1, user_id: stu1, work_id: w1, title: '会呼吸的小夜灯', status: 'pending', created_at: t });
     insertRow(db, 'inbox_messages', { user_id: o1admin, org_id: org1, title: '欢迎来到咔咔创客机构工作台', body: '林老师你好：\n\n这里可以管理班级、老师与学员账号、积分套餐和学员开通。建议先在「课程中心 → 课程广场」看看官方课与广场课，再到「班级管理」为班级选择今天要上的课时。\n\n祝教学顺利！', kind: 'system', created_at: t });
-    insertRow(db, 'inbox_messages', { user_id: o1admin, org_id: org1, title: '演示环境提示：AI 对话为离线演示模型', body: '当前环境没有接入外部大模型，AI 回复由本地演示模型生成，但积分扣减、课堂次数上限和用量台账都会真实记录。生图返回的是演示占位 SVG；视频生成上游未接通，不会扣除积分。', kind: 'system', read_at: daysFromNow(-1), created_at: daysFromNow(-2) });
+    insertRow(db, 'inbox_messages', { user_id: o1admin, org_id: org1, title: '模型升级提示：kaka-chat 支持 DeepSeek 真实模型', body: '平台已在管理后台接入 DeepSeek。管理员填写并启用 API Key 后，桌面端 kaka-chat 将调用真实模型并照常按 token 记录积分与用量；未配置时回退到本地离线演示模型，回复会明确标注。生图仍为演示占位 SVG，视频生成上游未接通，不会扣除积分。', kind: 'system', read_at: daysFromNow(-1), created_at: daysFromNow(-2) });
 
     // ---------- 师资培训 ----------
     const tr1 = insertRow(db, 'teacher_trainings', { org_id: null, title: 'AI 创意教学法 · 入门', description: '了解如何把 AI 变成课堂里的创意伙伴，而不是答案机器。', cover: svgCover('AI 创意教学法', '#43c6ac', '#1e88e5', '教师培训 · 咔咔创客'), minutes: 90, status: 'published', created_by: adminId, created_at: t });

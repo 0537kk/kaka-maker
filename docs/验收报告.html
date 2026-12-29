@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>咔咔创客 KAKA MAKER · 复刻验收报告（Hermes Agent 真集成 + 自动补全运行环境版）</title>
+<title>咔咔创客 KAKA MAKER · 复刻验收报告（Hermes Agent + 自动补全运行环境 + 原 kaka-chat 接入 DeepSeek 版）</title>
 <style>
 :root{--ink:#1c2340;--muted:#5d6583;--primary:#5141d8;--deep:#171a4f;--line:#e3e6f2;--soft:#f4f3ff}
 *{box-sizing:border-box}
@@ -45,16 +45,82 @@ em{color:#5a5e85}
   blockquote{font-size:9.8pt}
   a{color:#4035b5}
 }
-</style></head><body><article class="page"><h1>咔咔创客 KAKA MAKER · 复刻验收报告（Hermes Agent 真集成 + 自动补全运行环境版）</h1>
+</style></head><body><article class="page"><h1>咔咔创客 KAKA MAKER · 复刻验收报告（Hermes Agent + 自动补全运行环境 + 原 kaka-chat 接入 DeepSeek 版）</h1>
 <blockquote>
-<p>版本：桌面 <strong>1.0.0</strong> / 上游 Hermes Agent <strong>0.18.21</strong> / 运行时 <strong>0.18.21-kaka.2</strong> ｜ 复验日期：<strong>2026-12-28</strong> ｜ 范围：<code>replica/</code>
-本报告结论全部来自<strong>最终重打包后的真实 App 与自动化输出</strong>；截图见 <code>docs/screenshots/</code>，原始日志见 <code>docs/evidence/</code>。模型侧是本地演示模型，不是大模型，这一点在全文明确区分。</p>
+<p>版本：桌面 <strong>1.0.0</strong> / 上游 Hermes Agent <strong>0.18.21</strong> / 运行时 <strong>0.18.21-kaka.2</strong> ｜ 基线复验：<strong>2026-12-28</strong> ｜ DeepSeek 增量：<strong>2026-12-29</strong> ｜ 范围：<code>replica/</code>
+第 0 节为最新增量，其结论优先于第 1–9 节保留的 2026-12-28 运行时基线记录。自动化来自<strong>最终重打包后的真实 App</strong>；截图见 <code>docs/screenshots/</code>，原始日志见 <code>docs/evidence/</code>。KakaMaker 桌面端不内置真实模型 API Key：无 Key/关闭时回退 <code>kaka-local</code> 本地演示；管理员在原 <code>kaka-chat</code> 编辑弹窗自行填写并启用后才走 DeepSeek 真实模型。<strong>本轮改动尚未 commit/push，等待用户验证。</strong></p>
 </blockquote>
+<h2>0. 2026-12-29 增量：kaka-chat → DeepSeek</h2>
+<p><strong>结论：本地实现与自动化验收通过；正式本机库保留用户自行填写的配置，本轮界面与业务同步调整未改动其 Key、用量或余额。</strong></p>
+<ul>
+<li><strong>用户要求</strong>：控制台模型设置把 <code>kaka-chat</code> 改成 DeepSeek，API Key 由用户自己填，相关业务逻辑同步改；验证通过前不上传 GitHub。</li>
+<li><strong>管理后台（用户澄清后的最终布局）</strong>：<code>DeepSeek接入不是在顶部配置</code>，而是直接改原来的 <code>kaka-chat</code> 模型配置：顶部独立接入卡片已彻底移除；模型列表 <code>kaka-chat</code> 一行显示 DeepSeek、Base URL 与实际模型，点击原“编辑”打开“编辑模型 · kaka-chat”，在其中的真实模型配置区填写 API Key（保存后仅末四位）、Base URL、实际模型并沿用开关。原 kaka-chat 的模型标识、单价、默认设置保留；保存配置即同步启用状态并生效。可停用、清除 Key、允许/禁止桌面回退 <code>kaka-local</code>、由服务端测试已保存连接的 <code>{base_url}/models</code>；成功保存/测试的 toast 由统一响应解包后正确显示绿色，不泄露 Key。</li>
+<li><strong>密钥与迁移</strong>：API Key 用 AES-256-GCM（随机 IV+认证标签）加密存 <code>ai_providers</code>；主密钥由 <code>KAKA_AI_ENC_KEY</code>/<code>KAKA_AI_ENC_KEY_FILE</code> 或数据目录 <code>.ai-secret.key</code>（600）派生；密文篡改/换主密钥拒绝解密。通用设置不能写明文 Key 或绕过 <code>ai.mode</code>。旧库幂等迁移只改仍为出厂演示配置的 <code>kaka-chat</code>，保留单价 1/2 与其它模型、账号、作品；<code>ensureProvider()</code> 启动即迁移，不依赖先保存 Key。<strong>初始迁移不内置 Key；本轮重启后正式库仍保留用户已自行填写的非空 Key、启用/激活状态、实际模型与已有用量记录（5 条、余额 3968），没有读取明文、重置或改回默认。</strong></li>
+<li><strong>真实协议与业务</strong>：<code>POST /api/org/ai/chat</code> 在启用 DeepSeek 时走真实非流式调用并返回真实用量/积分；<code>/api/org/ai/hermes/v1/models</code> 与 <code>/hermes/v1/chat/completions</code> 为机构鉴权 OpenAI-compatible 代理，仅放行启用并映射的 <code>kaka-chat</code>，转发 SSE 文本与 tool_calls 增量。Hermes 仍负责系统提示/工具 schema/Agent 循环/<code>write_file</code> 真实落盘。成功结束后按上游 usage（无 usage 时有估算兜底）单次计费，写 <code>usage_records(source=deepseek, model=kaka-chat, upstream_cost)</code> 并同事务扣机构积分；余额预检不足 402 不发上游；上游失败/401/403/429/5xx 返回脱敏错误、不扣分，供应商原文中的 Key 替换 <code>[redacted]</code>。</li>
+<li><strong>桌面端同步（模型按钮仅模型名）</strong>：登录后主进程读取安全 <code>/api/org/ai/runtime-config</code>；启用时 <code>HermesRuntime</code> 不启本地 mock 进程，<code>config.yaml</code> 用 <code>${KAKA_GATEWAY_TOKEN}</code>、云端代理 URL 与外层别名；登录令牌只进子进程 env。安全目录补回实际模型字段 <code>upstream_model</code>，客户端输入框旁模型按钮只读并显示模型名 <code>deepseek-chat</code>（测试夹具配置；正式库则跟随用户所选实际模型），不再显示 <code>Hermes · DeepSeek · …</code> 前缀；演示时只显示 <code>kaka-local</code>。助手气泡、模型菜单和底部计费说明仍如实标注来源；按机构 token 扣分。无 Key/关闭/云端暂时不可达诚实回退演示；回退开关关闭时不提供 <code>kaka-local</code>；创作中拒绝切换，空闲切换实时重启生效。<strong>Key、加密密文、供应商地址均未下发桌面/渲染层/本地配置/日志。</strong></li>
+<li><strong>只做本机、未发布</strong>：工作树内新增 <code>cloud-api/src/ai-provider.js</code>、<code>desktop/scripts/e2e-deepseek.mjs</code>、<code>docs/DeepSeek接入说明.md</code>，改模型 schema/admin/AI/desktop runtime/main/UI/admin UI 等；<strong>没有 commit/push 或上传 GitHub</strong>。私有仓库 <a href="https://github.com/0537kk/kaka-maker">https://github.com/0537kk/kaka-maker</a> 与 Release <code>v1.0.0</code> 仍是 2026-12-28 的 <code>882e3ca</code> 版本。</li>
+</ul>
+<h3>0.1 最新取证明细</h3>
+<table>
+<thead>
+<tr>
+<th>检查</th>
+<th>结果</th>
+<th>关键断言/日志</th>
+</tr>
+</thead>
+<tbody><tr>
+<td><code>npm run test:cloud</code></td>
+<td><strong>19/19 PASS</strong></td>
+<td>加密 secret 不在返回值/密文正确解密/篡改拒绝/换主密钥拒绝；默认迁移、禁用/清除/启停同步校验、OpenAI mock 401/错误脱敏、非流式、流式 tool_calls 分片、余额402不发上游、记账唯一、失败不计费（<code>evidence/deepseek-cloud-unit.log</code>）</td>
+</tr>
+<tr>
+<td><code>npm run e2e:deepseek</code></td>
+<td><strong>21/21 PASS</strong></td>
+<td>后台无独立顶部卡；在原 kaka-chat 编辑弹窗填测试 Key→保存配置（成功 toast）→测试已保存连接（成功 toast、无失败 toast）→打包 App 登录→模型按钮文本严格等于 <code>deepseek-chat</code>→DeepSeek 路由→本地模拟 OpenAI 上游（实际 model=deepseek-chat、stream=true、tools、首轮 system/user、第二轮携带工具结果）→Hermes 写磁盘与预览/回复→两条 usage 各 1200/300 tokens、单价 1/2→各扣 2 分共 4 分、余额 4000→3996；Key 不泄露/不扣失败；<code>evidence/deepseek-e2e.log</code></td>
+</tr>
+<tr>
+<td><code>npm run test:desktop</code></td>
+<td><strong>26/26 PASS</strong></td>
+<td>无 Key 默认演示模式回归：自动补全/下载/贪吃蛇/改色/编辑/发布/撤回/课程/黑客松（<code>evidence/deepseek-hermes-packaged.log</code>）</td>
+</tr>
+<tr>
+<td><code>npm run e2e:runtime</code></td>
+<td><strong>14/14 PASS</strong></td>
+<td>新包仍通过首次下载、缓存复用、关键文件删除修复、离线错误+恢复重试（<code>evidence/deepseek-runtime-recovery.log</code>）</td>
+</tr>
+<tr>
+<td><code>npm run verify:cloud</code></td>
+<td><strong>79/79 PASS（隔离新库）</strong></td>
+<td>新后端只读契约与角色/权限回归。正式库的学员种子口令已不是出厂值（用户验证期间可能自行修改），因此不重置正式账号，改在临时新库以默认种子跑完整契约；正式库保留原样（<code>evidence/deepseek-verify-cloud.log</code>）</td>
+</tr>
+<tr>
+<td><code>npm run test:api</code></td>
+<td><strong>44/44 PASS</strong></td>
+<td>独立临时库业务写路径回归（<code>evidence/deepseek-api-flows.log</code>）</td>
+</tr>
+<tr>
+<td><code>npm run smoke:admin</code></td>
+<td><strong>48/48 PASS</strong></td>
+<td>新管理后台最终构建，真实 Chrome 48 路由冒烟无页面/控制台错误（<code>evidence/deepseek-smoke-admin.log</code>、<code>docs/admin-smoke-report.json</code>）</td>
+</tr>
+<tr>
+<td><code>npm run build:admin</code></td>
+<td><strong>成功</strong></td>
+<td>最终原 kaka-chat 配置弹窗已进 dist；<code>index-w5ADGwIP.css</code> / <code>index-BhrCxKDo.js</code>（<code>evidence/deepseek-admin-build.log</code>）</td>
+</tr>
+<tr>
+<td><code>npm run pack</code>（desktop）</td>
+<td><strong>成功</strong></td>
+<td>最终重打包含新桌面端与更新说明，ad-hoc codesign 校验通过，SHA256SUMS 全部 OK（<code>evidence/deepseek-pack.log</code>）</td>
+</tr>
+</tbody></table>
+<p><strong>验证边界（必须保留）</strong>：自动化用本地 OpenAI-compatible 模拟上游与一次性假 Key，<strong>开发验收没有读取或使用正式库的真实 API Key、没有代用户向官方在线服务发请求、未核对官方实时账单</strong>；正式库中用户自行填写的配置原样保留，在线效果由用户用正式库验证。<code>deepseek-chat</code> 是默认实际模型，正式库已由用户改为其他 DeepSeek 模型时界面按钮跟随该模型名。图片/视频/音频和其它 <code>kaka-code/vision/image/video/voice</code> 仍为演示能力。截图中的 <code>127.0.0.1:8815</code>、<code>****2c1d</code> 为测试夹具；<code>evidence</code> 不含真实密钥。配置与操作详见 <a href="DeepSeek%E6%8E%A5%E5%85%A5%E8%AF%B4%E6%98%8E.md"><code>DeepSeek接入说明.md</code></a>。</p>
 <h2>1. 复验结论</h2>
 <p><strong>通过。</strong> 本轮在上一版“真实 Hermes Agent”基础上完成关键交付改造：<strong>安装包不再内嵌 Python/Hermes，改为启动时自动检查本机运行环境，缺失或损坏则自动从咔咔自营运行时镜像下载、校验、解压、自检并补全，然后才启动真实 Hermes Agent。</strong></p>
 <ul>
 <li>最终 <code>.app</code> 仅约 <strong>233 MB</strong>（Electron/React + bootstrap 脚本），<code>Contents/Resources</code> <strong>没有 <code>engine/</code> 或 <code>runtime/</code></strong>；之前随包约 473 MB。</li>
-<li>运行时归档独立为 <code>releases/runtime-mirror/kaka-hermes-runtime-0.18.21-kaka.2.tar.gz</code>，<strong>76,174,892 B（72.6 MiB）</strong>，含上游 Hermes 核心源、咔咔 overlay、适配后的依赖与 CPython 3.12.13，通过 SHA-256 清单管理版本。</li>
+<li>运行时归档独立为 <code>releases/runtime-mirror/kaka-hermes-runtime-0.18.21-kaka.2.tar.gz</code>，最终为 <strong>76,172,852 B（72.6 MiB）</strong>，含上游 Hermes 核心源、咔咔 overlay、适配后的依赖与 CPython 3.12.13，通过 SHA-256 清单管理版本。</li>
 <li>最终打包 App 在<strong>全新临时用户目录</strong>首次启动：真实显示检查/下载/解压进度 → <code>source=download</code> → 安装到 <code>&lt;userData&gt;/runtime-env</code> → 真正启动 <code>hermes-agent 0.18.21</code> → 登录 → Hermes 工具生成贪吃蛇、改色、编辑、同步发布、社区试玩等全流程通过。</li>
 <li>运行时专项 <strong>14/14</strong>：全新下载安装、二次启动缓存复用（镜像离线仍可启动）、删除关键文件自动重下修复、缓存损坏且镜像不可达时显示错误页、镜像恢复后点「重新检测并修复」<strong>原地修复</strong>并回到 ready。</li>
 <li>主流程桌面 E2E <strong>26/26</strong>、运行时专项 <strong>14/14</strong>、云端单测 <strong>3/3</strong>、旧引擎回归 <strong>4/4</strong>、云端只读契约 <strong>79/79</strong>、云端写路径 <strong>44/44</strong>、后台真实路由冒烟 <strong>48/48</strong>，全部为最后版本实测。</li>
@@ -155,28 +221,28 @@ em{color:#5a5e85}
 </tr>
 <tr>
 <td><code>releases/KakaMaker-1.0.0-mac-arm64.zip</code></td>
-<td>97,800,694 B</td>
-<td><code>5137f7efaa05e973beb5e3d3a1d19aafd411653ff68aa5e7e3529f064d5452da</code></td>
+<td>97,805,095 B</td>
+<td><code>1050555ce50b193c57c5155a4ddb7524197b7435e540637dcf98c9e8580d58b2</code></td>
 </tr>
 <tr>
 <td><code>releases/runtime-mirror/kaka-hermes-runtime-0.18.21-kaka.2.tar.gz</code></td>
-<td>76,174,892 B</td>
-<td><code>aaef05036e6ad361c96bee34febccaf5f69961a68353f222d3246bb806c84054</code></td>
+<td>76,172,852 B</td>
+<td><code>65c0eff8cd25897b151e0d34b7ee02eddb56707ddfa1a67ec2906664018e0a5a</code></td>
 </tr>
 <tr>
 <td><code>releases/runtime-mirror/runtime-manifest.json</code></td>
 <td>2,694 B</td>
-<td><code>8dce6d277fd36ddb6a385c7be34dabde5b7289c4b5e3142efce23b6214a00319</code></td>
+<td><code>80a27287881a8cec036422a354a40fc32a70467489f97fc5e05c411a89048a78</code></td>
 </tr>
 <tr>
 <td><code>releases/update.json</code></td>
-<td>1,280 B</td>
-<td><code>e143bd18110cb914ce82043ba372591e09c398af175c5c30db2dd8345e2a475d</code></td>
+<td>1,674 B</td>
+<td><code>aaad187d5d78d194a729c55085317b6c6078f0a14a5c86a80a9fcddd8ba94b92</code></td>
 </tr>
 <tr>
 <td><code>releases/latest-mac.yml</code></td>
-<td>1,119 B</td>
-<td>zip sha512(base64) <code>Mq5o7/vtbSUsmn054dusDZbekIYAkGnI39Ab/C08J7TgHCqsLBcoDIT4LTrQyi4gGn1sBIzp+XAcQg5vrffb1g==</code>；size 97,800,694</td>
+<td>1,508 B</td>
+<td>SHA-256 <code>1de6889d475e5b908ec7e7263ebbb2b0737e17210bab2c4f0db3dc72e722f12b</code>；zip sha512(base64) <code>uL/93Jvx5F9LGIChqiRyzYS9MdPbZs9bwO1VqHaRO5IVRgbVA/uptgAQe2p8RBDTlvNz1UYwFBz3Eq8gz8Ka6w==</code>；size 97,805,095</td>
 </tr>
 <tr>
 <td>文档</td>
@@ -271,8 +337,8 @@ em{color:#5a5e85}
 </thead>
 <tbody><tr>
 <td><code>npm run test:cloud</code></td>
-<td><strong>3/3 PASS</strong></td>
-<td>密码哈希、积分充值/扣减/台账（<code>evidence/unit-cloud.log</code>）</td>
+<td><strong>19/19 PASS</strong></td>
+<td>密码/积分回归 + DeepSeek 加密、迁移、真实协议/计费/脱敏（<code>evidence/deepseek-cloud-unit.log</code>）</td>
 </tr>
 <tr>
 <td><code>npm run test:engine</code></td>
@@ -297,7 +363,12 @@ em{color:#5a5e85}
 <tr>
 <td><code>npm run test:desktop</code></td>
 <td><strong>26/26 PASS</strong></td>
-<td>最终打包 <code>.app</code>；全新数据 + 临时 API + 本机自营镜像；<code>evidence/e2e-hermes-packaged.log</code></td>
+<td>最终打包 <code>.app</code> 默认无 Key 演示模式；全新数据 + 临时 API + 本机自营镜像；<code>evidence/deepseek-hermes-packaged.log</code></td>
+</tr>
+<tr>
+<td><code>npm run e2e:deepseek</code></td>
+<td><strong>21/21 PASS</strong></td>
+<td>管理后台配置测试 Key → 打包桌面 DeepSeek 代理 → 本地模拟流式 tool_calls → 落盘/预览/积分/不泄露；<code>evidence/deepseek-e2e.log</code></td>
 </tr>
 <tr>
 <td><code>npm run e2e:runtime</code></td>
@@ -361,7 +432,7 @@ em{color:#5a5e85}
 </ol>
 <h2>7. 边界、未实现与设计事实（如实列出）</h2>
 <ul>
-<li><strong>模型不是 LLM</strong>：<code>kaka-local</code> 只按规则处理 7 个模板与换色；不宣称通用编码/推理/在线知识；未接入任何真实大模型 API Key。</li>
+<li><strong>模型两种模式</strong>：基线 <code>kaka-local</code> 只按规则处理 7 个模板与换色；本轮新增可配置真实 DeepSeek（<code>kaka-chat</code>），但本机未写入真实 Key、未做官方在线实测，自动化只验证本地模拟上游。其它模型/模态未接真实供应商。</li>
 <li><strong>镜像仍是本地托管</strong>：<code>releases/runtime-mirror/</code> 是自包含静态资产，<code>cloud-api</code> 的 <code>/runtime/*</code> 真实提供下载；<code>runtime-bootstrap</code> 支持 http/https 多镜像回退，但本次未购买/部署公网 CDN、HTTPS 证书或外部域名。跨机器首启需先把该目录部署到可达镜像，或用 <code>KAKA_RUNTIME_MIRROR</code> 指向自建源；<code>npm start</code> 的 localhost API 只服务本机演示。已有缓存时无镜像也可启动 Hermes。</li>
 <li><strong>下载源信任</strong>：SHA-256 清单随 App 提供，确保下载与清单一致、检测传输损坏/篡改；但本地 ad-hoc 包未公证，外部分发需 Developer ID/公证 + HTTPS 源并保护 manifest 更新链。未宣称生产级代码签名/公证已完成。</li>
 <li><strong>媒体生成</strong>：底部生成图片/视频/播客/配音仅 UI 占位提示；未接供应商、无真实音视频工具调用/扣费。</li>
@@ -378,6 +449,7 @@ open &quot;releases/mac-arm64/咔咔创客.app&quot;   # 首启自动检查/下�
 # 自动化（先确保 releases 为最终构建；桌面 E2E 自带临时 API/用户数据，不污染正式记录）
 npm run test:cloud &amp;&amp; npm run test:engine
 npm run verify:cloud &amp;&amp; npm run test:api &amp;&amp; npm run smoke:admin
+npm run e2e:deepseek             # 最终打包 .app，21/21（本地模拟 DeepSeek 上游，无真实额度）
 npm run test:desktop             # 最终打包 .app，26/26（含首次自动下载安装）
 npm run e2e:runtime              # 运行时检查/缓存/修复/错误重试，14/14
 
@@ -390,7 +462,7 @@ codesign --verify --deep --strict --verbose=2 &quot;releases/mac-arm64/咔咔创
 npm stop &amp;&amp; npm run seed:reset &amp;&amp; npm start
 </code></pre>
 <blockquote>
-<p>测试账号登录可能写 <code>login_logs</code>；所有业务写入验收用临时 SQLite 并自清理。最终正式库已重置为干净种子（2 机构、7 账号、3 套餐、4 课程、2 个已发布社区示例作品、1 个待审黑客松投稿），详见 <code>docs/evidence/seed-final.log</code>。运行时专项与桌面 E2E 的临时用户目录/临时云端均在 <code>/tmp</code>，不写正式库；运行时归档只读托管，不被测试修改。</p>
+<p>测试账号登录可能写 <code>login_logs</code>；所有业务写入验收用临时 SQLite 并自清理。正式演示库保留干净种子数据与原余额；本轮只做幂等迁移并重启服务，没有重置或写入测试 Key：<code>kaka-chat=deepseek</code>、供应商未启用、has_key=0、usage_records=0。运行时专项与 DeepSeek E2E 的临时用户目录/临时云端/模拟上游均在 <code>/tmp</code>，不写正式库；运行时归档只读托管，不被测试修改。</p>
 </blockquote>
-<p><strong>验收人：</strong> 咔咔创客复刻工程（自动化 + 最终包实机截图复核） · <strong>报告生成：</strong> 2026-12-28</p>
+<p><strong>验收人：</strong> 咔咔创客复刻工程（自动化 + 最终包实机截图复核） · <strong>基线报告：</strong> 2026-12-28 ／ <strong>DeepSeek 增量：</strong> 2026-12-29（待用户在线验收）</p>
 </article></body></html>

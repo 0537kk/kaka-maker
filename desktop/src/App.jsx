@@ -64,7 +64,7 @@ function RuntimeSplash({ engine, onRetry }) {
               {b?.attempt > 1 && <span>备用镜像 {b.attempt}</span>}
             </div>
             {b?.rootDir && <div className="km-runtime-path" title="安装位置"><Icon name="folder" size={13} /><span>本机运行环境 · {b.rootDir}</span></div>}
-            {!b && <p className="km-runtime-hint">上游 hermes-agent 网关 · 本地演示模型 kaka-local</p>}
+            {!b && <p className="km-runtime-hint">上游 hermes-agent 网关 · {engine?.mode === 'deepseek' ? `DeepSeek ${engine.upstreamModel || ''} · 云端代理` : '本地演示模型 kaka-local'}</p>}
           </>
         )}
       </div>
@@ -130,8 +130,9 @@ export default function App() {
           return { ...(prev || {}), state: evt.state === 'error' ? 'error' : 'starting', stage: evt.stage, error: evt.error || null, bootstrap: evt };
         });
       } else if (evt.type === 'gateway') {
+        const { type: _gatewayType, ...payload } = evt;
         setEngine((prev) => ({
-          ...(prev || {}), state: evt.state, stage: evt.stage, error: evt.error || null,
+          ...(prev || {}), ...payload, state: evt.state, stage: evt.stage, error: evt.error || null,
           version: evt.version || prev?.version || '0.18.21', model: evt.model || prev?.model || 'kaka-local',
           ready: evt.state === 'ready', bootstrap: prev?.bootstrap || null,
         }));
@@ -176,13 +177,15 @@ export default function App() {
 
   if (booting) return <div className="boot-screen"><div className="boot-glow" /><BrandMark size={64} /><h1>咔咔创客</h1><p><span className="spinner" /> 正在唤醒 Hermes Agent 与你的创意工作台…</p></div>;
   if (fatal) return <div className="boot-screen"><div className="boot-emoji">🛠️</div><h1>启动没有成功</h1><p>{fatal}</p></div>;
-  if (!session) return <><LoginScreen info={info} onLogged={(r) => { setSession({ user: r.user, org: r.org }); setPage('workspace'); }} /><RuntimeSplash engine={engine} onRetry={restartEngine} /></>;
+  if (!session) return <><LoginScreen info={info} onLogged={async (r) => { setSession({ user: r.user, org: r.org }); setPage('workspace'); try { const s = await k.engine.status(); if (s) setEngine(s); } catch { /* tick will refresh */ } }} /><RuntimeSplash engine={engine} onRetry={restartEngine} /></>;
 
   const user = session.user || {};
   const roleLabel = ROLE_LABEL[user.role] || '创客';
   const engineState = engine?.state || (info?.engineOnline ? 'ready' : 'starting');
   const engineText = engineState === 'ready' ? '网关就绪' : engineState === 'error' ? '网关未就绪' : engineState === 'stopping' ? '网关停止中' : '网关启动中…';
   const engineVersion = engine?.version || '—';
+  const modelLabel = engine?.mode === 'deepseek' ? `DeepSeek · ${engine.upstreamModel || 'deepseek-chat'}` : 'kaka-local（本地演示模型）';
+  const modeLabel = engine?.mode === 'deepseek' ? '本机 Hermes Agent · DeepSeek 云端网关' : '本机 Hermes Agent · 离线演示';
   const recent = Array.isArray(projects) ? projects.slice(0, 6) : [];
 
   return (
@@ -241,7 +244,7 @@ export default function App() {
 
         <main className="km-body">
           <div className="km-workspace-holder" style={{ display: page === 'workspace' ? 'flex' : 'none' }}>
-            <Workspace user={user} notify={notify} onOpenCommunity={() => setPage('community')} onProjectsChange={(list, cid) => { setProjects(list); setCurrentId(cid); }} newSessionNonce={newSessionNonce} openRequest={openRequest} />
+            <Workspace user={user} notify={notify} engine={engine} onModelChange={setEngine} onOpenCommunity={() => setPage('community')} onProjectsChange={(list, cid) => { setProjects(list); setCurrentId(cid); }} newSessionNonce={newSessionNonce} openRequest={openRequest} />
           </div>
           {page === 'community' && <div className="km-legacy-page"><Community notify={notify} /></div>}
           {page === 'hackathon' && <div className="km-legacy-page"><Hackathon notify={notify} /></div>}
@@ -259,6 +262,7 @@ export default function App() {
           <span className="km-status-item"><Icon name="shield" size={13} />代理</span>
           <span className="km-status-item"><Icon name="clock" size={13} />排程</span>
           {engineState === 'starting' && engine?.stage && <span className="km-status-stage">{engine.stage}…</span>}
+          {engineState === 'ready' && <span className={`km-status-item km-status-model ${engine?.mode === 'deepseek' ? 'is-real' : ''}`}><Icon name="cpu" size={13} />{engine?.mode === 'deepseek' ? `DeepSeek · ${engine.upstreamModel || 'deepseek-chat'}` : 'kaka-local 演示'}</span>}
         </div>
         <div className="km-status-right">
           <span>#{PAGE_META[page] || '创意工坊'}</span>
@@ -286,15 +290,15 @@ export default function App() {
               <div><small>桌面应用版本</small><b>v{info?.version || '1.0.0'}</b></div>
               <div><small>AI 引擎</small><b>Hermes Agent v{engineVersion} <span className="mono">({info?.engineCommit || '73ebbb3'})</span></b></div>
               <div><small>智能体运行时</small><b>上游 hermes-agent · {engineState === 'ready' ? '网关就绪' : engineState === 'error' ? '未就绪' : '启动中'}</b></div>
-              <div><small>当前模型</small><b>kaka-local（本地演示模型）</b></div>
-              <div><small>运行模式</small><b>本机 Hermes Agent · 离线演示</b></div>
+              <div><small>当前模型</small><b>{modelLabel}</b></div>
+              <div><small>运行模式</small><b>{modeLabel}</b></div>
               <div><small>云端服务地址</small><b className="mono">{info?.apiBase}</b></div>
               <div className="span2"><small>当前账号</small><b>{user.name} · {roleLabel}{session.org?.name ? ` · ${session.org.name}` : ''}</b></div>
               <div className="span2"><small>本机作品目录</small><b className="mono path">{info?.paths?.projects || '—'}</b></div>
             </div>
             <div className="about-engine-note">
               <b><Icon name="cpu" size={14} /> 本机引擎如何工作</b>
-              <p>每次启动时，Electron 主进程先检查本机运行环境，缺失或损坏会自动从咔咔镜像下载并校验；随后启动上游 <span className="mono">hermes-agent</span> WebSocket 网关，通过 JSON-RPC 创建会话、提交提示词、接收流式事件。模型决策与文件写入由 Hermes Agent 的运行时和工具执行。当前接的是运行环境内置的 <span className="mono">kaka-local</span> 本地演示模型（不是在线大模型）。</p>
+              <p>每次启动时，Electron 主进程先检查本机运行环境，缺失或损坏会自动从咔咔镜像下载并校验；随后启动上游 <span className="mono">hermes-agent</span> WebSocket 网关，通过 JSON-RPC 创建会话、提交提示词、接收流式事件。模型决策与文件写入由 Hermes Agent 的运行时和工具执行。{engine?.mode === 'deepseek' ? <>当前经咔咔云端网关调用 <span className="mono">{engine.upstreamModel || 'deepseek-chat'}</span>，API Key 只保存在云端，不会下发到本机页面或写入 Hermes 配置。</> : <>当前尚未启用真实模型，接的是 <span className="mono">kaka-local</span> 本地演示模型（不是在线大模型，不联网）。平台管理员可在管理后台填写 DeepSeek API Key 后启用。</>}</p>
             </div>
             <div className="about-update">
               <div className="about-update-head"><b><Icon name="cloud" size={15} /> 更新源</b><button type="button" className="ghost-btn" onClick={checkUpdate} disabled={updateBusy}>{updateBusy ? '检查中…' : '检查更新'}</button></div>

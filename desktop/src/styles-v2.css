@@ -192,11 +192,20 @@ body { background: #f5f8ff; }
 .km-plus-pop b { font-size: 12.5px; font-weight: 600; color: #293d5d; }
 .km-plus-pop small { font-size: 10.5px; color: #93a4be; line-height: 1.45; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .km-model-pop { right: 34px; width: 328px; }
-.km-model-pop > button { display: flex; align-items: center; gap: 9px; width: 100%; padding: 9px; border: none; border-radius: 10px; background: #f2f7ff; text-align: left; }
-.km-model-check { width: 20px; height: 20px; flex-shrink: 0; display: grid; place-items: center; border-radius: 50%; background: #2566ef; color: #fff; }
+.km-model-pop > button { display: flex; align-items: center; gap: 9px; width: 100%; padding: 9px; margin-bottom: 4px; border: none; border-radius: 10px; background: #f7faff; text-align: left; }
+.km-model-pop > button:hover:not(:disabled) { background: #edf5ff; }
+.km-model-pop > button.active { background: #eef5ff; }
+.km-model-pop > button:disabled { opacity: .72; }
+.km-model-pop > button > div { min-width: 0; }
+.km-model-check { width: 20px; height: 20px; flex-shrink: 0; display: grid; place-items: center; border-radius: 50%; background: transparent; border: 1px solid #d4e0f2; color: #fff; }
+.km-model-pop > button.active .km-model-check { background: #2566ef; border-color: #2566ef; }
 .km-model-pop b { display: block; font-size: 12.5px; color: #263b5d; }
 .km-model-pop small { display: block; margin-top: 1px; font-size: 10.5px; color: #8297b7; }
 .km-pop-note { margin-top: 6px; padding: 8px 6px 2px; border-top: 1px solid #edf2fb; color: #879ab8; font-size: 10.5px; line-height: 1.75; }
+.km-model-dot.is-real { background: #4b7dff; box-shadow: 0 0 0 2.5px rgba(75, 125, 255, .14); }
+.km-model-btn:disabled { opacity: .68; cursor: not-allowed; }
+.km-status-model { color: #53739c; font-weight: 600; }
+.km-status-model.is-real { color: #2864df; }
 
 /* ---------- 中栏：预览 ---------- */
 .km-preview-stage { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; background: #f8faff; }

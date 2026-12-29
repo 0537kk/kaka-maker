@@ -1,10 +1,17 @@
 // 机构 AI 网关：扣减机构积分、记用量、课堂次数上限。
-// 说明：这是可离线运行的“演示模型”实现——不调用任何外部大模型，回复由本地模板生成，
-// 计费/用量/限次/台账均走真实数据库逻辑；替换上游只需在此文件接入实际供应商。
+// 两种聊天通道：
+// 1. `/api/org/ai/chat`：兼容旧前端的模板对话；平台配置并可回退演示时也走离线模板。
+// 2. `/api/org/ai/hermes/v1/*`：OpenAI 兼容代理，把本机 Hermes Agent 的模型请求安全转发到
+//    管理后台配置的真实供应商（DeepSeek）。API Key 只存在云端，Hermes 只拿得到登录令牌。
+// 生图 / 视频 / 配音仍明确是占位实现。
 import crypto from 'node:crypto';
 import { rows, row, run, tx, now, insertRow, addPoints, parseJson } from '../db.js';
 import { guard } from '../auth.js';
 import { HttpError } from '../crud.js';
+import {
+  LOCAL_MODEL_ID, ensureProvider, runtimeConfigForClient, getActiveRuntime, getProviderState,
+  upstreamUrl, upstreamErrorMessage, chargeChatUsage, estimateTokens as roughTokens,
+} from '../ai-provider.js';
 
 const estimateTokens = (s) => Math.max(1, Math.ceil([...String(s ?? '')].length / 2));
 
@@ -48,6 +55,7 @@ function mockSvgImage(prompt) {
 export default async function aiRoutes(app, { db }) {
   const orgAny = guard(db, ['org_admin', 'teacher', 'student']);
   const orgOf = (req) => { if (!req.user.org_id) throw new HttpError(403, '账号未归属机构', 'no_org'); return Number(req.user.org_id); };
+  ensureProvider(db);
 
   const resolveModel = (name, modality) => {
     if (name) {
@@ -76,7 +84,20 @@ export default async function aiRoutes(app, { db }) {
   app.get('/api/org/ai/models', { preHandler: orgAny }, async (req) => {
     orgOf(req);
     const list = rows(db, 'SELECT name, provider, modality, input_price, output_price, price_per_call, currency, enabled, is_default FROM ai_models WHERE enabled = 1 ORDER BY id');
-    return { data: list, mode: 'demo' };
+    const cfg = runtimeConfigForClient(db);
+    return { data: list, mode: cfg.mode, default_model: cfg.default_model, models: cfg.models };
+  });
+
+  // 桌面端拿到的是“能用哪些模型”和本地代理路径，得到的不是 API Key，也不暴露上游 Base URL。
+  app.get('/api/org/ai/runtime-config', { preHandler: orgAny }, async (req) => {
+    orgOf(req);
+    return { data: runtimeConfigForClient(db) };
+  });
+
+  app.get('/api/org/ai/hermes/v1/models', { preHandler: orgAny }, async (req) => {
+    orgOf(req);
+    const cfg = runtimeConfigForClient(db);
+    return { object: 'list', data: cfg.models.map(m => ({ id: m.id, object: 'model', owned_by: m.demo ? 'kaka-local' : m.provider })) };
   });
 
   app.post('/api/org/ai/chat', { preHandler: orgAny }, async (req) => {
@@ -86,9 +107,47 @@ export default async function aiRoutes(app, { db }) {
     if (messages.length > 60) throw new HttpError(400, '对话消息过多', 'too_many_messages');
     const lastUser = [...messages].reverse().find(m => m.role === 'user');
     if (!lastUser) throw new HttpError(400, '缺少用户消息', 'invalid_messages');
-    const model = resolveModel(b.model, 'chat');
+    const cfg = runtimeConfigForClient(db);
+    const requested = String(b.model || cfg.default_model || LOCAL_MODEL_ID);
+    const useReal = cfg.mode === 'deepseek' && cfg.models.some(m => m.id === requested && !m.demo);
+    if (cfg.mode === 'deepseek' && !useReal && !(requested === LOCAL_MODEL_ID && cfg.allow_demo_fallback)) {
+      throw new HttpError(400, cfg.allow_demo_fallback ? '模型不存在或未启用' : '当前未开放离线演示模型，请使用平台配置的 DeepSeek 模型', 'invalid_model');
+    }
     const meeting = b.meeting_id ? checkMeeting(Number(b.meeting_id), req) : null;
     const lesson = meeting ? row(db, 'SELECT title FROM lessons WHERE id = ?', [meeting.lesson_id]) : null;
+    if (useReal) {
+      // 兼容直接调用 /ai/chat 的客户端：以非流式方式请求真实 DeepSeek，并由云端统一扣积分台账。
+      const rt = getActiveRuntime(db);
+      const modelRow = rt.active ? rt.models.find(m => m.name === requested) : null;
+      if (!rt.active || !modelRow) throw new HttpError(503, '真实模型尚未就绪，请联系平台管理员检查配置', 'provider_not_configured');
+      const status = row(db, 'SELECT balance_points FROM orgs WHERE id = ?', [orgId]);
+      const messagesText = messages.map(m => String(m.content || '')).join('\n');
+      const estimatedIn = roughTokens(messagesText);
+      const maxCost = Math.ceil((estimatedIn * 2 / 1000) * Number(modelRow.input_price) + ((Number(b.max_tokens) || Number(b.max_completion_tokens) || 2048) / 1000) * Number(modelRow.output_price));
+      if (Number(status?.balance_points || 0) < Math.max(1, maxCost)) throw new HttpError(402, '机构积分余额不足，请联系机构管理员充值后再试', 'insufficient_points');
+      let resp;
+      try {
+        resp = await fetch(upstreamUrl(rt.baseUrl), {
+          method: 'POST', headers: { Authorization: `Bearer ${rt.apiKey}`, 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: JSON.stringify({ model: rt.upstreamModel, messages: messages.map(m => ({ role: m.role, content: m.content })), stream: false, max_tokens: Number(b.max_tokens) || undefined }),
+          signal: AbortSignal.timeout(120000),
+        });
+      } catch { throw new HttpError(502, '无法连接 DeepSeek 上游，请检查服务器网络和 Base URL', 'upstream_unreachable'); }
+      const rawText = await resp.text();
+      if (!resp.ok) throw new HttpError(resp.status === 429 ? 429 : 502, upstreamErrorMessage(resp.status, rawText, rt.apiKey), 'upstream_error');
+      let payload; try { payload = JSON.parse(rawText); } catch { throw new HttpError(502, 'DeepSeek 返回了无法解析的响应', 'upstream_bad_response'); }
+      const content = payload?.choices?.[0]?.message?.content || '';
+      const input_tokens = Number(payload?.usage?.prompt_tokens || payload?.usage?.input_tokens) || roughTokens(messagesText);
+      const output_tokens = Number(payload?.usage?.completion_tokens || payload?.usage?.output_tokens) || roughTokens(content);
+      let billed;
+      try { billed = chargeChatUsage(db, { orgId, userId: req.user.id, meetingId: meeting?.id ?? null, modelRow, inputTokens: input_tokens, outputTokens: output_tokens, source: 'deepseek', detail: { messages: messages.length, real_provider: 'deepseek', model: requested, upstream_model: rt.upstreamModel } }); }
+      catch (e) { if (e?.code === 'insufficient_points' || e?.statusCode === 402) throw new HttpError(402, '机构积分余额不足，无法完成本次 AI 结算，请联系机构管理员充值', 'insufficient_points'); throw e; }
+      return { data: { reply: { role: 'assistant', content }, model: requested, upstream_model: rt.upstreamModel, usage: { input_tokens, output_tokens, points: billed.points }, balance_points: billed.balance_points, meeting: meeting ? { id: meeting.id, cap_per_student: meeting.cap_per_student } : null, real_provider: 'deepseek', demo_notice: null } };
+    }
+    // 离线演示：kaka-local 是随桌面端运行的本地 mock 模型，不要求存在于云端 ai_models 表。
+    const model = requested === LOCAL_MODEL_ID
+      ? { name: LOCAL_MODEL_ID, input_price: 1, output_price: 2 }
+      : resolveModel(requested, 'chat');
     const reply = mockChatReply(lastUser.content, { lessonTitle: lesson?.title, meetingTitle: meeting?.title });
     const inText = messages.map(m => m.content).join('\n');
     const input_tokens = estimateTokens(inText);
@@ -112,6 +171,110 @@ export default async function aiRoutes(app, { db }) {
         demo_notice: '离线演示模型：回复由本地模板生成，未调用外部大模型',
       },
     };
+  });
+
+  // ---------- Hermes Agent 的真实模型代理（OpenAI Chat Completions 兼容） ----------
+  // Hermes 的 model provider=custom/base_url 指向这里，Authorization 是它登录时拿到的云端令牌。
+  // 上游地址、API Key 和真实供应商的响应细节不离开云端；返回的只包括模型输出与用量。
+  app.post('/api/org/ai/hermes/v1/chat/completions', { preHandler: orgAny }, async (req, reply) => {
+    const orgId = orgOf(req);
+    const body = (req.body && typeof req.body === 'object') ? req.body : {};
+    const rt = getActiveRuntime(db);
+    if (!rt.active) {
+      return reply.code(503).send({ error: { message: rt.reason === 'not_configured' ? '真实模型尚未配置：请平台管理员在管理后台填写 DeepSeek API Key 并启用。' : '真实模型当前不可用，请联系平台管理员检查供应商配置。', type: 'provider_unavailable', code: 'provider_not_configured' } });
+    }
+    const requested = String(body.model || rt.defaultModel);
+    const modelRow = rt.models.find(m => m.name === requested);
+    if (!modelRow) return reply.code(400).send({ error: { message: '模型不存在或未启用', type: 'invalid_request_error', code: 'model_not_found' } });
+    const messages = Array.isArray(body.messages) ? body.messages : null;
+    if (!messages || !messages.length) return reply.code(400).send({ error: { message: 'messages 不能为空', type: 'invalid_request_error', code: 'invalid_messages' } });
+    const bal = row(db, 'SELECT balance_points FROM orgs WHERE id = ?', [orgId]);
+    const maxOut = Math.min(8192, Math.max(1, Number(body.max_tokens || body.max_completion_tokens) || 2048));
+    const inputHint = roughTokens(messages.map(m => typeof m.content === 'string' ? m.content : JSON.stringify(m.content ?? '')).join('\n'));
+    const maxCostCheck = Math.max(1, Math.ceil((inputHint * 2 / 1000) * Number(modelRow.input_price) + (maxOut / 1000) * Number(modelRow.output_price)));
+    if (Number(bal?.balance_points || 0) < maxCostCheck) return reply.code(402).send({ error: { message: '机构积分余额不足，请联系机构管理员充值后再试。', type: 'insufficient_quota', code: 'insufficient_points' } });
+
+    const controller = new AbortController();
+    const upstreamBody = { ...body, model: rt.upstreamModel };
+    const wantsStream = body.stream === true;
+    if (wantsStream) upstreamBody.stream_options = { ...(body.stream_options || {}), include_usage: true };
+    let upstream;
+    try {
+      upstream = await fetch(upstreamUrl(rt.baseUrl), { method: 'POST', headers: { Authorization: `Bearer ${rt.apiKey}`, 'Content-Type': 'application/json', Accept: wantsStream ? 'text/event-stream' : 'application/json' }, body: JSON.stringify(upstreamBody), signal: AbortSignal.any([controller.signal, AbortSignal.timeout(180000)]) });
+    } catch (e) {
+      const message = e?.name === 'TimeoutError' ? '连接 DeepSeek 超时，请稍后再试。' : '无法连接 DeepSeek 上游，请平台管理员检查服务器网络和 Base URL。';
+      return reply.code(502).send({ error: { message, type: 'provider_unreachable', code: 'upstream_unreachable' } });
+    }
+    if (!upstream.ok) {
+      const text = await upstream.text().catch(() => '');
+      const status = upstream.status === 429 ? 429 : 502;
+      return reply.code(status).send({ error: { message: upstreamErrorMessage(upstream.status, text, rt.apiKey), type: 'provider_error', code: 'upstream_error' } });
+    }
+
+    const settle = (inputTokens, outputTokens, extra = {}) => {
+      const inTok = Math.max(1, Math.round(Number(inputTokens) || 0));
+      const outTok = Math.max(0, Math.round(Number(outputTokens) || 0));
+      try {
+        const billed = chargeChatUsage(db, { orgId, userId: req.user.id, modelRow, inputTokens: inTok, outputTokens: outTok, source: 'deepseek', detail: { mode: 'hermes-proxy', real_provider: 'deepseek', model: requested, upstream_model: rt.upstreamModel, ...extra } });
+        req.log.info({ usage_id: billed.usage_id, org_id: orgId, model: requested, input_tokens: inTok, output_tokens: outTok, points: billed.points }, 'deepseek proxy usage settled');
+        return billed;
+      } catch (e) { req.log.error({ err: e, org_id: orgId, model: requested }, 'deepseek proxy usage settlement failed'); return null; }
+    };
+
+    if (!wantsStream) {
+      const text = await upstream.text();
+      let payload; try { payload = JSON.parse(text); } catch { return reply.code(502).send({ error: { message: 'DeepSeek 返回了无法解析的响应。', type: 'provider_bad_response', code: 'upstream_bad_response' } }); }
+      const content = payload?.choices?.[0]?.message?.content || '';
+      const used = payload?.usage || {};
+      const inTok = Number(used.prompt_tokens || used.input_tokens) || inputHint;
+      const outTok = Number(used.completion_tokens || used.output_tokens) || roughTokens(content);
+      const billed = settle(inTok, outTok, { stream: false });
+      if (billed) payload.kaka_usage = { input_tokens: Math.max(1, Math.round(inTok)), output_tokens: Math.max(0, Math.round(outTok)), points: billed.points, balance_points: billed.balance_points };
+      return reply.send(payload);
+    }
+
+    // 流式：原样转发 SSE，同时按行解析 usage 和文本，流结束后统一记账。
+    reply.hijack();
+    const raw = reply.raw;
+    raw.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
+    let aborted = false;
+    raw.on('close', () => { if (!raw.writableFinished) { aborted = true; controller.abort(); } });
+    const decoder = new TextDecoder();
+    let lineBuffer = ''; let usage = null; let textOut = ''; let toolArgs = '';
+    const consumeEvent = (data) => {
+      if (!data || data === '[DONE]') return;
+      try {
+        const obj = JSON.parse(data);
+        if (obj?.usage && typeof obj.usage === 'object') usage = obj.usage;
+        const delta = obj?.choices?.[0]?.delta;
+        if (typeof delta?.content === 'string') textOut += delta.content;
+        if (Array.isArray(delta?.tool_calls)) for (const tc of delta.tool_calls) if (typeof tc?.function?.arguments === 'string') toolArgs += tc.function.arguments;
+      } catch { /* 非 JSON 的保活注释或供应商扩展事件直接忽略 */ }
+    };
+    try {
+      for await (const chunk of upstream.body) {
+        if (aborted) break;
+        raw.write(chunk);
+        lineBuffer += decoder.decode(chunk, { stream: true });
+        let nl;
+        while ((nl = lineBuffer.indexOf('\n')) >= 0) {
+          const line = lineBuffer.slice(0, nl).replace(/\r$/, ''); lineBuffer = lineBuffer.slice(nl + 1);
+          if (line.startsWith('data:')) consumeEvent(line.slice(5).trim());
+        }
+      }
+      lineBuffer += decoder.decode();
+      const tail = lineBuffer.trim(); if (tail.startsWith('data:')) consumeEvent(tail.slice(5).trim());
+    } catch (e) {
+      if (!aborted) { try { raw.write(`data: ${JSON.stringify({ error: { message: 'DeepSeek 流式响应中断，请重试。', type: 'provider_stream_error' } })}\n\n`); } catch { /* 连接已断开 */ } }
+    }
+    try { raw.end(); } catch { /* 已结束 */ }
+    if (!aborted) {
+      const used = usage || {};
+      const inTok = Number(used.prompt_tokens || used.input_tokens) || inputHint;
+      const outTok = Number(used.completion_tokens || used.output_tokens) || roughTokens(textOut + toolArgs);
+      settle(inTok, outTok, { stream: true, tool_call_chars: toolArgs.length });
+    }
+    return reply;
   });
 
   app.post('/api/org/ai/image-generate', { preHandler: orgAny }, async (req) => {

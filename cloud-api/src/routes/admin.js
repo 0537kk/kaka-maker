@@ -3,9 +3,11 @@ import { rows, row, run, tx, now, insertRow, updateRow, parseJson, addPoints } f
 import { guard, hashPassword, publicUser } from '../auth.js';
 import { HttpError, registerCrud, boolInt } from '../crud.js';
 import { payRechargeOrder } from '../billing.js';
+import { publicProviderConfig, saveProviderConfig, testProviderConnection, ensureProvider } from '../ai-provider.js';
 
 export default async function adminRoutes(app, { db }) {
   const admin = guard(db, ['platform_admin']);
+  ensureProvider(db);
 
   // ---------- 机构管理 ----------
   registerCrud(app, db, {
@@ -107,6 +109,12 @@ export default async function adminRoutes(app, { db }) {
     },
   });
 
+  // ---------- 真实大模型供应商（DeepSeek）配置 ----------
+  // API Key 只接受写入；GET 永远只返回是否已配置与末四位提示。
+  app.get('/api/admin/ai-provider', { preHandler: admin }, async () => ({ data: publicProviderConfig(db) }));
+  app.put('/api/admin/ai-provider', { preHandler: admin }, async (req) => ({ data: saveProviderConfig(db, req.body || {}) }));
+  app.post('/api/admin/ai-provider/test', { preHandler: admin }, async (req) => ({ data: await testProviderConnection(db) }));
+
   // ---------- 平台设置（计费系数 / 短信 / 支付模式等） ----------
   app.get('/api/admin/settings', { preHandler: admin }, async () => {
     const out = {};
@@ -117,6 +125,8 @@ export default async function adminRoutes(app, { db }) {
     const body = req.body || {};
     const data = body.settings && typeof body.settings === 'object' ? body.settings : body;
     for (const [k, v] of Object.entries(data)) {
+      // ai.mode 由供应商配置（API Key / 启用状态）决定，禁止从通用设置绕过；密钥类字段也不能落明文。
+      if (k === 'ai.mode' || /(api[_-]?key|secret|token)/i.test(k)) continue;
       run(db, `INSERT INTO platform_settings (key, value_json, updated_at) VALUES (?,?,?) ON CONFLICT(key) DO UPDATE SET value_json=excluded.value_json, updated_at=excluded.updated_at`, [k, JSON.stringify(v), now()]);
     }
     const out = {}; for (const r of rows(db, 'SELECT * FROM platform_settings')) out[r.key] = parseJson(r.value_json, null);

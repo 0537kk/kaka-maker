@@ -11,6 +11,8 @@ import adminRoutes from './routes/admin.js';
 import orgRoutes from './routes/org.js';
 import worksRoutes from './routes/works.js';
 import aiRoutes from './routes/ai.js';
+import { runtimeConfigForClient } from './ai-provider.js';
+import { HttpError } from './crud.js';
 import { registerCourseRoutes } from './routes/courses.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -22,7 +24,7 @@ export function stripSecrets(value) {
   if (value && typeof value === 'object') {
     const out = {};
     for (const [k, v] of Object.entries(value)) {
-      if (k === 'password_hash') continue;
+      if (['password_hash', 'api_key', 'api_key_enc', 'key_enc', 'secret_key', 'private_key'].includes(k)) continue;
       out[k] = stripSecrets(v);
     }
     return out;
@@ -50,14 +52,20 @@ export async function buildApp({ db, cloudDir = CLOUD_DIR, logger = false } = {}
     const status = Number(err.statusCode) || (err.code === 'FST_ERR_CTP_BODY_TOO_LARGE' ? 413 : 500);
     if (status >= 500) req.log?.error?.(err);
     const code = err.code && typeof err.code === 'string' ? err.code : (status === 500 ? 'internal_error' : 'request_error');
-    const message = status >= 500 ? '服务器内部错误' : (err.message || '请求错误');
+    // 只有服务端显式构造的 HttpError 才可在 5xx 时展示其已审计的友好文案；
+    // 其它未知异常（数据库、网络栈等）仍统一折叠，避免泄漏内部信息。
+    const message = status >= 500 && !(err instanceof HttpError) ? '服务器内部错误' : (err.message || '请求错误');
     if (!reply.sent) reply.code(status).send({ error: { message, code } });
   });
   app.setNotFoundHandler((req, reply) => {
     reply.code(404).send({ error: { message: `接口不存在：${req.method} ${req.url}`, code: 'not_found' } });
   });
 
-  app.get('/api/health', async () => ({ ok: true, service: 'kaka-cloud', version: VERSION, time: new Date().toISOString(), ai_mode: 'demo' }));
+  app.get('/api/health', async () => {
+    let aiMode = 'demo';
+    try { aiMode = runtimeConfigForClient(database).mode; } catch { /* 旧库尚未迁移时仍报告离线演示 */ }
+    return { ok: true, service: 'kaka-cloud', version: VERSION, time: new Date().toISOString(), ai_mode: aiMode };
+  });
 
   await app.register(async (instance) => {
     await authRoutes(instance, { db: database });

@@ -18,8 +18,8 @@
   },
   "archive": {
     "file": "kaka-hermes-runtime-0.18.21-kaka.2.tar.gz",
-    "bytes": 76174892,
-    "sha256": "aaef05036e6ad361c96bee34febccaf5f69961a68353f222d3246bb806c84054"
+    "bytes": 76172852,
+    "sha256": "65c0eff8cd25897b151e0d34b7ee02eddb56707ddfa1a67ec2906664018e0a5a"
   },
   "mirrorBases": [
     "http://127.0.0.1:8787/runtime"

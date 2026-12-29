@@ -16,6 +16,7 @@
     "test": "node --test test/*.test.mjs",
     "verify": "node scripts/verify-cloud.mjs",
     "e2e": "node scripts/e2e-hermes.mjs",
+    "e2e:deepseek": "node scripts/e2e-deepseek.mjs",
     "e2e:runtime": "node scripts/e2e-runtime-recovery.mjs",
     "e2e:dev": "cross-env KAKA_E2E_TARGET=dev node scripts/e2e-hermes.mjs"
   },
