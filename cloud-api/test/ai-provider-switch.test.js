@@ -88,7 +88,7 @@ test('供应商模型发现、豆包接入与安全切换（纯 mock 上游）',
     return { status: res.status, text, json };
   }
   async function login(account, password) { const r = await call('/api/auth/login', { method: 'POST', body: { account, password } }); assert.equal(r.status, 200); return r.json; }
-  const admin = await login('13287210621', 'ke123456'); const student = await login('13800000003', 'student123');
+  const admin = await login('13800000099', 'KakaDevOnlyFixture!2026'); const student = await login('13800000003', 'student123');
   const api = (route, method, body) => call(route, { method, token: admin.token, body });
   const usages = () => rows(db, 'SELECT * FROM usage_records ORDER BY id DESC');
 

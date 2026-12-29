@@ -30,7 +30,7 @@ const dataDir = fs.mkdtempSync('/tmp/kaka-e2e-user-');
 const cloudData = fs.mkdtempSync('/tmp/kaka-e2e-cloud-');
 const apiProc = spawn(process.execPath, ['src/server.js'], {
   cwd: CLOUD_DIR,
-  env: { ...process.env, PORT: String(PORT), HOST: '127.0.0.1', KAKA_DATA_DIR: cloudData, KAKA_DB: path.join(cloudData, 'kaka.sqlite') },
+  env: { ...process.env, NODE_ENV:'test', KAKA_DEMO_ACCOUNTS_ENABLED:'false', PORT: String(PORT), HOST: '127.0.0.1', KAKA_DATA_DIR: cloudData, KAKA_DB: path.join(cloudData, 'kaka.sqlite') },
   stdio: ['ignore', 'pipe', 'pipe'],
 });
 let apiLog = '';
@@ -112,8 +112,9 @@ try {
   test('Electron 启动并显示登录页', await page.locator('.login-page').count() === 1, `version=${envInfo.version} packaged=${envInfo.packaged}`);
   test('运行目标与预期一致', envInfo.packaged === packaged);
   await page.waitForTimeout(500); await shot('01-login');
-  await page.locator('.demo-account', { hasText: '小满' }).click();
-  test('演示账号一键填充', (await page.inputValue('#login-account')) === '13800000003');
+  await page.locator('#login-account').fill('13800000003');
+  await page.locator('#login-password').fill('student123');
+  test('显式填写隔离环境合成学员账号', (await page.inputValue('#login-account')) === '13800000003');
   await page.locator('.login-submit').click();
   await page.waitForSelector('.km-workspace', { timeout: 25000 });
 

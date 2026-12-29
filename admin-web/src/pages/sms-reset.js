@@ -4,7 +4,7 @@ export const SEND_SMS='/auth/sms/send';
 export const RESET_PASSWORD='/auth/password/reset';
 const MODES=new Set(['disabled','dev','tencent']);
 const safeSeconds=n=>Number.isSafeInteger(n)&&n>=1&&n<=86400;
-const weak=new Set(['123456','1234567890','0123456789','password123','qwerty12345','kaka123456','org123456','teacher123','student123','ke123456']);
+const weak=new Set(['123456','1234567890','0123456789','password123','qwerty12345','kaka123456','org123456','teacher123','student123','KakaDevOnlyFixture!2026'].map(v=>v.toLowerCase()));
 export const validResetPhone=phone=>typeof phone==='string'&&/^1\d{10}$/.test(phone.trim());
 export const validResetCode=code=>typeof code==='string'&&/^\d{6}$/.test(code);
 export const explicitlyDev=s=>s?.mode==='dev'&&s.development===true;

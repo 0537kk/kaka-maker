@@ -7,6 +7,7 @@ import net from 'node:net';
 import {isBuiltin} from 'node:module';
 import {fileURLToPath} from 'node:url';
 import {trustedProxyConfig} from '../src/ops-config.js';
+import {isUnsafeProductionPassword} from '../src/demo-credentials.js';
 
 const rootDefault=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..');
 const DEV_SECRET='kaka-dev-secret-change-in-production';
@@ -70,7 +71,7 @@ function bootstrapOk(env){
  const phone=env.KAKA_BOOTSTRAP_ADMIN_PHONE,password=env.KAKA_BOOTSTRAP_ADMIN_PASSWORD,name=env.KAKA_BOOTSTRAP_ADMIN_NAME;
  return typeof phone==='string'&&/^1\d{10}$/.test(phone)&&typeof password==='string'&&password.length>=12&&password.length<=128&&
   /[A-Za-z]/.test(password)&&/\d/.test(password)&&/[^A-Za-z0-9\s]/.test(password)&&password.trim()===password&&!unsafeText.test(password)&&
-  !/^(?:password|weak[-_ ]?password|qwerty|admin[-_ ]?password|123456|kaka123456)/i.test(password)&&!placeholder.test(password)&&new Set(password).size>=8&&!password.includes(phone)&&
+  !/^(?:password|weak[-_ ]?password|qwerty|admin[-_ ]?password|123456|kaka123456)/i.test(password)&&!placeholder.test(password)&&!isUnsafeProductionPassword(password)&&new Set(password).size>=8&&!password.includes(phone)&&
   password!==env.KAKA_JWT_SECRET&&(name===undefined||typeof name==='string'&&name.trim().length>0&&name.trim().length<=100&&!unsafeText.test(name));
 }
 function aiFileValid(info){

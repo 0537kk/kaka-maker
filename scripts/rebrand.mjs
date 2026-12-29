@@ -166,6 +166,7 @@ const localOrigin=v=>'http://'+(localHost(v)==='::1'?'[::1]':'127.0.0.1')+':'+v.
 function generatedStart(v){
  const config={host:localHost(v),port:v.devPort,brand:{schema:1,slug:v.brand.slug,product_id:v.brand.product_id}};
  const body=String.raw`
+if(process.env.NODE_ENV!=='development'&&process.env.NODE_ENV!=='test'){console.error('start_environment_forbidden: 仅显式 NODE_ENV=development 或 test 才可启动白标本地开发服务。');process.exit(1);}
 const root=fs.realpathSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..')),cloud=path.join(root,'cloud-api'),data=path.join(cloud,'data'),host=config.host,port=Number(process.env.PORT||config.port);
 const identity=path.join(data,'.white-label-cloud-identity.json'),expected=JSON.stringify(config.brand)+'\n';
 const same=(a,b)=>process.platform==='win32'?a.toLowerCase()===b.toLowerCase():a===b;
@@ -209,7 +210,7 @@ try{await new Promise((resolve,reject)=>{probe.once('error',reject);probe.listen
 catch{console.error('port_in_use: 端口已被占用；拒绝复用其他服务。');process.exit(1);}
 try{verifyData(true);}catch(e){console.error(e.code==='cloud_data_identity_unknown'?'cloud_data_identity_unknown: 不读取未核验归属的现有数据。':'cloud_data_path_invalid: 拒绝外部或链接数据。');process.exit(1);}
 const env={};for(const k of ['PATH','Path','HOME','USERPROFILE','SystemRoot','WINDIR','TEMP','TMP','TMPDIR','LANG','LC_ALL'])if(process.env[k]!==undefined)env[k]=process.env[k];
-Object.assign(env,{NODE_ENV:'development',HOST:host,PORT:String(port),KAKA_DATA_DIR:data,KAKA_DB:path.join(data,'kaka.sqlite'),KAKA_JWT_SECRET:crypto.randomBytes(48).toString('hex'),KAKA_TRUST_PROXY:'false',KAKA_SMS_MODE:'disabled',KAKA_PAYMENT_MODE:'disabled',KAKA_WXPAY_REFUNDS_ENABLED:'false',KAKA_GUARDIAN_ENABLED:'false'});
+Object.assign(env,{NODE_ENV:'development',HOST:host,PORT:String(port),KAKA_DATA_DIR:data,KAKA_DB:path.join(data,'kaka.sqlite'),KAKA_JWT_SECRET:crypto.randomBytes(48).toString('hex'),KAKA_TRUST_PROXY:'false',KAKA_SMS_MODE:'disabled',KAKA_PAYMENT_MODE:'disabled',KAKA_WXPAY_REFUNDS_ENABLED:'false',KAKA_GUARDIAN_ENABLED:'false',KAKA_DEMO_ACCOUNTS_ENABLED:'false'});
 const child=spawnSync(process.execPath,['src/server.js'],{cwd:cloud,env,stdio:'inherit',shell:false});process.exitCode=child.status??1;
 `;
  return Buffer.from("#!/usr/bin/env node\n// Foreground local development only. Reject unknown or linked data and never reuse another service.\n"+
@@ -289,7 +290,7 @@ function info(v){
   +'产品标识：'+b.product_id+'；品牌 slug：'+b.slug+'；默认 API：'+b.api_base+'；本地独立开发端口：'+v.devPort+'。\n\n'
   +(v.isDefault?'注意：这是原品牌身份的源码副本，并非独立白标身份；不要误用原桌面数据目录或现有服务器。':'本副本是独立品牌身份，不会迁移原品牌的账号、作品、数据库、授权或凭据。')+'\n\n'
   +'按审核后的 Git 暂存索引生成，未暂存及未跟踪内容不复制；生成过程未安装依赖、构建、启动、播种数据库、签名或发布。源码中的合成演示账号仅用于隔离开发，正式环境须独立初始化。\n\n'
-  +'部署必须单独配置数据目录、服务账号、认证密钥、模型/短信/支付等真实凭据、HTTPS 域名和独立端口。切勿将本品牌连接到原品牌数据库或正式服务。显式 API 地址由操作者负责验证。本机开发启动只监听回环、拒绝占用端口、不复用健康实例，且以前台方式运行。\n\n'
+  +'部署必须单独配置数据目录、服务账号、认证密钥、模型/短信/支付等真实凭据、HTTPS 域名和独立端口。切勿将本品牌连接到原品牌数据库或正式服务。显式 API 地址由操作者负责验证。本机开发启动须显式 NODE_ENV=development 或 test，仅监听回环、拒绝占用端口、不复用健康实例，且以前台方式运行；白标不显示快捷演示登录。\n\n'
   +'Windows 打包前在本副本内建立独立本地 Git 仓库并审核暂存所有必要源文件；生成清单仅用于完整性核对，不替代 Git 索引。不能据此宣称 Windows 实机打包或生产签名通过。\n\n'
   +'图标仅在显式提供并通过容器检查时复制；无新图标时跳过系统图标，不继承原品牌图标。未复制旧运行时发布物、更新地址与公钥、正式数据、证据截图或日志。生成器只支持 macOS/Linux 原子目录发布。\n\n'
   +'保留上游 Hermes Agent 源码与许可证（engine/LICENSE）、原 fork 元数据和必要技术兼容标识。已生成 white-label/manifest.json（所有输出文件除清单自身的路径、字节数和 SHA-256）。\n';
@@ -298,7 +299,7 @@ function readme(v,docs){
  return '# '+v.brand.product_name+'（'+v.brand.name_en+'）\n\n这是独立源码副本，基础工程的历史验收不代表本品牌实际生产验收。请先阅读 [白标说明](WHITE-LABEL-INFO.md)。\n\n'
   +'## 本地开发\n\n使用 Node 22+ 和本地独立 CPython/Hermes 环境。依赖使用各子目录已有 lockfile：\n\n'
   +'    npm --prefix cloud-api ci\n    npm --prefix admin-web ci\n    npm --prefix desktop ci\n    npm run build:admin\n    npm run build:desktop\n\n'
-  +'仅在确认独立数据目录和开发端口后执行 npm start（前台本地演示，Ctrl+C 停止）。默认开发端口 '+v.devPort+'。生成时没有启动服务或创建数据库。\n\n'
+  +'仅在确认独立数据目录和开发端口后启动本地演示（macOS/Linux: NODE_ENV=development npm start；Windows PowerShell: $env:NODE_ENV="development"; npm start；前台 Ctrl+C 停止）。默认开发端口 '+v.devPort+'。生成时没有启动服务或创建数据库。\n\n'
   +'## 操作与安全文档\n\n'+docs.map(f=>'- ['+path.posix.basename(f).replace(/\.md$/,'')+']('+encodeURI(f)+')').join('\n')
   +'\n\n正式部署、实际签名、真实供应商和微信等渠道须分别由本品牌运营者独立配置和验证。\n';
 }

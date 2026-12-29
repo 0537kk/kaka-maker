@@ -58,6 +58,10 @@ test('only a distinct explicit new deployment flag and valid strong bootstrap in
  assert.equal(f.check({KAKA_BOOTSTRAP_ADMIN_PHONE:phone,KAKA_BOOTSTRAP_ADMIN_PASSWORD:password}).ok,false);
  for(const over of [{},{KAKA_BOOTSTRAP_ADMIN_PHONE:phone,KAKA_BOOTSTRAP_ADMIN_PASSWORD:'weak-password-1'},{KAKA_BOOTSTRAP_ADMIN_PHONE:'invalid',KAKA_BOOTSTRAP_ADMIN_PASSWORD:password},{KAKA_BOOTSTRAP_ADMIN_PHONE:phone,KAKA_BOOTSTRAP_ADMIN_PASSWORD:'123456789012'},{KAKA_BOOTSTRAP_ADMIN_PHONE:phone,KAKA_BOOTSTRAP_ADMIN_PASSWORD:'Password123!'}])
    assert.equal(f.check(over,{allowInitialBootstrap:true}).ok,false);
+ for(const demo of ['KakaDevOnlyFixture!2026','KAKADEVONLYFIXTURE!2026','WhiteLabelDemoOnly123','whitelabeldemoonly123']){
+  const rejected=f.check({KAKA_BOOTSTRAP_ADMIN_PHONE:phone,KAKA_BOOTSTRAP_ADMIN_PASSWORD:demo},{allowInitialBootstrap:true});
+  assert.equal(rejected.ok,false);assert.ok(codes(rejected).has('bootstrap_invalid'));assertNoSensitive(rejected,[phone,demo]);
+ }
  const good=f.check({KAKA_BOOTSTRAP_ADMIN_PHONE:phone,KAKA_BOOTSTRAP_ADMIN_PASSWORD:password},{allowInitialBootstrap:true});assert.equal(good.ok,true);assert.ok(codes(good).has('initial_bootstrap_confirmed'));assertNoSensitive(good,[phone,password,f.data]);
  assert.equal(fs.existsSync(f.db),false);assert.deepEqual(fs.readdirSync(f.data),[]);
  fs.writeFileSync(f.db,Buffer.alloc(0),{mode:0o600});assert.equal(f.check({KAKA_BOOTSTRAP_ADMIN_PHONE:phone,KAKA_BOOTSTRAP_ADMIN_PASSWORD:password},{allowInitialBootstrap:true}).ok,false);

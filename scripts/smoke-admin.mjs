@@ -5,6 +5,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import fs from 'node:fs';
+import {readDemoStatus} from '../admin-web/src/pages/demo-status.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -12,6 +13,11 @@ const require = createRequire(import.meta.url);
 const { chromium } = require(path.join(ROOT, 'admin-web/node_modules/playwright-core'));
 const BASE = (process.env.KAKA_API_BASE || 'http://127.0.0.1:8787').replace(/\/$/, '');
 const CHROME = process.env.KAKA_CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
+// This smoke is for an explicitly enabled local synthetic service, never a
+// remote/production admin account (even if the remote URL is HTTPS).
+const local=new URL(BASE);
+if(local.origin!==BASE||!['localhost','127.0.0.1','[::1]'].includes(local.hostname)||!['http:','https:'].includes(local.protocol))throw Error('冒烟脚本仅允许隔离本机合成服务。');
+if(!await readDemoStatus({href:BASE+'/login'},(relative,options)=>fetch(BASE+relative,options)))throw Error('本机服务未明确启用合成演示账号，已停止冒烟。');
 const SHOTS = process.env.KAKA_SHOTS_DIR || '';
 if (SHOTS) fs.mkdirSync(SHOTS, { recursive: true });
 
@@ -21,7 +27,7 @@ const ADMIN_ROUTES = ['/admin', '/admin/orgs', '/admin/orgs/1', '/admin/org-regi
 const report = { base: BASE, started_at: new Date().toISOString(), accounts: [], problems: [], routes: [] };
 const browser = await chromium.launch({ executablePath: CHROME, headless: true, args: ['--no-sandbox'] });
 try {
-  for (const [role, demoIndex, routes] of [['org_admin', 1, ORG_ROUTES], ['platform_admin', 0, ADMIN_ROUTES]]) {
+  for (const [role, fixture, routes] of [['org_admin',['13800000001','org123456'],ORG_ROUTES],['platform_admin',['13800000000','kaka123456'],ADMIN_ROUTES]]) {
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, locale: 'zh-CN' });
     const page = await ctx.newPage();
     const errors = [];
@@ -30,8 +36,8 @@ try {
     page.on('console', (m) => { if (m.type() === 'error') errors.push(`[${current}] console: ${m.text()}`); });
     page.on('response', (res) => { if (res.status() >= 400 && !res.url().includes('/api/auth/me')) errors.push(`[${current}] HTTP ${res.status()} ${res.url()}`); });
     await page.goto(`${BASE}/login`, { waitUntil: 'domcontentloaded' });
-    await page.waitForSelector('.demo-acc', { timeout: 15000 });
-    await page.locator('.demo-acc').nth(demoIndex).click();
+    await page.locator('input[placeholder="请输入手机号"]').fill(fixture[0],{timeout:15000});
+    await page.locator('input[type=password]').fill(fixture[1]);
     await page.locator('button[type="submit"]').click();
     await page.waitForURL(role === 'org_admin' ? /\/org$/ : /\/admin$/, { timeout: 15000 });
     await page.waitForSelector('.page', { timeout: 6000 }).catch(() => {});

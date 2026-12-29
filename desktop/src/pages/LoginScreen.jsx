@@ -1,5 +1,6 @@
 import {brand,brandText,isDefaultBrand} from '../brand.mjs';
-import React, { useState } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import {localDemoEligible,verifiedDemoStatus} from '../demo-visibility.mjs';
 import { BrandMark, Icon } from '../components/Icons.jsx';
 import { k } from '../cloud.js';
 import PasswordRecovery from './PasswordRecovery.jsx';
@@ -17,13 +18,45 @@ export default function LoginScreen({ info, onLogged, notice }) {
   const [busy, setBusy] = useState(false);
   const [show, setShow] = useState(false);
   const [recover,setRecover]=useState(false);
+  const [demoEnabled,setDemoEnabled]=useState(false);
+  const demoSeq=useRef(0),mounted=useRef(false),inputRevision=useRef(0),demoFill=useRef(null);
+  const demoEligible=localDemoEligible(info,isDefaultBrand)&&!recover;
+  function clearAutoFill(){
+    if(demoFill.current){demoFill.current=null;++inputRevision.current;setAccount('');setPassword('');}
+  }
+  const refreshDemo=useCallback(async()=>{
+    const n=++demoSeq.current;setDemoEnabled(false);
+    if(!demoEligible){clearAutoFill();return false;}
+    let enabled=false;
+    try{enabled=verifiedDemoStatus(await k?.auth?.demoStatus?.());}catch{}
+    if(!mounted.current||n!==demoSeq.current)return false;
+    setDemoEnabled(enabled);if(!enabled)clearAutoFill();return enabled;
+  },[demoEligible]);
+  useEffect(()=>{
+    mounted.current=true;
+    const refresh=()=>void refreshDemo();refresh();
+    window.addEventListener('focus',refresh);
+    return()=>{mounted.current=false;++demoSeq.current;window.removeEventListener('focus',refresh);};
+  },[refreshDemo]);
+  function manualEdit(set,value){++inputRevision.current;demoFill.current=null;set(value);}
+  async function pickDemo(d){
+    if(!demoEnabled||busy||recover)return;
+    const edit=++inputRevision.current;
+    if(!await refreshDemo()||!mounted.current||edit!==inputRevision.current)return;
+    demoFill.current={account:d.account,password:d.password};
+    setAccount(d.account);setPassword(d.password);setError('');
+  }
+
 
   async function submit(e) {
     if (e) e.preventDefault();
     if (busy||recover) return;
     if (!account.trim() || !password) { setError('先输入账号和密码哦'); return; }
-    setBusy(true); setError('');
+    const submittedRevision=++inputRevision.current;setBusy(true); setError('');
     try {
+      if(demoFill.current?.account===account&&demoFill.current?.password===password){
+        if(!await refreshDemo()||!mounted.current||submittedRevision!==inputRevision.current){setError('演示账号当前未启用，请输入已分配的账号。');return;}
+      }
       const res = await k.auth.login({ account: account.trim(), password });
       if (!res.ok) { setError(res.error?.message || '登录失败，请稍后再试'); return; }
       onLogged(res);
@@ -78,7 +111,7 @@ export default function LoginScreen({ info, onLogged, notice }) {
           <div><span className="pt-icon">⚡</span><b>本机就能跑</b><small>断网也能继续创作</small></div>
           <div><span className="pt-icon">🚀</span><b>作品上云、进社区</b><small>和同学分享你的灵感</small></div>
         </div>
-        <div className="login-foot">© 2026 {brand.product_name} · {brand.name_en}{isDefaultBrand?' · 本地演示环境':''} · 不提供站外分享</div>
+        <div className="login-foot">© 2026 {brand.product_name} · {brand.name_en}{demoEnabled?' · 本地开发演示环境':''} · 不提供站外分享</div>
       </section>
 
       <section className="login-side">
@@ -96,32 +129,32 @@ export default function LoginScreen({ info, onLogged, notice }) {
             <label className="field-label" htmlFor="login-account">账号（手机号）</label>
             <div className="input-shell">
               <Icon name="users" size={17} />
-              <input id="login-account" name="account" value={account} onChange={(e) => setAccount(e.target.value)} placeholder="请输入机构或老师给你的账号" inputMode="numeric" autoFocus />
+              <input id="login-account" name="account" value={account} onChange={(e) => manualEdit(setAccount,e.target.value)} placeholder="请输入机构或老师给你的账号" inputMode="numeric" autoFocus />
             </div>
             <label className="field-label" htmlFor="login-password">密码</label>
             <div className="input-shell">
               <Icon name="lock" size={17} />
-              <input id="login-password" name="password" type={show ? 'text' : 'password'} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="请输入密码" />
+              <input id="login-password" name="password" type={show ? 'text' : 'password'} value={password} onChange={(e) => manualEdit(setPassword,e.target.value)} placeholder="请输入密码" />
               <button type="button" className="link-btn" onClick={() => setShow((v) => !v)}>{show ? '隐藏' : '显示'}</button>
             </div>
-            <div className="login-forgot-row"><button type="button" className="link-btn" disabled={busy} onClick={()=>{setPassword('');setShow(false);setError('');setRecover(true);}}>忘记密码？</button></div>
+            <div className="login-forgot-row"><button type="button" className="link-btn" disabled={busy} onClick={()=>{++inputRevision.current;demoFill.current=null;setPassword('');setShow(false);setError('');setRecover(true);}}>忘记密码？</button></div>
             {(error||notice) && <div className="form-error" role="alert"><Icon name="alert" size={15} /> {error||notice}</div>}
             <button type="submit" className="primary-btn login-submit" disabled={busy}>
               {busy ? <><span className="spinner" /> 正在登录…</> : <>进入我的创意工作台 <Icon name="arrowRight" size={17} /></>}
             </button>
           </form>
 
-          {isDefaultBrand&&<div className="demo-box">
+          {demoEnabled&&<div className="demo-box">
             <div className="demo-box-title"><span>演示账号</span><small>点一下就能填入 · 首次体验推荐「小满」</small></div>
             <div className="demo-list">
               {DEMO_ACCOUNTS.map((d) => (
-                <button key={d.account} type="button" className={`demo-account ${d.tint}`} onClick={() => { setAccount(d.account); setPassword(d.password); setError(''); }}>
+                <button key={d.account} type="button" className={`demo-account ${d.tint}`} disabled={busy} onClick={()=>void pickDemo(d)}>
                   <span className="demo-avatar">{d.label.slice(0, 1)}</span>
                   <span><b>{d.label}</b><small>{d.account}</small></span>
                 </button>
               ))}
             </div>
-            <p className="demo-hint"><Icon name="info" size={13} /> 这是离线演示环境的测试账号，数据只保存在本机云端服务里。</p>
+            <p className="demo-hint"><Icon name="info" size={13} /> 本地开发服务明确启用了合成测试账号；禁止用于生产或真实资料。</p>
           </div>}
           </>}
         </div>

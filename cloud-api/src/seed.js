@@ -1,5 +1,6 @@
 // 演示种子数据（全部为本项目原创示例，不取自原站真实内容）。
-// 用法：node src/seed.js [--force]   force 会先删除数据库与云端作品目录再重建。
+// 仅显式 NODE_ENV=development/test 的本地演示环境：node src/seed.js [--force]。
+// --force 会删除指定开发数据库与云端作品目录，再重建合成演示数据。
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -15,6 +16,8 @@ const svgCover = (title, c1, c2, sub = '咔咔创客 · 示例作品') => {
 };
 
 export function seedDatabase(db, cloudDir = CLOUD_DIR) {
+  // Check before *any* read or write, even when a database already has users.
+  if (process.env.NODE_ENV==='production') throw Object.assign(Error('生产环境禁止导入演示种子数据'),{code:'seed_production_forbidden'});
   if (Number(row(db, 'SELECT COUNT(*) AS n FROM users').n) > 0) return { seeded: false, message: '数据库已有用户，跳过种子数据' };
   fs.mkdirSync(cloudDir, { recursive: true });
   ensureProvider(db,{createCode:false});
@@ -68,9 +71,9 @@ export function seedDatabase(db, cloudDir = CLOUD_DIR) {
     accounts.push({ role: '学员', phone: '13800000003', password: 'student123', org: '咔咔创客演示机构' }, { role: '学员', phone: '13800000004', password: 'student123', org: '咔咔创客演示机构' });
     insertRow(db, 'users', { phone: '13800000010', name: '周主任（机构管理员）', role: 'org_admin', org_id: org2, status: 'active', password_hash: hashPassword('org123456'), created_at: t });
     accounts.push({ role: '机构管理员', phone: '13800000010', password: 'org123456', org: '滨江少年创客中心' });
-    // 复刻要求：13287210621 作为自建系统的平台超级管理员（本地 seed，scrypt 哈希，不连接原站）。
-    insertRow(db, 'users', { phone: '13287210621', name: '平台超级管理员', role: 'platform_admin', org_id: null, status: 'active', password_hash: hashPassword('ke123456'), created_at: t });
-    accounts.push({ role: '平台超级管理员', phone: '13287210621', password: 'ke123456' });
+    // 额外合成开发测试总管理员，不对应真实个人；正式环境禁止使用固定演示密码。
+    insertRow(db, 'users', { phone: '13800000099', name: '平台超级管理员', role: 'platform_admin', org_id: null, status: 'active', password_hash: hashPassword('KakaDevOnlyFixture!2026'), created_at: t });
+    accounts.push({ role: '平台超级管理员', phone: '13800000099', password: 'KakaDevOnlyFixture!2026' });
 
     // 初始积分台账
     addPoints(db, org1, { userId: o1admin, kind: 'initial_grant', points: 3000, note: '演示机构初始积分（seed）' });
@@ -204,20 +207,32 @@ loop();
   return { seeded: true, accounts, ids: out };
 }
 
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
-if (isMain) {
-  const force = process.argv.includes('--force');
-  const dbPath = process.env.KAKA_DB || path.join(DATA_DIR, 'kaka.sqlite');
-  if (force) {
-    for (const suffix of ['', '-wal', '-shm']) { try { fs.rmSync(dbPath + suffix, { force: true }); } catch {} }
-    try { fs.rmSync(CLOUD_DIR, { recursive: true, force: true }); } catch {}
+// Resolve only the entrypoint itself; no database/data path is opened until the
+// explicitly allowed mode and exact CLI arguments have been checked.
+let isMain=false;
+try{isMain=Boolean(process.argv[1]&&fs.realpathSync(process.argv[1])===fileURLToPath(import.meta.url));}catch{}
+if(isMain){
+  const args=process.argv.slice(2);
+  if(!['development','test'].includes(process.env.NODE_ENV)){
+    console.error('seed_environment_forbidden: 仅显式 NODE_ENV=development 或 test 可执行演示数据初始化。');
+    process.exitCode=1;
+  }else if(args.length>1||(args.length===1&&args[0]!=='--force')){
+    console.error('seed_invalid_arguments: 仅支持无参数或显式 --force。');
+    process.exitCode=1;
+  }else{
+    const dbPath=process.env.KAKA_DB||path.join(DATA_DIR,'kaka.sqlite');
+    let db;
+    try{
+      if(args[0]==='--force'){
+        for(const suffix of ['','-wal','-shm'])fs.rmSync(dbPath+suffix,{force:true});
+        fs.rmSync(CLOUD_DIR,{recursive:true,force:true});
+      }
+      db=openDb(dbPath);
+      const res=seedDatabase(db,CLOUD_DIR);
+      console.log(res.seeded?'演示数据已写入（仅开发/测试；不输出账号和口令）。':res.message);
+    }catch{
+      console.error('seed_failed: 演示数据初始化失败，请核查指定的本地开发数据目录。');
+      process.exitCode=1;
+    }finally{db?.close();}
   }
-  const db = openDb(dbPath);
-  const res = seedDatabase(db, CLOUD_DIR);
-  if (res.seeded) {
-    console.log('咔咔创客演示数据已写入：', dbPath);
-    console.log('演示账号：');
-    for (const a of res.accounts) console.log(`  ${a.role.padEnd(8, ' ')} ${a.phone} / ${a.password}  ${a.org || ''}`);
-  } else console.log(res.message);
-  db.close();
 }

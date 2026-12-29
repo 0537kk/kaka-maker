@@ -4,11 +4,16 @@ import { guard, hashPassword, verifyPassword, signToken, publicUser, randomCode,
 import { HttpError } from '../crud.js';
 import { identityError, auditAction } from '../permissions.js';
 import { registerSmsRoutes } from './sms.js';
+import { demoAccountsEnabled } from '../demo-credentials.js';
 
 const failures = new Map();
 
 
 export default async function authRoutes(app, { db }) {
+  app.get('/api/auth/demo-status',async (_req,reply)=>{
+    reply.header('Cache-Control','no-store, max-age=0');
+    return {data:{enabled:demoAccountsEnabled()}};
+  });
   app.post('/api/auth/login', async (req, reply) => {
     const { account, password } = req.body || {};
     const phone = String(account || '').trim();
@@ -24,7 +29,7 @@ export default async function authRoutes(app, { db }) {
       run(db, 'INSERT INTO login_logs (user_id, phone, role, org_id, ip, ua, result, reason, created_at) VALUES (?,?,?,?,?,?,?,?,?)',
         [user?.id ?? null, phone, user?.role ?? null, user?.org_id ?? null, ip, ua, 'failed', reason, now()]);
     };
-    if (!user || !verifyPassword(String(password || ''), user.password_hash)) {
+    if (!user || typeof password!=='string' || !verifyPassword(password, user.password_hash)) {
       logFail('账号或密码错误');
       return reply.code(401).send({ error: { message: '账号或密码错误', type: 'authentication_error', code: 'invalid_credentials' } });
     }

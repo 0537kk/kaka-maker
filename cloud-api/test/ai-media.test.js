@@ -73,7 +73,7 @@ test('kaka 四个模型行分别绑定真实供应商；图片、视频、音频
     return { status: res.status, text, json };
   }
   async function login(account, password) { const r = await call('/api/auth/login', { method: 'POST', body: { account, password } }); assert.equal(r.status, 200, r.text); return r.json; }
-  const admin = await login('13287210621', 'ke123456'); const student = await login('13800000003', 'student123');
+  const admin = await login('13800000099', 'KakaDevOnlyFixture!2026'); const student = await login('13800000003', 'student123');
   const asAdmin = (route, method, body) => call(route, { method, token: admin.token, body });
   const asStudent = (route, method, body) => call(route, { method, token: student.token, body });
   const balance = () => Number(row(db, 'SELECT balance_points FROM orgs WHERE id = 1').balance_points);

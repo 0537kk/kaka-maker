@@ -89,7 +89,7 @@ test('DeepSeek 配置、密钥保护、真实协议代理与计费', async (t) =
   async function usageCount() { return Number(row(db, 'SELECT COUNT(*) AS n FROM usage_records').n); }
   async function balance(orgId) { return Number(row(db, 'SELECT balance_points FROM orgs WHERE id = ?', [orgId]).balance_points); }
 
-  const admin = await login('13287210621', 'ke123456');
+  const admin = await login('13800000099', 'KakaDevOnlyFixture!2026');
   const orgAdmin = await login('13800000001', 'org123456');
   const student = await login('13800000003', 'student123');
   const orgId = Number(orgAdmin.user.org_id);

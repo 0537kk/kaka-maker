@@ -9,14 +9,14 @@ import { hashPassword, verifyPassword, signToken, verifyToken } from '../src/aut
 import { openDb, insertRow, row, addPoints } from '../src/db.js';
 
 test('scrypt 密码哈希：带盐、可验证、拒绝错误密码', () => {
-  const h1 = hashPassword('ke123456');
-  const h2 = hashPassword('ke123456');
+  const h1 = hashPassword('KakaDevOnlyFixture!2026');
+  const h2 = hashPassword('KakaDevOnlyFixture!2026');
   assert.notEqual(h1, h2);
   assert.match(h1, /^scrypt\$[0-9a-f]+\$[0-9a-f]+$/);
-  assert.equal(verifyPassword('ke123456', h1), true);
-  assert.equal(verifyPassword('ke123456', h2), true);
+  assert.equal(verifyPassword('KakaDevOnlyFixture!2026', h1), true);
+  assert.equal(verifyPassword('KakaDevOnlyFixture!2026', h2), true);
   assert.equal(verifyPassword('wrong', h1), false);
-  assert.equal(verifyPassword('ke123456', 'garbage'), false);
+  assert.equal(verifyPassword('KakaDevOnlyFixture!2026', 'garbage'), false);
 });
 
 test('HMAC 会话令牌可签发/校验并携带角色、机构与版本号', () => {

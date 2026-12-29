@@ -25,6 +25,7 @@ const {listCheckpoints,createCheckpoint,previewCheckpoint,restoreCheckpoint,hasP
 const {EDUCATION_LIMITS,NATIVE_LIMITS,readBoundedSource,buildPythonLaunch,minimalPythonEnv,ManagedPythonRun}=require('./python-execution.cjs');
 const {CHAT_ARCHIVE_LIMITS,encodeCurrentMessages,currentChatState,readCurrentChat,listChatArchives,readChatArchive,startNewChat,hasPendingChatArchive,recoverChatArchive,recoverAccountChatArchives}=require('./chat-archives.cjs');
 const recovery=require('./password-recovery.cjs');
+const demoStatusPolicy=require('./demo-status.cjs');
 const protection=require('./student-protection.cjs');
 const safetyReport=require('./safety-report-policy.cjs');
 
@@ -758,6 +759,15 @@ function anonymousRecovery(){
 }
 function sameAnonymousRecovery(op){
   return op.epoch===sessionEpoch&&op.authOperation===authOperation&&!session.token&&!session.user&&!sessionVerified&&!activeAccount&&!loginTransitions.size;
+}
+async function demoStatus(...args){
+  const disabled={enabled:false};
+  if(args.length||session.token||session.user||sessionVerified||activeAccount||loginTransitions.size)return disabled;
+  const endpoint=demoStatusPolicy.localEndpoint(API_BASE,{packaged:app.isPackaged,nodeEnv:process.env.NODE_ENV,defaultBrand:isDefaultBrand(BRAND_CONFIG)});
+  if(!endpoint)return disabled;
+  const captured={epoch:sessionEpoch,authOperation};
+  const enabled=await demoStatusPolicy.checkedDemoStatus(endpoint,fetch);
+  return {enabled:enabled===true&&sameAnonymousRecovery(captured)};
 }
 function ensureAnonymousRecovery(op){
   if(!sameAnonymousRecovery(op))throw recovery.recoveryError('session_changed','登录会话已变更，旧请求已丢弃。',409);
@@ -1534,6 +1544,7 @@ function registerIpc() {
   });
 
   // ---- auth ----
+  ipcMain.handle('auth:demo-status',(_e,...args)=>demoStatus(...args));
   ipcMain.handle('auth:recovery-status',(_e,input)=>recoveryStatus(input));
   ipcMain.handle('auth:send-reset-code',(_e,input)=>recoveryRequest('send',input));
   ipcMain.handle('auth:reset-password',(_e,input)=>recoveryRequest('reset',input));

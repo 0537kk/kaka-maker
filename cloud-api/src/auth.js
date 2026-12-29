@@ -1,6 +1,8 @@
 // 咔咔创客 · 认证：scrypt 口令哈希 + HMAC-SHA256 签名令牌（Bearer）
 import crypto from 'node:crypto';
 import { row } from './db.js';
+import { isUnsafeProductionPassword } from './demo-credentials.js';
+export { isUnsafeProductionPassword };
 import { capabilitiesFor, hasPermission, identityError } from './permissions.js';
 
 export const TOKEN_TTL_SECONDS = Math.max(1,Math.trunc(Number(process.env.KAKA_TOKEN_TTL) || 7 * 24 * 3600));
@@ -15,8 +17,6 @@ function secret() {
 }
 export function assertAuthConfig() { secret(); }
 
-const DEMO_PASSWORDS=new Set(['123456','1234567890','0123456789','password123','qwerty12345','kaka123456','org123456','teacher123','student123','ke123456']);
-export function isUnsafeProductionPassword(password) { return DEMO_PASSWORDS.has(String(password||'').toLowerCase()); }
 export function validNewPassword(password) {
   const p = typeof password === 'string' ? password : '';
   return p.length >= (isProduction() ? 10 : 6) && p.length <= 128 && (!isProduction() || !isUnsafeProductionPassword(p));

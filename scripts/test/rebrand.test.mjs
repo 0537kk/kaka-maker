@@ -143,7 +143,7 @@ test('clone foreground start refuses occupied loopback port before inspecting/cr
  const server=net.createServer(socket=>socket.destroy());await new Promise((res,rej)=>{server.once('error',rej);server.listen(0,'127.0.0.1',res);});t.after(()=>new Promise(res=>server.close(res)));
  const port=server.address().port,f=await synthetic(t,{...sprout,apiBase:'http://127.0.0.1:'+port}),{generateWhiteLabel}=await import('../rebrand.mjs');
  const out=path.join(f.dir,'occupied-service-clone');await generateWhiteLabel({sourceRoot:f.root,profilePath:f.profilePath,out});
- const run=spawnSync(process.execPath,[path.join(out,'scripts/start.mjs')],{encoding:'utf8',timeout:5000,env:{...process.env,PORT:String(port),KAKA_DATA_DIR:path.join(f.dir,'never-access-original')}});
+ const run=spawnSync(process.execPath,[path.join(out,'scripts/start.mjs')],{encoding:'utf8',timeout:5000,env:{...process.env,NODE_ENV:'test',PORT:String(port),KAKA_DATA_DIR:path.join(f.dir,'never-access-original')}});
  assert.notEqual(run.status,0);assert.match(run.stderr,/port_in_use|端口已被占用/);assert.equal(fs.existsSync(path.join(out,'cloud-api/data')),false);assert.equal(fs.existsSync(path.join(f.dir,'never-access-original')),false);
 });
 
@@ -157,10 +157,24 @@ test('clone start rejects linked/hardlinked or unmarked data before any local ba
  // Launch stub would write a marker if the guard incorrectly allowed entry.
  fs.writeFileSync(path.join(cloud,'src','server.js'),"require('node:fs').writeFileSync('LAUNCHED','bad')");
  const free=net.createServer();await new Promise((r,j)=>{free.once('error',j);free.listen(0,'127.0.0.1',r);});const port=free.address().port;await new Promise(r=>free.close(r));
- const run=()=>spawnSync(process.execPath,[path.join(out,'scripts/start.mjs')],{encoding:'utf8',timeout:5000,env:{...process.env,PORT:String(port)}});
+ const run=()=>spawnSync(process.execPath,[path.join(out,'scripts/start.mjs')],{encoding:'utf8',timeout:5000,env:{...process.env,NODE_ENV:'test',PORT:String(port)}});
  function rejected(){const r=run();assert.notEqual(r.status,0);assert.match(r.stderr,/cloud_data_path_invalid|cloud_data_identity_unknown/);assert.equal(fs.existsSync(path.join(cloud,'LAUNCHED')),false);assert.equal(fs.readFileSync(privateDb,'utf8'),'SYNTHETIC EXTERNAL DATABASE');}
  fs.symlinkSync(external,data,'dir');rejected();fs.unlinkSync(data);
  fs.mkdirSync(data);fs.linkSync(privateDb,path.join(data,'kaka.sqlite'));rejected();fs.unlinkSync(path.join(data,'kaka.sqlite'));
  fs.mkdirSync(path.join(data,'cloud'));fs.symlinkSync(privateDb,path.join(data,'cloud','private'));rejected();fs.unlinkSync(path.join(data,'cloud','private'));fs.rmdirSync(path.join(data,'cloud'));
  fs.writeFileSync(path.join(data,'kaka.sqlite'),'unmarked unrelated data');rejected();
+});
+
+test('clone foreground startup requires explicit development/test and disables demo shortcuts for its own child',async t=>{
+ if(process.platform==='win32'){t.diagnostic('Atomic clone generation unsupported on Windows.');return;}
+ const f=await synthetic(t),{generateWhiteLabel}=await import('../rebrand.mjs'),out=path.join(f.dir,'guarded-mode-clone');
+ await generateWhiteLabel({sourceRoot:f.root,profilePath:f.profilePath,out});
+ const cloud=path.join(out,'cloud-api'),data=path.join(cloud,'data');
+ const childScript="console.log(JSON.stringify({mode:process.env.NODE_ENV,demo:process.env.KAKA_DEMO_ACCOUNTS_ENABLED,sms:process.env.KAKA_SMS_MODE,payment:process.env.KAKA_PAYMENT_MODE,guardian:process.env.KAKA_GUARDIAN_ENABLED}));";
+ fs.writeFileSync(path.join(cloud,'src','server.js'),childScript);
+ const server=net.createServer();await new Promise((r,j)=>{server.once('error',j);server.listen(0,'127.0.0.1',r);});const port=server.address().port;await new Promise(r=>server.close(r));
+ function launch(mode){const env={...process.env,PORT:String(port),KAKA_DEMO_ACCOUNTS_ENABLED:'true'};if(mode===undefined)delete env.NODE_ENV;else env.NODE_ENV=mode;return spawnSync(process.execPath,[path.join(out,'scripts/start.mjs')],{encoding:'utf8',timeout:5000,env});}
+ for(const mode of ['production',undefined,'staging']){const r=launch(mode);assert.notEqual(r.status,0);assert.match(r.stderr,/start_environment_forbidden/);assert.equal(fs.existsSync(data),false);}
+ const allowed=launch('test');assert.equal(allowed.status,0);assert.deepEqual(JSON.parse(allowed.stdout),{mode:'development',demo:'false',sms:'disabled',payment:'disabled',guardian:'false'});
+ assert.ok(fs.existsSync(path.join(data,'.white-label-cloud-identity.json')));
 });

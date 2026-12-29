@@ -41,7 +41,7 @@ const dataDir = fs.mkdtempSync('/tmp/kaka-runtime-recovery-user-');
 const cloudData = fs.mkdtempSync('/tmp/kaka-runtime-recovery-cloud-');
 let apiProc = spawn(process.execPath, ['src/server.js'], {
   cwd: CLOUD_DIR,
-  env: { ...process.env, PORT: String(PORT), HOST: '127.0.0.1', KAKA_DATA_DIR: cloudData, KAKA_DB: path.join(cloudData, 'kaka.sqlite') },
+  env: { ...process.env, NODE_ENV:'test', KAKA_DEMO_ACCOUNTS_ENABLED:'false', PORT: String(PORT), HOST: '127.0.0.1', KAKA_DATA_DIR: cloudData, KAKA_DB: path.join(cloudData, 'kaka.sqlite') },
   stdio: ['ignore', 'pipe', 'pipe'],
 });
 let apiLog = '';

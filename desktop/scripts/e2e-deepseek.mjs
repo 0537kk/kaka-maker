@@ -131,7 +131,7 @@ await new Promise((r) => upstream.listen(UPSTREAM_PORT, '127.0.0.1', r));
 
 const apiProc = spawn(process.execPath, ['src/server.js'], {
   cwd: CLOUD_DIR,
-  env: { ...process.env, PORT: String(API_PORT), HOST: '127.0.0.1', KAKA_DATA_DIR: cloudData, KAKA_DB: dbPath },
+  env: { ...process.env, NODE_ENV:'test', KAKA_DEMO_ACCOUNTS_ENABLED:'false', PORT: String(API_PORT), HOST: '127.0.0.1', KAKA_DATA_DIR: cloudData, KAKA_DB: dbPath },
   stdio: ['ignore', 'pipe', 'pipe'],
 });
 let apiLog = ''; apiProc.stdout.on('data', (d) => { apiLog += String(d); }); apiProc.stderr.on('data', (d) => { apiLog += String(d); });
@@ -153,8 +153,10 @@ try {
   page.on('pageerror', (e) => adminErrors.push(e.message));
   page.on('console', (m) => { if (m.type() === 'error') adminErrors.push(m.text()); });
   await page.goto(`${API}/login`, { waitUntil: 'domcontentloaded' });
-  await page.waitForSelector('.demo-acc', { timeout: 15000 });
-  await page.locator('.demo-acc').nth(0).click();
+  // This isolated loopback server owns the synthetic test fixtures. Do not
+  // rely on a production-hidden demonstration shortcut.
+  await page.locator('input[placeholder="请输入手机号"]').fill('13800000000',{timeout:15000});
+  await page.locator('input[type=password]').fill('kaka123456');
   await page.locator('button[type=submit]').click();
   await page.waitForURL(/\/admin$/, { timeout: 15000 });
   await page.goto(`${API}/admin/billing`, { waitUntil: 'domcontentloaded' });
@@ -230,7 +232,8 @@ try {
   for (let i = 0; i < 200; i += 1) { try { const s = await statusNow(); if (s?.ready && s?.state === 'ready') { bootReady = true; break; } } catch { /* 页面切换中 */ } await sleep(400); }
   if (!bootReady) throw new Error('桌面端初始运行环境未就绪');
   await win.waitForSelector('.login-page', { timeout: 15000 });
-  await win.locator('.demo-account', { hasText: '小满' }).click();
+  await win.locator('#login-account').fill('13800000003');
+  await win.locator('#login-password').fill('student123');
   await win.locator('.login-submit').click();
   await win.waitForSelector('.km-workspace', { timeout: 30000 });
   await win.waitForFunction(() => document.querySelector('.km-model-btn')?.innerText.trim() === 'kaka-local', null, { timeout: 15000 });
