@@ -66,8 +66,8 @@ async function verifiedBytes(response,proof,guard){
  finally{if(!complete)try{await reader.cancel();}catch{};reader.releaseLock();}
 }
 function suggestedName(proof){return proof.filename.replace(/[<>"|?*]/g,'_');}
-function saveTarget(target,proof){
- if(typeof target!=='string'||!path.isAbsolute(target)||!FORMATS[proof.format].ext.includes(path.extname(target).slice(1).toLowerCase()))
+function saveTarget(target,proof,formats=FORMATS){
+ if(typeof target!=='string'||!path.isAbsolute(target)||!formats[proof.format]?.ext.includes(path.extname(target).slice(1).toLowerCase()))
   throw fail('asset_save_path_invalid','请选择与课件格式一致的本地文件名。');
  // Refuse every existing directory entry, including links (including broken
  // links). Link publication below also prevents a race after this check.
@@ -75,8 +75,8 @@ function saveTarget(target,proof){
  catch(e){if(e.code!=='ENOENT')throw e instanceof AssetError?e:fail('asset_save_failed','无法选择该本地位置，请选择其他目录。',409);}
  return target;
 }
-function saveVerifiedBytes(target,proof,bytes,guard){
- saveTarget(target,proof);guard();
+function saveVerifiedBytes(target,proof,bytes,guard,formats=FORMATS){
+ saveTarget(target,proof,formats);guard();
  const temp=path.join(path.dirname(target),'.course-resource-'+crypto.randomBytes(16).toString('hex')+'.part');
  let fd,owned=false,linked=false;
  try{

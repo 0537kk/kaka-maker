@@ -33,6 +33,7 @@ const {normalizePackageEntitlement,packageModelProblem,assertPackagePaid}=requir
 const {ORG_RATE_CODE,retryHeaderSeconds,orgRateMessage}=require('./org-rate-limit.cjs');
 const safetyReport=require('./safety-report-policy.cjs');
 const courseAssets=require('./course-assets.cjs');
+const materials=require('./creative-materials.cjs');
 
 const APP_ROOT = path.join(__dirname, '..');
 const RENDERER_DIST = path.join(APP_ROOT, 'dist');
@@ -90,6 +91,7 @@ let pendingLogin=null,pendingLoginBusy=false,accountSecurityOperation=null,logou
 const loginTransitions=new Set();
 let recoveryOperation=null,recoveryChallenge=null;
 let courseAssetOperation=null;
+let creativeTransferOperation=null;
 let runtimeDrain=Promise.resolve();
 const retiredRuntimes=new Set(),retiringRuntimePromises=new Map();
 let deferredRuntime=false,deferredRuntimeStage='下次创作将启动新会话';
@@ -303,6 +305,7 @@ async function activateRunProject(envelope={}){
     requireExistingProject(id);rejectCheckpointWriter();
     if(sameRunProject(id,expectedEpoch,expectedGeneration)&&!activationPending)return {ok:true,projectId:id,generation:expectedGeneration};
     operation={seq:++activationSequence,epoch:expectedEpoch,id};activationPending=operation;
+    if(creativeTransferOperation?.action==='import'&&creativeTransferOperation.req.projectId!==id)creativeTransferOperation.controller.abort();
     activeRunProject=null; // discard old output immediately
     const stopped=await stopProjectRunsForProject(null,'activation_changed');
     if(activationPending!==operation||operation.seq!==activationSequence||expectedEpoch!==sessionEpoch)return runFailure('作品或登录会话已切换。','activation_changed');
@@ -401,6 +404,7 @@ function clearSession() {
   pendingLogin=null;pendingLoginBusy=false;accountSecurityOperation=null;
   recoveryChallenge=null;
   if(courseAssetOperation){courseAssetOperation.controller.abort();courseAssetOperation=null;}
+  if(creativeTransferOperation){creativeTransferOperation.controller.abort();creativeTransferOperation=null;}
   studentProtection=null;studentProtectionRead=null;studentRealSelected=false;
   sessionVerified = false;
   activeAccount=null;projectsRoot=null;
@@ -462,7 +466,8 @@ function requireCheckpointIdle(options){
 function rejectCheckpointWriter(){
   if(checkpointOperation)throw checkpointError(checkpointOperation.kind==='chat'?'正在归档并开启新会话，请等待完成。':'作品检查点操作正在进行，请等待恢复完成。');
 }
-function projectWriter(id,epoch,generation,{allowSync=false}={}){
+function projectWriter(id,epoch,generation,{allowSync=false,allowCreativeImport=null}={}){
+  if(creativeTransferOperation?.action==='import'&&creativeTransferOperation!==allowCreativeImport)throw checkpointError('正在导入已授权素材，请等待完成或取消。','material_import_busy');
   requireExpectedEpoch(epoch);requireProject('work.manage');
   const rid=safeProjectId(id);
   rejectCheckpointWriter();
@@ -1584,10 +1589,78 @@ function cancelCourseAsset(input){
   }catch(e){return courseAssets.failure(e);}
 }
 
+// Creative materials are a separate, normal-session-only library, never
+// reachable through lesson attachments, generic cloud IPC, or model tools.
+function materialAccess(){return signedIn('creative_material.read')&&signedIn('class.read');}
+function materialEpoch(epoch,token=session.token){if(epoch!==sessionEpoch||token!==session.token)throw courseAssets.fail('session_changed','登录会话已变化，旧素材请求已丢弃。',409);if(!materialAccess())throw courseAssets.fail('forbidden','当前账号没有正常创意素材库权限。',403);}
+async function materialCatalog(action,input){
+ let epoch;
+ try{const selection=action==='list'?materials.listInput(input):{epoch:materials.categoriesInput(input),endpoint:materials.ROOT+'/categories'};epoch=selection.epoch;materialEpoch(epoch);courseAssets.trustedOrigin(API_BASE);
+ const token=session.token,r=await cloudFetch('GET',selection.endpoint,undefined,20000,undefined,{noRedirect:true});materialEpoch(epoch,token);
+ if(!r.ok)return r;return {ok:true,data:action==='list'?materials.listReply(r.data,Number(session.org.id)):materials.categoriesReply(r.data)};
+ }catch(e){return epoch!==undefined&&epoch!==sessionEpoch?changedSession():courseAssets.failure(e);}
+}
+function materialProject(req,op){
+ if(!signedIn('creative_material.import')||!signedIn('work.manage')||!signedIn('work.read'))throw courseAssets.fail('forbidden','当前账号没有作品导入权限。',403);
+ runIdentity(req.expectedEpoch,req.expectedGeneration,req.projectId);
+ if(!sameRunProject(req.projectId,req.expectedEpoch,req.expectedGeneration))throw courseAssets.fail('activation_changed','当前作品已切换，请重新打开素材库。',409);
+ projectWriter(req.projectId,req.expectedEpoch,req.expectedGeneration,{allowCreativeImport:op});
+ const meta=requireExistingProject(req.projectId);
+ if(!sameRunProject(req.projectId,req.expectedEpoch,req.expectedGeneration)||engineStartOperation||hermesRuntime?.active||projectRuns.size||syncLeases.size||visionOperation||asrOperation||teachingOperation||sharingOperation||modelSelectionOperation)throw courseAssets.fail('material_import_busy','请先完成当前创作、运行或同步，再明确导入素材。',409);
+ return meta;
+}
+async function materialTransfer(action,input){
+ let req,op,pending;
+ try{
+  req=materials.request(input,action);materialEpoch(req.expectedEpoch);const origin=courseAssets.trustedOrigin(API_BASE);
+  if(creativeTransferOperation)throw courseAssets.fail('asset_busy','已有素材操作正在进行，请稍候。',409);
+  if(action==='import'){requireChatIdle();materialProject(req,null);}
+  op={req,action,controller:new AbortController(),token:session.token};creativeTransferOperation=op;
+  if(action==='import')pending=registerPendingWrite(req.projectId);
+  const guard=()=>{materialEpoch(req.expectedEpoch,op.token);if(creativeTransferOperation!==op||op.controller.signal.aborted)throw courseAssets.fail('asset_cancelled','素材操作已取消。',409);if(action==='import')materialProject(req,op);};
+  const revalidate=async()=>{
+   const r=await cloudFetch('GET',materials.ROOT+'/'+req.materialId,undefined,20000,undefined,{noRedirect:true});guard();
+   if(!r.ok)throw courseAssets.fail('material_import_forbidden','素材或许可已变化，请刷新素材库。',r.status||409);
+   return materials.assertImportBinding(r.data?.data,req,Number(session.org.id));
+  };
+  if(action==='import'){
+   await revalidate();guard();
+   const initial=materials.inspectProject(projectDir(req.projectId),req);if(initial.already)return {ok:true,data:{path:initial.rel,already_present:true,sha256:req.proof.sha256}};
+  }
+  let target=null;
+  if(action==='download'){
+   if(!dialog?.showSaveDialog)throw courseAssets.fail('asset_save_failed','当前环境无法打开保存对话框。',503);
+   const options={title:'另存为素材原件（不会覆盖已有文件）',defaultPath:courseAssets.suggestedName(req.proof),filters:[{name:req.proof.format.toUpperCase()+' 素材',extensions:materials.FORMATS[req.proof.format].ext}]};
+   const dest=await(mainWindow?dialog.showSaveDialog(mainWindow,options):dialog.showSaveDialog(options));guard();if(dest?.canceled)return {ok:true,data:{cancelled:true}};target=courseAssets.saveTarget(dest?.filePath,req.proof,materials.FORMATS);
+  }
+  let response;
+  try{response=await fetch(origin+req.endpoint,{method:'GET',headers:{Authorization:'Bearer '+op.token,Accept:req.proof.mime,'Accept-Encoding':'identity'},redirect:'error',credentials:'omit',cache:'no-store',signal:AbortSignal.any([op.controller.signal,AbortSignal.timeout(180000)])});}
+  catch{guard();throw courseAssets.fail('asset_transfer_failed','素材传输未完成，请检查网络。',503);}
+  try{guard();}catch(e){await courseAssets.discard(response);throw e;}
+  if(!response.ok){const code=await courseAssets.readError(response,guard);guard();if(sessionFailure({status:response.status,error:{code}},req.endpoint)){expireSession({status:response.status,error:{code:code||'session_revoked',message:'登录身份已失效，请重新登录。'}});return {ok:false,status:response.status,error:{code:code||'session_revoked',message:'登录身份已失效，请重新登录。'}};}
+   if(response.status===429&&code===ORG_RATE_CODE){const retry=retryHeaderSeconds(response.headers?.get('retry-after'));return {ok:false,status:429,error:{code:ORG_RATE_CODE,message:orgRateMessage(retry)},...(retry===null?{}:{retry_after:retry})};}
+   throw courseAssets.fail(action==='import'?'material_import_forbidden':'material_unavailable','素材或访问许可已变化，请刷新后重新选择。',response.status);
+  }
+  const bytes=await courseAssets.verifiedBytes(response,req.proof,guard);guard();
+  if(action==='download')return {ok:true,data:courseAssets.saveVerifiedBytes(target,req.proof,bytes,guard,materials.FORMATS)};
+  if(action==='preview')return {ok:true,data:{bytes:Uint8Array.from(bytes),mime:req.proof.mime,size_bytes:req.proof.size_bytes,sha256:req.proof.sha256}};
+  await revalidate();guard();const result=materials.saveImport(projectDir(req.projectId),req,bytes,guard,projectPath);
+  // The original work files and cloud identity are untouched; this only adds
+  // a fixed local media file. No AI send, sync, or public publication.
+  return {ok:true,data:{...result,sha256:req.proof.sha256}};
+ }catch(e){return req&&req.expectedEpoch!==sessionEpoch?changedSession():courseAssets.failure(e);}
+ finally{if(pending)pendingProjectWrites.delete(pending);if(creativeTransferOperation===op)creativeTransferOperation=null;}
+}
+function materialCancel(input){try{const r=materials.cancel(input);if(r.expectedEpoch!==sessionEpoch)return changedSession();if(creativeTransferOperation?.req.expectedEpoch===r.expectedEpoch&&creativeTransferOperation.req.requestId===r.requestId)creativeTransferOperation.controller.abort();return {ok:true};}catch(e){return courseAssets.failure(e);}}
+
 // ---------------------------------------------------------------------------
 // IPC 注册
 // ---------------------------------------------------------------------------
 function registerIpc() {
+  ipcMain.handle('creative-materials:list',(_e,input)=>materialCatalog('list',input));
+  ipcMain.handle('creative-materials:categories',(_e,input)=>materialCatalog('categories',input));
+  for(const action of ['preview','download','import'])ipcMain.handle('creative-materials:'+action,(_e,input)=>materialTransfer(action,input));
+  ipcMain.handle('creative-materials:cancel',(_e,input)=>materialCancel(input));
   ipcMain.handle('course-assets:preview',(_e,input)=>courseAssetRequest('preview',input));
   ipcMain.handle('course-assets:download',(_e,input)=>courseAssetRequest('download',input));
   ipcMain.handle('course-assets:cancel',(_e,input)=>cancelCourseAsset(input));
@@ -1781,6 +1854,7 @@ function registerIpc() {
     catch{return {ok:false,status:400,error:{code:'invalid_path',message:'接口地址不正确。'}};}
     // URL canonicalization can resolve encoded dot segments outside /api/org/.
     if(!endpoint.startsWith('/api/org/')||endpoint.split('/').some(part=>part==='.'||part==='..')||endpoint.includes('\\'))return {ok:false,status:403,error:{code:'forbidden',message:'桌面云端代理仅允许机构接口。'}};
+    if(endpoint===materials.ROOT||endpoint.startsWith(materials.ROOT+'/'))return {ok:false,status:403,error:{code:'material_ipc_required',message:'创意素材只能通过已验证的素材库操作访问。'}};
     if(courseAssets.blockedCloudPath(endpoint))return {ok:false,status:403,error:{code:'asset_ipc_required',message:'课件原件和预览仅能通过课程附件专用操作访问。'}};
     if(endpoint===safetyReport.ROOT||endpoint.startsWith(safetyReport.ROOT+'/')){
       try{
@@ -2535,7 +2609,7 @@ function createWindow() {
     },
   });
   mainWindow.once('ready-to-show', () => mainWindow.show());
-  mainWindow.on('closed', () => { if(courseAssetOperation)courseAssetOperation.controller.abort();mainWindow = null;activeRunProject=null;activationSequence++;activationPending=null;pythonRunDrain=stopProjectRunsForProject(null,'activation_changed'); });
+  mainWindow.on('closed', () => { if(courseAssetOperation)courseAssetOperation.controller.abort();if(creativeTransferOperation)creativeTransferOperation.controller.abort();mainWindow = null;activeRunProject=null;activationSequence++;activationPending=null;pythonRunDrain=stopProjectRunsForProject(null,'activation_changed'); });
   const devUrl = process.env.KAKA_DEV_URL;
   if (devUrl) mainWindow.loadURL(devUrl);
   else mainWindow.loadFile(path.join(RENDERER_DIST, 'index.html'));

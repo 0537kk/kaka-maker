@@ -31,6 +31,7 @@ import { operationsMonitor } from './operations.js';
 import { openRuntimeFile } from './runtime-file.js';
 import { installOrgRateRoutes } from './org-rate-limits.js';
 import registerCourseAssetRoutes from './routes/course-assets.js';
+import registerCreativeMaterialRoutes from './routes/creative-materials.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const VERSION = '1.0.0';
@@ -117,6 +118,7 @@ export async function buildApp({ db, cloudDir = CLOUD_DIR, logger = false, payme
     registerCourseRoutes(instance, database, { base: '/api/org', preHandler: guard(database, ['org_admin', 'teacher', 'student'], 'course.read'), scope: 'org',cloudDir });
     registerCourseRoutes(instance, database, { base: '/api/admin', preHandler: guard(database, ['platform_admin'], 'course.read'), scope: 'platform',cloudDir });
     await instance.register(async child=>registerCourseAssetRoutes(child,{db:database,cloudDir}));
+    await instance.register(async child=>registerCreativeMaterialRoutes(child,{db:database,cloudDir}));
     await adminRoutes(instance, { db: database });
     await orgRoutes(instance, { db: database });
     await registerPaymentRoutes(instance,{db:database,paymentFetchImpl});

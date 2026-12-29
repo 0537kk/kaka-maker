@@ -39,7 +39,7 @@ import {
   SuperSharedIp, SuperConnectors, SuperAccessAnomalies,
 } from './pages/PlatformPages.jsx';
 import {
-  SuperKnowledge, OrgKnowledge, SuperMaterials, SuperPromo, SuperCreativeOrMaterials,
+  SuperKnowledge, OrgKnowledge, SuperMaterials, SuperPromo, SuperCreativeOrMaterials, OrgCreativeMaterials,
 } from './pages/PlatformContent.jsx';
 
 const NAV_ORG = [
@@ -77,6 +77,7 @@ const NAV_ORG = [
       { to: '/org/recharge', label: '积分充值', icon: Wallet },
       { to: '/org/invoices', label: '发票申请', icon: FileText },
       { to: '/org/contracts', label: '合同内容核对', icon: FileText },
+      { to: '/org/creative-materials', label: '创意素材库', icon: Layers },
       { to: '/org/promo-materials', label: '宣传物料', icon: Megaphone },
       { to: '/org/mp-notify', label: '家长站内提醒', icon: BellRing },
       { to: '/org/permission-audit-logs', label: '权限审计日志', icon: ShieldCheck },
@@ -324,6 +325,7 @@ export default function App() {
               <Route path="contracts" element={<OrgContracts />} />
               <Route path="teacher-training" element={<OrgTeacherTraining />} />
               <Route path="teacher-training/:id" element={<OrgTrainingDetail />} />
+              <Route path="creative-materials" element={<OrgCreativeMaterials />} />
               <Route path="promo-materials" element={<OrgPromoMaterials />} />
               <Route path="works" element={<OrgWorks tab="community" />} />
               <Route path="public-shares" element={<OrgPublicShares />} />

@@ -118,7 +118,19 @@ CREATE TABLE IF NOT EXISTS teacher_trainings (id INTEGER PRIMARY KEY AUTOINCREME
 CREATE TABLE IF NOT EXISTS training_lessons (id INTEGER PRIMARY KEY AUTOINCREMENT, training_id INTEGER, position INTEGER DEFAULT 0, title TEXT, summary TEXT, minutes INTEGER DEFAULT 10, resource_url TEXT, created_at TEXT DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS training_progress (user_id INTEGER, lesson_id INTEGER, status TEXT DEFAULT 'completed', updated_at TEXT, PRIMARY KEY(user_id,lesson_id));
 CREATE TABLE IF NOT EXISTS material_categories (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, sort INTEGER DEFAULT 0);
-CREATE TABLE IF NOT EXISTS creative_materials (id INTEGER PRIMARY KEY AUTOINCREMENT, org_id INTEGER, category_id INTEGER, title TEXT, type TEXT, url TEXT, cover TEXT, tags TEXT DEFAULT '[]', status TEXT DEFAULT 'published', downloads INTEGER DEFAULT 0, created_at TEXT DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS creative_materials (id INTEGER PRIMARY KEY AUTOINCREMENT, org_id INTEGER, category_id INTEGER, title TEXT, type TEXT, url TEXT, cover TEXT, tags TEXT DEFAULT '[]', status TEXT DEFAULT 'published', downloads INTEGER DEFAULT 0, created_at TEXT DEFAULT (datetime('now')), blob_id INTEGER, revision INTEGER NOT NULL DEFAULT 1, delivery_requests INTEGER NOT NULL DEFAULT 0, updated_at TEXT);
+CREATE TABLE IF NOT EXISTS creative_material_blobs (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,storage_key TEXT NOT NULL UNIQUE,owner_org_id INTEGER,filename TEXT NOT NULL,format TEXT NOT NULL CHECK(format IN ('png','jpeg','mp4','wav','pdf','pptx')),
+ mime TEXT NOT NULL,size_bytes INTEGER NOT NULL CHECK(size_bytes>0),sha256 TEXT NOT NULL,allow_project_use INTEGER NOT NULL CHECK(allow_project_use IN(0,1)),license_note TEXT NOT NULL,created_by INTEGER NOT NULL,created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS creative_material_uploads (
+ upload_id TEXT PRIMARY KEY,actor_id INTEGER NOT NULL,actor_org_id INTEGER,owner_org_id INTEGER,request_digest TEXT NOT NULL,intent_hash TEXT NOT NULL,intent_json TEXT NOT NULL,
+ size_bytes INTEGER NOT NULL CHECK(size_bytes>0),status TEXT NOT NULL CHECK(status IN('pending','writing','completed','failed','expired')),created_ms INTEGER NOT NULL,expires_ms INTEGER NOT NULL,
+ material_id INTEGER,retained_bytes INTEGER NOT NULL DEFAULT 0 CHECK(retained_bytes BETWEEN 0 AND size_bytes),
+ UNIQUE(actor_id,request_digest),CHECK((status='completed' AND material_id IS NOT NULL AND retained_bytes=0) OR (status<>'completed' AND material_id IS NULL))
+);
+CREATE INDEX IF NOT EXISTS idx_creative_blob_owner ON creative_material_blobs(owner_org_id);
+CREATE INDEX IF NOT EXISTS idx_creative_upload_hold ON creative_material_uploads(owner_org_id,status,expires_ms);
 CREATE TABLE IF NOT EXISTS promo_materials (id INTEGER PRIMARY KEY AUTOINCREMENT, org_id INTEGER, title TEXT, usage TEXT, cover TEXT, description TEXT, url TEXT, sort INTEGER DEFAULT 0, downloads INTEGER DEFAULT 0, status TEXT DEFAULT 'published', created_at TEXT DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS knowledge_bases (id INTEGER PRIMARY KEY AUTOINCREMENT, org_id INTEGER, name TEXT, description TEXT, doc_count INTEGER DEFAULT 0, status TEXT DEFAULT 'published', agent_enabled INTEGER NOT NULL DEFAULT 0, student_visible INTEGER NOT NULL DEFAULT 0, student_approved_at TEXT, student_approved_by INTEGER, revision INTEGER NOT NULL DEFAULT 1, created_at TEXT DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS knowledge_docs (id INTEGER PRIMARY KEY AUTOINCREMENT, kb_id INTEGER, title TEXT, content TEXT, revision INTEGER NOT NULL DEFAULT 1, created_at TEXT DEFAULT (datetime('now')));

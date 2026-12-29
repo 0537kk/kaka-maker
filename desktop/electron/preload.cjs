@@ -32,6 +32,7 @@ contextBridge.exposeInMainWorld('kaka', {
   cloud: {
     request: invoke('cloud:request'),
   },
+  creativeMaterials:{list:invoke('creative-materials:list'),categories:invoke('creative-materials:categories'),preview:invoke('creative-materials:preview'),download:invoke('creative-materials:download'),import:invoke('creative-materials:import'),cancel:invoke('creative-materials:cancel')},
   courseAssets:{preview:invoke('course-assets:preview'),download:invoke('course-assets:download'),cancel:invoke('course-assets:cancel')},
   projects: {
     list: invoke('projects:list'),

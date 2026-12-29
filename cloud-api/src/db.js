@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const DATA_DIR = process.env.KAKA_DATA_DIR || path.resolve(__dirname, '..', 'data');
 export const CLOUD_DIR = path.join(DATA_DIR, 'cloud');
-export const CURRENT_SCHEMA_VERSION = 23;
+export const CURRENT_SCHEMA_VERSION = 24;
 
 export function openDb(dbPath = process.env.KAKA_DB || path.join(DATA_DIR, 'kaka.sqlite')) {
   fs.mkdirSync(path.dirname(dbPath), { recursive: true });
@@ -318,6 +318,24 @@ function migrateRbac(db) {
        AND CASE WHEN json_valid(detail) THEN (json_type(detail,'$.prompt') IS NOT NULL OR json_type(detail,'$.reply_preview') IS NOT NULL OR json_type(detail,'$.upstream_usage') IS NOT NULL) ELSE 0 END`);
       db.exec('PRAGMA user_version = 23');
     }
+    if(version<24){
+      const cols=new Set(db.prepare('PRAGMA table_info(creative_materials)').all().map(c=>c.name));
+      for(const [name,type] of [['blob_id','INTEGER'],['revision','INTEGER NOT NULL DEFAULT 1'],['delivery_requests','INTEGER NOT NULL DEFAULT 0'],['updated_at','TEXT']])if(!cols.has(name))db.exec('ALTER TABLE creative_materials ADD COLUMN '+name+' '+type);
+      for(const table of ['creative_material_blobs','creative_material_uploads'])if(Number(db.prepare('SELECT COUNT(*) n FROM '+table).get().n)>0)throw new Error('创意素材迁移发现未核对历史二进制记录，请先核对备份');
+      db.exec('PRAGMA user_version = 24');
+    }
+    db.exec(`
+      CREATE UNIQUE INDEX IF NOT EXISTS idx_creative_material_blob ON creative_materials(blob_id) WHERE blob_id IS NOT NULL;
+      CREATE TRIGGER IF NOT EXISTS creative_blob_no_update BEFORE UPDATE ON creative_material_blobs BEGIN SELECT RAISE(ABORT,'immutable creative blob'); END;
+      CREATE TRIGGER IF NOT EXISTS creative_blob_no_delete BEFORE DELETE ON creative_material_blobs BEGIN SELECT RAISE(ABORT,'immutable creative blob'); END;
+      CREATE TRIGGER IF NOT EXISTS creative_blob_no_replace BEFORE INSERT ON creative_material_blobs WHEN EXISTS(SELECT 1 FROM creative_material_blobs WHERE id=NEW.id OR storage_key=NEW.storage_key) BEGIN SELECT RAISE(ABORT,'immutable creative blob'); END;
+      CREATE TRIGGER IF NOT EXISTS creative_upload_no_delete BEFORE DELETE ON creative_material_uploads BEGIN SELECT RAISE(ABORT,'immutable creative upload'); END;
+      CREATE TRIGGER IF NOT EXISTS creative_upload_no_replace BEFORE INSERT ON creative_material_uploads WHEN EXISTS(SELECT 1 FROM creative_material_uploads WHERE upload_id=NEW.upload_id OR (actor_id=NEW.actor_id AND request_digest=NEW.request_digest)) BEGIN SELECT RAISE(ABORT,'immutable creative upload'); END;
+      CREATE TRIGGER IF NOT EXISTS creative_upload_immutable BEFORE UPDATE ON creative_material_uploads WHEN NEW.upload_id IS NOT OLD.upload_id OR NEW.actor_id IS NOT OLD.actor_id OR NEW.actor_org_id IS NOT OLD.actor_org_id OR NEW.owner_org_id IS NOT OLD.owner_org_id OR NEW.request_digest IS NOT OLD.request_digest OR NEW.intent_hash IS NOT OLD.intent_hash OR NEW.intent_json IS NOT OLD.intent_json OR NEW.size_bytes IS NOT OLD.size_bytes OR NEW.created_ms IS NOT OLD.created_ms OR NEW.expires_ms IS NOT OLD.expires_ms OR (OLD.status IN ('completed','failed','expired') AND NEW.status<>OLD.status) OR (OLD.status='pending' AND NEW.status NOT IN ('pending','writing','expired')) OR (OLD.status='writing' AND NEW.status NOT IN ('writing','completed','failed','expired')) BEGIN SELECT RAISE(ABORT,'immutable creative upload'); END;
+      CREATE TRIGGER IF NOT EXISTS creative_material_insert_scope BEFORE INSERT ON creative_materials WHEN NEW.blob_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM creative_material_blobs WHERE id=NEW.blob_id AND owner_org_id IS NEW.org_id) BEGIN SELECT RAISE(ABORT,'invalid creative asset scope'); END;
+      CREATE TRIGGER IF NOT EXISTS creative_material_managed_immutable BEFORE UPDATE ON creative_materials WHEN NEW.blob_id IS NOT OLD.blob_id OR (OLD.blob_id IS NOT NULL AND (NEW.org_id IS NOT OLD.org_id OR NEW.type IS NOT OLD.type OR NEW.url IS NOT OLD.url OR NEW.cover IS NOT OLD.cover)) BEGIN SELECT RAISE(ABORT,'immutable creative asset binding'); END;
+      CREATE TRIGGER IF NOT EXISTS creative_material_no_delete BEFORE DELETE ON creative_materials WHEN OLD.blob_id IS NOT NULL BEGIN SELECT RAISE(ABORT,'archive managed asset'); END;
+    `);
     db.exec('COMMIT');
   } catch (err) {
     db.exec('ROLLBACK');

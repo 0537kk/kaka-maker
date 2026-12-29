@@ -36,7 +36,7 @@ export function desktopAccess(session){
     community:has('work.read')&&!classroomOnly,
     hackathon:!classroomOnly&&(has('hackathon.submit')||has('hackathon.review')||has('work.review')),
     submitHackathon:role==='student'&&has('hackathon.submit')&&!classroomOnly,
-    workRead:has('work.read'),workManage:workspace,materials:has('material.read'),
+    workRead:has('work.read'),workManage:workspace,materials:has('material.read'),creativeMaterials:has('creative_material.read')&&has('class.read'),
   };
 }
 export function canUseWork(session,work){

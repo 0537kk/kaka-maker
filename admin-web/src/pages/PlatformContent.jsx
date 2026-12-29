@@ -11,6 +11,7 @@ import {
 import { api, fmtTime, fmtNum, useOrgs, OrgSelectOptions, roleLabel } from './platformCommon.jsx';
 import { useAuth } from '../api.js';
 import KnowledgeManager from './KnowledgeManager.jsx';
+import CreativeMaterialsManager from './CreativeMaterialsManager.jsx';
 import { useAsync } from './OrgPages.jsx';
 import {
   PageHeader, StatCard, Badge, Button, Modal, Field, Input, Textarea, Select, SearchBox, EmptyState, Loading, DataTable, useToast, useConfirm, Switch,
@@ -38,108 +39,8 @@ export function OrgKnowledge() {
 /* ============================================================
    素材中心（创意素材 + 分类）
 ============================================================ */
-export function SuperMaterials() {
-  const toast = useToast(); const confirm = useConfirm();
-  const q = useAsync(async () => {
-    const [m, c] = await Promise.all([api('/admin/creative-materials?page_size=200'), api('/admin/material-categories?page_size=100')]);
-    return { materials: m.data || [], categories: c.data || [] };
-  }, []);
-  const { orgs, orgMap } = useOrgs();
-  const [status, setStatus] = useState(''); const [type, setType] = useState(''); const [org, setOrg] = useState(''); const [cat, setCat] = useState(''); const [search, setSearch] = useState('');
-  const [modal, setModal] = useState(null); const [f, setF] = useState({}); const [err, setErr] = useState(''); const [busy, setBusy] = useState(false);
-  const [catModal, setCatModal] = useState(false); const [newCat, setNewCat] = useState(''); const [catBusy, setCatBusy] = useState(false);
-  const [viewing, setViewing] = useState(null);
-  const materials = q.data?.materials || []; const categories = q.data?.categories || [];
-  const catMap = useMemo(() => Object.fromEntries(categories.map((c) => [Number(c.id), c.name])), [categories]);
-  const stats = useMemo(() => ({ total: materials.length, pub: materials.filter((m) => m.status === 'published').length, downloads: materials.reduce((s, m) => s + Number(m.downloads || 0), 0), cats: categories.length }), [materials, categories]);
-  const rows = useMemo(() => materials.filter((m) => {
-    if (status && m.status !== status) return false; if (type && m.type !== type) return false; if (cat && String(m.category_id) !== cat) return false;
-    if (org === 'global' ? !!m.org_id : org && String(m.org_id) !== org) return false;
-    if (search.trim()) { const k = search.trim().toLowerCase(); return `${m.title || ''}${m.tags || ''}${m.url || ''}`.toLowerCase().includes(k); }
-    return true;
-  }), [materials, status, type, cat, org, search]);
-  const open = (m) => { setErr(''); if (m) { setModal({ id: m.id }); setF({ title: m.title || '', type: m.type || 'image', category_id: m.category_id ? String(m.category_id) : '', org_id: m.org_id ? String(m.org_id) : '', url: m.url || '', cover: m.cover || '', tags: parseTags(m.tags).join(', '), status: m.status || 'published' }); } else { setModal({}); setF({ title: '', type: 'image', category_id: categories[0] ? String(categories[0].id) : '', org_id: '', url: '', cover: '', tags: '', status: 'published' }); } };
-  const save = async () => {
-    setErr(''); if (!f.title?.trim()) { setErr('请填写素材标题'); return; } if (!f.url?.trim()) { setErr('请填写素材地址（本地演示可使用站内路径或示例地址）'); return; }
-    setBusy(true);
-    const body = { title: f.title.trim(), type: f.type, category_id: f.category_id ? Number(f.category_id) : null, org_id: f.org_id ? Number(f.org_id) : null, url: f.url.trim(), cover: f.cover?.trim() || '', tags: f.tags.split(/[,，]/).map((s) => s.trim()).filter(Boolean), status: f.status || 'published' };
-    try { if (modal?.id) await api(`/admin/creative-materials/${modal.id}`, { method: 'PUT', body }); else await api('/admin/creative-materials', { method: 'POST', body }); toast.success(modal?.id ? '素材已保存' : '素材已添加'); setModal(null); await q.reload(true); } catch (e) { setErr(e.message); } finally { setBusy(false); }
-  };
-  const remove = async (m) => { const ok = await confirm({ title: '删除素材', danger: true, okText: '确认删除', message: `确定删除素材「${m.title}」吗？机构端素材中心将不再展示。` }); if (!ok) return; try { await api(`/admin/creative-materials/${m.id}`, { method: 'DELETE' }); toast.success('素材已删除'); await q.reload(true); } catch (e) { toast.error(e); } };
-  const toggleStatus = async (m) => { try { await api(`/admin/creative-materials/${m.id}`, { method: 'PUT', body: { status: m.status === 'published' ? 'draft' : 'published' } }); toast.success(m.status === 'published' ? '素材已下线' : '素材已发布'); await q.reload(true); } catch (e) { toast.error(e); } };
-  const addCat = async () => { if (!newCat.trim()) return; setCatBusy(true); try { await api('/admin/material-categories', { method: 'POST', body: { name: newCat.trim(), sort: categories.length + 1 } }); toast.success('分类已添加'); setNewCat(''); await q.reload(true); } catch (e) { toast.error(e); } finally { setCatBusy(false); } };
-  const removeCat = async (c) => { const ok = await confirm({ title: '删除分类', danger: true, okText: '删除分类', message: `确定删除分类「${c.name}」吗？该分类下已有素材的分类字段不会自动清空，请先调整这些素材的分类。` }); if (!ok) return; try { await api(`/admin/material-categories/${c.id}`, { method: 'DELETE' }); toast.success('分类已删除'); await q.reload(true); } catch (e) { toast.error(e); } };
-  return (
-    <>
-      <PageHeader title="素材中心" icon={PackageOpen} sub="管理平台公共与各机构的创意素材（图片 / 视频 / 音频 / 文档 / 模板），机构端素材中心会读取已发布的素材。" actions={<div className="row wrap" style={{ gap: 8 }}><Button variant="outline" icon={Layers} onClick={() => setCatModal(true)}>分类管理</Button><Button variant="outline" icon={RefreshCw} onClick={() => q.reload().catch(() => {})}>刷新</Button><Button icon={Plus} onClick={() => open(null)}>上传 / 添加素材</Button></div>} />
-      <div className="grid g4 mb16">
-        <StatCard label="素材总数" value={fmtNum(stats.total)} icon={PackageOpen} tone="purple" hint={`已发布 ${stats.pub} 个`} />
-        <StatCard label="素材分类" value={fmtNum(stats.cats)} icon={Layers} tone="blue" hint="用于机构端按分类筛选素材" />
-        <StatCard label="累计下载" value={fmtNum(stats.downloads)} icon={Download} tone="green" hint="机构端点击下载 / 复制的次数" />
-        <StatCard label="平台公共素材" value={fmtNum(materials.filter((m) => !m.org_id).length)} icon={Globe2} tone="amber" hint="全部机构可用；其余为机构专属素材" />
-      </div>
-      <div className="card pad-0">
-        <div className="filter-bar" style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center', padding: '14px 16px' }}>
-          <SearchBox value={search} onChange={setSearch} placeholder="搜索素材标题、标签、地址…" width={230} />
-          <Select value={type} onChange={(e) => setType(e.target.value)} placeholder="全部类型" options={Object.entries(MATERIAL_TYPES).map(([value, [label]]) => ({ value, label }))} style={{ width: 'auto', minWidth: 100 }} />
-          <Select value={cat} onChange={(e) => setCat(e.target.value)} placeholder="全部分类" options={categories.map((c) => ({ value: String(c.id), label: c.name }))} style={{ width: 'auto', minWidth: 110 }} />
-          <Select value={org} onChange={(e) => setOrg(e.target.value)} placeholder="全部归属" options={[{ value: 'global', label: '平台公共' }, ...orgs.map((o) => ({ value: String(o.id), label: o.name }))]} style={{ width: 'auto', minWidth: 140 }} />
-          <Select value={status} onChange={(e) => setStatus(e.target.value)} placeholder="全部状态" options={[{ value: 'published', label: '已发布' }, { value: 'draft', label: '草稿' }]} style={{ width: 'auto', minWidth: 100 }} />
-          <div className="spacer" /><span className="small muted">共 {rows.length} / {materials.length} 个素材</span>
-        </div>
-        {q.loading && !q.data ? <Loading text="正在加载素材…" /> : q.error && !q.data ? <EmptyState icon={AlertTriangle} title="加载失败" desc={q.error.message} action={<Button onClick={() => q.reload().catch(() => {})}>重试</Button>} /> : (
-          <div style={{ padding: '0 12px 14px' }}>
-            <DataTable rows={rows} emptyText={materials.length === 0 ? '还没有创意素材' : '没有符合条件的素材'} emptyDesc={materials.length === 0 ? '点击右上角“上传 / 添加素材”，录入平台公共素材或机构专属素材。' : '调整筛选条件后再试。'} columns={[
-              { key: 'title', title: '素材', render: (m) => { const [, Icon, tone] = MATERIAL_TYPES[m.type] || MATERIAL_TYPES.other; const tags = parseTags(m.tags); return <div className="row" style={{ gap: 10 }}><div style={{ width: 40, height: 40, borderRadius: 12, background: '#f1f4fb', display: 'grid', placeItems: 'center', color: '#6b7a99', flex: '0 0 auto' }}><Icon size={19} /></div><div><div className="row" style={{ gap: 6 }}><b style={{ fontSize: 13.5 }}>{m.title}</b><Badge tone={tone}>{MATERIAL_TYPES[m.type]?.[0] || m.type || '其他'}</Badge></div><div className="row wrap" style={{ gap: 4, marginTop: 4 }}>{tags.slice(0, 4).map((t, i) => <span key={i} className="small muted" style={{ background: '#f4f6fb', borderRadius: 6, padding: '1px 6px' }}>#{t}</span>)}{tags.length === 0 ? <span className="small muted">暂无标签</span> : null}</div></div></div>; } },
-              { key: 'category', title: '分类', render: (m) => <span className="small">{catMap[Number(m.category_id)] || '未分类'}</span> },
-              { key: 'scope', title: '归属', render: (m) => <ScopeBadge orgId={m.org_id} orgMap={orgMap} /> },
-              { key: 'url', title: '素材地址', render: (m) => m.url ? <a className="small" href={m.url} target="_blank" rel="noreferrer" style={{ color: 'var(--primary)', display: 'inline-block', maxWidth: 170, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', verticalAlign: 'bottom' }} title={m.url}>{m.url}</a> : <span className="small muted">—</span> },
-              { key: 'downloads', title: '下载', align: 'right', render: (m) => <span className="mono small">{fmtNum(m.downloads || 0)}</span> },
-              { key: 'status', title: '状态', render: (m) => { const [label, tone] = PUBLISH_LABEL[m.status] || [m.status, 'gray']; return <Badge tone={tone} dot>{label}</Badge>; } },
-              { key: 'created_at', title: '添加时间', render: (m) => <span className="small muted" style={{ whiteSpace: 'nowrap' }}>{fmtTime(m.created_at)}</span> },
-              { key: '__ops', title: '操作', width: 1, render: (m) => <div className="actions"><Button size="sm" variant="ghost" icon={Eye} onClick={() => setViewing(m)}>预览</Button><Button size="sm" variant="ghost" icon={Pencil} onClick={() => open(m)}>编辑</Button><Button size="sm" variant="ghost" onClick={() => toggleStatus(m)}>{m.status === 'published' ? '下线' : '发布'}</Button><Button size="sm" variant="ghost-danger" icon={Trash2} onClick={() => remove(m)}>删除</Button></div> },
-            ]} />
-          </div>
-        )}
-      </div>
-
-      <Modal open={!!modal} title={modal?.id ? '编辑素材' : '添加素材'} onClose={() => setModal(null)} width={580}
-        footer={<><Button variant="outline" onClick={() => setModal(null)}>取消</Button><Button icon={Save} loading={busy} onClick={save}>{modal?.id ? '保存修改' : '添加素材'}</Button></>}>
-        <div className="stack" style={{ gap: 12 }}>
-          {err ? <div className="login-err">{err}</div> : null}
-          <div className="form-grid">
-            <Field label="素材标题" required className="span2"><Input value={f.title || ''} onChange={(e) => setF((x) => ({ ...x, title: e.target.value }))} maxLength={80} placeholder="例如：卡通小机器人素材包" /></Field>
-            <Field label="素材类型"><Select value={f.type || 'image'} onChange={(e) => setF((x) => ({ ...x, type: e.target.value }))} options={Object.entries(MATERIAL_TYPES).map(([value, [label]]) => ({ value, label }))} /></Field>
-            <Field label="素材分类"><Select value={f.category_id || ''} onChange={(e) => setF((x) => ({ ...x, category_id: e.target.value }))} placeholder="未分类" options={categories.map((c) => ({ value: String(c.id), label: c.name }))} /></Field>
-            <Field label="归属" hint="不选则为平台公共素材，全部机构可用"><Select value={f.org_id || ''} onChange={(e) => setF((x) => ({ ...x, org_id: e.target.value }))} options={[{ value: '', label: '平台公共（全部机构可用）' }, ...orgs.map((o) => ({ value: String(o.id), label: o.name }))]} /></Field>
-            <Field label="发布状态"><Select value={f.status || 'published'} onChange={(e) => setF((x) => ({ ...x, status: e.target.value }))} options={[{ value: 'published', label: '已发布' }, { value: 'draft', label: '草稿' }]} /></Field>
-            <Field label="素材地址 URL" required className="span2" hint="本地演示环境不会自动上传文件，可填写站内路径或示例地址用于展示"><Input value={f.url || ''} onChange={(e) => setF((x) => ({ ...x, url: e.target.value }))} placeholder="https://example.invalid/materials/robot.svg 或 /assets/demo.png" /></Field>
-            <Field label="封面地址（选填）" className="span2"><Input value={f.cover || ''} onChange={(e) => setF((x) => ({ ...x, cover: e.target.value }))} placeholder="封面图 URL，留空则使用默认图标" /></Field>
-            <Field label="标签（用逗号分隔）" className="span2"><Input value={f.tags || ''} onChange={(e) => setF((x) => ({ ...x, tags: e.target.value }))} placeholder="机器人, 卡通, 背景透明" /></Field>
-          </div>
-        </div>
-      </Modal>
-
-      <Modal open={!!viewing} title={viewing ? `素材预览 · ${viewing.title}` : ''} onClose={() => setViewing(null)} width={520}
-        footer={<><Button variant="outline" onClick={() => setViewing(null)}>关闭</Button>{viewing?.url ? <a className="btn btn-ghost" href={viewing.url} target="_blank" rel="noreferrer"><ExternalLink size={14} /> 打开地址</a> : null}</>}>
-        {viewing ? <div className="stack" style={{ gap: 12 }}>
-          <div style={{ height: 180, borderRadius: 14, background: 'linear-gradient(135deg,#eef1ff,#f8f3ff)', display: 'grid', placeItems: 'center', color: 'var(--primary)' }}>{viewing.cover ? <img src={viewing.cover} alt={viewing.title} style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain', borderRadius: 12 }} /> : (() => { const Icon = MATERIAL_TYPES[viewing.type]?.[1] || PackageOpen; return <Icon size={54} strokeWidth={1.4} />; })()}</div>
-          <div className="row wrap" style={{ gap: 6 }}><Badge tone={MATERIAL_TYPES[viewing.type]?.[2] || 'gray'}>{MATERIAL_TYPES[viewing.type]?.[0] || viewing.type}</Badge><Badge tone="blue">{catMap[Number(viewing.category_id)] || '未分类'}</Badge><ScopeBadge orgId={viewing.org_id} orgMap={orgMap} /></div>
-          <div className="small"><span className="muted">素材地址：</span><span className="mono" style={{ wordBreak: 'break-all' }}>{viewing.url || '—'}</span></div>
-          <div className="small"><span className="muted">标签：</span>{parseTags(viewing.tags).join('、') || '—'}</div>
-          <div className="small muted">添加于 {fmtTime(viewing.created_at)} · 累计下载 {fmtNum(viewing.downloads || 0)} 次</div>
-        </div> : null}
-      </Modal>
-
-      <Modal open={catModal} title="素材分类管理" onClose={() => setCatModal(false)} width={460} footer={<Button variant="outline" onClick={() => setCatModal(false)}>关闭</Button>}>
-        <div className="stack" style={{ gap: 10 }}>
-          <div className="row" style={{ gap: 8 }}><Input value={newCat} onChange={(e) => setNewCat(e.target.value)} placeholder="输入新分类名称，例如：背景素材" onKeyDown={(e) => { if (e.key === 'Enter') addCat(); }} /><Button icon={FolderPlus} loading={catBusy} onClick={addCat}>添加</Button></div>
-          {categories.length === 0 ? <EmptyState icon={Layers} title="还没有素材分类" desc="在上方输入名称添加第一个分类。" /> : categories.map((c) => <div key={c.id} className="row between" style={{ padding: '9px 12px', background: '#f8f9fd', borderRadius: 11 }}><span className="row" style={{ gap: 8 }}><Layers size={15} className="muted" /><b style={{ fontSize: 13.5 }}>{c.name}</b><span className="small muted">排序 {c.sort ?? 0} · {materials.filter((m) => Number(m.category_id) === Number(c.id)).length} 个素材</span></span><Button size="sm" variant="ghost-danger" icon={Trash2} onClick={() => removeCat(c)}>删除</Button></div>)}
-        </div>
-      </Modal>
-    </>
-  );
-}
+export function SuperMaterials() { const {user}=useAuth(); const {orgs}=useOrgs(); return <CreativeMaterialsManager scope="admin" user={user} orgs={orgs}/>; }
+export function OrgCreativeMaterials(){const {user}=useAuth();return <CreativeMaterialsManager scope="org" user={user}/>;}
 // 兼容平台“创意素材中心”命名
 export function SuperCreativeOrMaterials() { return <SuperMaterials />; }
 

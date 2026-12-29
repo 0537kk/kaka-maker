@@ -8,6 +8,7 @@ import { Icon } from '../components/Icons.jsx';
 import Mascot from '../components/Mascot.jsx';
 import VisionTool from './VisionTool.jsx';
 import AsrTool from './AsrTool.jsx';
+import CreativeMaterialLibrary from './CreativeMaterialLibrary.jsx';
 import KnowledgeTool from './KnowledgeTool.jsx';
 import TeachingTools from './TeachingTools.jsx';
 import PublicShare,{publicShareAccess} from './PublicShare.jsx';
@@ -836,7 +837,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
     setTransferOpen(false);closeCheckpointTool();closeConversation();const previous=chatContext();const seq=++openSeqRef.current;
     const current=()=>mountedRef.current&&seq===openSeqRef.current;
     // 切换作品后，旧媒体对话框/轮询不再作用于新作品。
-    mediaSeqRef.current++;setMediaTool(null);setVisionTool(null);setAsrTool(null);setKnowledgeTool(null);setTeachingTool(null);setSharingTool(null);setMediaBusy(false);
+    mediaSeqRef.current++;setMediaTool(null);setVisionTool(null);setAsrTool(null);setKnowledgeTool(null);setTeachingTool(null);setSharingTool(null);setMediaBusy(false);setMaterialsOpen(false);
     const oldRun=runRef.current;resetRunState();setOpening(true);
     if (runningRef.current) await stopActive(true);
     if (isRunBusy(oldRun)&&oldRun.status!=='preparing')try{await k.projects.stopRun(runEnvelope(oldRun));}catch{/* activate validates termination */}
@@ -1150,7 +1151,13 @@ export default function Workspace({ user, session, access, notify, engine, onMod
     catch { notify('复制失败，请手动选择编号', 'error'); }
   }
   function scrollToCloud() { rightScrollRef.current?.querySelector('.km-cloud-card')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); }
-  function openMaterials() { if(access.ai){setAsrTool(null);setMaterialsOpen(true);} }
+  function openMaterials() { if(access.ai){setAsrTool(null);setMaterialsOpen({kind:'inspiration'});} }
+  function openCreativeMaterials(){
+    const c=chatContext();if(!access.creativeMaterials||!contextCurrent(c)||workspaceFileBusy()||codeDirtyRef.current||checkpointRef.current||conversationRef.current||sharingTool||visionTool||asrTool||knowledgeTool||teachingTool||mediaTool)return;
+    setMaterialsOpen({kind:'library',context:c});
+  }
+  async function creativeImported(_result,c){if(contextCurrent(c))await refreshFiles(c.projectId,c.generation);}
+
 
   return (
     <div className="km-workspace">
@@ -1434,7 +1441,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
         <div className="km-right-foot">
           <button type="button" onClick={() => refreshEverything(false)}><Icon name="refresh" size={14} />刷新</button>
           <button type="button" onClick={scrollToCloud}><Icon name="cloud" size={15} />云空间</button>
-          {access.ai&&<button type="button" onClick={openMaterials}><Icon name="layers" size={15}/>素材中心</button>}
+          {access.creativeMaterials&&<button type="button" disabled={Boolean(workspaceFileBusy()||codeDirty||!meta.id)} onClick={openCreativeMaterials}><Icon name="layers" size={15}/>创意素材库</button>}{access.ai&&<button type="button" onClick={openMaterials}><Icon name="sparkles" size={15}/>灵感模板</button>}
         </div>
       </aside>
 
@@ -1488,7 +1495,8 @@ export default function Workspace({ user, session, access, notify, engine, onMod
         </div>
       )}
 
-      {access.ai && materialsOpen && (
+      {access.creativeMaterials&&materialsOpen?.kind==='library'&&contextCurrent(materialsOpen.context)&&<CreativeMaterialLibrary key={chatKey(materialsOpen.context)} session={session} context={materialsOpen.context} projectTitle={meta.title} isCurrent={()=>contextCurrent(materialsOpen.context)} onImported={creativeImported} onClose={()=>setMaterialsOpen(false)}/>}
+      {access.ai && materialsOpen?.kind==='inspiration' && (
         <div className="km-modal-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setMaterialsOpen(false); }}>
           <div className="km-materials-modal" role="dialog" aria-modal="true" aria-label="素材中心">
             <div className="km-modal-head"><div><span className="km-modal-ico"><Icon name="layers" size={18} /></span><div><h3>灵感素材中心</h3><p>选一个起点，把想法改成你自己的样子</p></div></div><button type="button" className="km-icon-btn" aria-label="关闭" onClick={() => setMaterialsOpen(false)}><span style={{ fontSize: 20 }}>×</span></button></div>
