@@ -13,6 +13,7 @@ import crypto from 'node:crypto';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
+import { prepareMacMirror } from './pack-win-policy.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DESKTOP = path.resolve(__dirname, '..');
@@ -103,9 +104,8 @@ fs.cpSync(RUNTIME_PY_HOME, path.join(stage, 'runtime', 'python'), {
 });
 console.log(`[pack] 引擎运行时：Hermes source + overlay + site-packages + CPython ${RUNTIME_VERSION}`);
 const engineFiles = walk(ENGINE_SRC).map(({ full, rel }) => ({ path: rel, bytes: fs.statSync(full).size, sha256: sha256(full) }));
-fs.rmSync(MIRROR, { recursive: true, force: true });
-fs.mkdirSync(MIRROR, { recursive: true });
 const engineTarName = `kaka-hermes-runtime-${brand.engine_version}.tar.gz`;
+prepareMacMirror(MIRROR, engineTarName); // preserve other platforms and versions
 const engineTar = path.join(MIRROR, engineTarName);
 run('tar', ['-czf', engineTar, '-C', stage, 'engine', 'runtime']);
 const engineSha = sha256(engineTar);

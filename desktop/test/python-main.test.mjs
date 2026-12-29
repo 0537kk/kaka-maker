@@ -26,6 +26,11 @@ test('真实main IPC+本地CPython：教学默认、源码hash/当前项目/身�
    return Response.json({error:{code:'forbidden',message:'fixture forbidden'}},{status:403});},
  });
  vm.runInContext(fs.readFileSync(mainPath,'utf8')+'\nuserData='+JSON.stringify(dir)+';mainWindow={isDestroyed:()=>false,webContents:{send:(n,v)=>capture(n,v)}};registerIpc();',Object.assign(ctx,{capture:(n,v)=>events.push({n,v})}),{filename:mainPath});
+ // Packaged resources, not an ambient development manifest or engine directory.
+ electron.app.isPackaged=true;ctx.process.env.KAKA_RUNTIME_MANIFEST=path.join(dir,'other.json');ctx.process.env.KAKA_ENGINE_ROOT=path.join(dir,'other-engine');
+ assert.equal(vm.runInContext('runtimeManifestPath()',ctx),path.join(dir,'runtime-manifest.json'));
+ assert.equal(vm.runInContext('engineRootDir()',ctx),path.join(dir,'runtime-env','engine'));
+ electron.app.isPackaged=false;delete ctx.process.env.KAKA_RUNTIME_MANIFEST;delete ctx.process.env.KAKA_ENGINE_ROOT;
  const call=(n,p)=>Promise.resolve().then(()=>handlers.get(n)(null,p)),pyEvent=(runId,type)=>events.find(e=>e.n==='project-run:event'&&e.v.runId===runId&&e.v.type===type)?.v;
  const output=runId=>events.filter(e=>e.n==='project-run:event'&&e.v.runId===runId&&e.v.type==='output').map(e=>e.v.text).join('');
  const done=runId=>wait(()=>pyEvent(runId,'exit')||pyEvent(runId,'error'));
@@ -37,6 +42,13 @@ test('真实main IPC+本地CPython：教学默认、源码hash/当前项目/身�
  const run=async(p,runId,over={})=>call('projects:run-file',{...p,path:'lesson.py',expectedSourceHash:(await read(p)).sourceHash,runId,...over});
  const runEnv=(p,runId)=>({projectId:p.id,expectedEpoch:p.expectedEpoch,expectedGeneration:p.expectedGeneration,runId});
  let epoch=await login('student'),A=await project('A',epoch),B=await project('B',epoch);
+ const oldPlatform=ctx.process.platform;ctx.process.platform='win32';
+ for(const name of ['META.JSON','chats.json ','foo:secret','NUL.txt','foo/../index.html','LONGFI~1.PY']){
+   await assert.rejects(()=>call('projects:write',{...A,path:name,content:'bad'}));
+   await assert.rejects(()=>call('projects:read',{...A,path:name}));
+ }
+ ctx.process.platform=oldPlatform;
+
  await write(A,'name = input("name: ")\nprint("hello", name)');
  assert.match((await read(A)).sourceHash,/^[a-f0-9]{64}$/);
  assert.equal((await run(A,'run-not-active')).ok,false);
@@ -77,6 +89,11 @@ test('真实main IPC+本地CPython：教学默认、源码hash/当前项目/身�
  limited=false;role='teacher';userId=8;epoch=await login('teacher');const T=await project('teacher',epoch);await activate(T);
  await write(T,'import os, pathlib\nprint("native", os.environ.get("OPENAI_API_KEY"), os.environ.get("PYTHONPATH"))\npathlib.Path("native-ok.txt").write_text("fixture")');
  assert.equal((await run(T,'run-native-unconfirmed',{mode:'native'})).ok,false);
+ ctx.process.platform='win32';const countNative=launches.length;
+ const winNative=await run(T,'run-native-win-disabled',{mode:'native',confirmedNative:true});
+ assert.equal(winNative.ok,false);assert.equal(winNative.code,'native_platform_unavailable');assert.equal(launches.length,countNative);
+ ctx.process.platform=oldPlatform;
+
  const n=await run(T,'run-native-confirmed',{mode:'native',confirmedNative:true});assert.equal(n.ok,true);assert.equal(n.mode,'native');assert.equal(n.timeoutMs,120000);
  assert.equal((await done(n.runId)).code,0);assert.match(output(n.runId),/native None None/);assert.equal((await call('projects:read',{...T,path:'native-ok.txt'})).content,'fixture');
  // A verified restart/revocation cancels the actual child and discards its old output.

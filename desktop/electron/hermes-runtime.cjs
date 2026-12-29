@@ -15,6 +15,7 @@ const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
 const WebSocket = require('ws');
 const {CODE_MODEL_ID,validUpstreamModelId,validNamedGateway}=require('./named-model.cjs');
+const {assertPe64}=require('./runtime-platform.cjs');
 
 const MODEL_ID = 'kaka-local';
 const REASONING_EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh'];
@@ -182,19 +183,20 @@ class HermesRuntime {
   }
 
   _python() {
-    const override = process.env.KAKA_PYTHON;
+    const override = !this.app?.isPackaged&&process.env.KAKA_PYTHON;
     if (override) return { cmd: override, env: {}, bundled: false };
     if (this.pythonPath) {
-      if (!fs.existsSync(this.pythonPath)) throw new Error(`本机运行环境缺少 Python 解释器：${this.pythonPath}`);
-      const site = this.sitePackages || path.join(this.engineRoot, '.venv', 'lib', 'python3.12', 'site-packages');
+      if (!fs.existsSync(this.pythonPath)) throw new Error('本机运行环境缺少 Python 解释器');
+      if(this.app?.isPackaged&&process.platform==='win32')assertPe64(this.pythonPath);
+      const site = this.sitePackages || path.join(this.engineRoot,'.venv',...(process.platform==='win32'?['Lib','site-packages']:['lib','python3.12','site-packages']));
       if (!fs.existsSync(site)) throw new Error(`本机运行环境缺少 Python 依赖：${site}`);
       // 不使用开发机 venv / site-packages 的绝对路径；只加载本次启动时被校验过的已安装环境。
       return { cmd: this.pythonPath, env: { PYTHONPATH: `${site}${path.delimiter}${this.engineRoot}`, PYTHONNOUSERSITE: '1', PYTHONUTF8: '1' }, bundled: false, installed: true };
     }
-    if (this.app.isPackaged) {
+    if (this.app?.isPackaged) {
       throw new Error('本机 Hermes 运行环境尚未准备完成，请稍候或重新检查下载。');
     }
-    const venvPython = path.join(this.engineRoot, '.venv', 'bin', 'python');
+    const venvPython = path.join(this.engineRoot,'.venv',...(process.platform==='win32'?['Scripts','python.exe']:['bin','python']));
     if (fs.existsSync(venvPython)) return { cmd: venvPython, env: {}, bundled: false };
     throw new Error(`没有找到 Hermes 的 Python 运行环境（${venvPython}）。`);
   }
@@ -221,6 +223,8 @@ class HermesRuntime {
       if (this.ws) { try { this.ws.terminate(); } catch { /* ignore */ } this.ws = null; }
       this.wsOpen = false;
       const py = this._python();
+      const inheritedEnv={...process.env};
+      if(py.installed)for(const k of Object.keys(inheritedEnv))if(/^(?:PYTHON|DYLD_|LD_)/i.test(k))delete inheritedEnv[k];
       const model = this._modelProfile();
       if(model.unavailable)throw Error('编程模型不可用，请主动重新选择。');
       const modelScript = path.join(this.overlayDir, 'hermes_local_model.py');
@@ -246,15 +250,15 @@ class HermesRuntime {
         if (this.stopping) return this.status();
         this.modelProcess = spawn(py.cmd, ['-u', modelScript, '--port', String(this.modelPort)], {
           cwd: this.overlayDir,
-          env: { ...process.env, ...py.env, PYTHONUNBUFFERED: '1', PYTHONIOENCODING: 'utf-8', PYTHONDONTWRITEBYTECODE: '1', KAKA_MODEL_ID: MODEL_ID },
-          stdio: ['ignore', 'pipe', 'pipe'],
+          env: { ...inheritedEnv, ...py.env, PYTHONUNBUFFERED: '1', PYTHONIOENCODING: 'utf-8', PYTHONDONTWRITEBYTECODE: '1', KAKA_MODEL_ID: MODEL_ID },
+          stdio: ['ignore', 'pipe', 'pipe'],windowsHide:true,shell:false,
         });
         this._wireChild(this.modelProcess, 'local-model', '本地测试模型');
         await this._waitFor(async () => {
           if (this.modelProcess.exitCode !== null) throw new Error(`本地测试模型提前退出（退出码 ${this.modelProcess.exitCode}）`);
           const r = await fetch(`http://127.0.0.1:${this.modelPort}/health`, { signal: AbortSignal.timeout(1000) });
           return r.ok;
-        }, 20000, '本地测试模型启动超时');
+        }, process.platform==='win32'?45000:20000, '本地测试模型启动超时');
         if (this.stopping) return this.status();
       } else {
         this.modelProcess = null;
@@ -268,7 +272,7 @@ class HermesRuntime {
       this._gatewayEvent();
       const serverCode = `from hermes_cli.web_server import start_server; start_server(host='127.0.0.1', port=${this.hermesPort}, open_browser=False)`;
       const hermesEnv = {
-        ...process.env, ...py.env,
+        ...inheritedEnv, ...py.env,
         HERMES_HOME: this.hermesHome,
         HERMES_TUI_TOOLSETS: 'file',
         HERMES_DASHBOARD_SESSION_TOKEN: this.token,
@@ -279,7 +283,7 @@ class HermesRuntime {
       if (!model.demo) hermesEnv.KAKA_GATEWAY_TOKEN = model.token;
       if (this.stopping) return this.status();
       this.hermesProcess = spawn(py.cmd, ['-u', '-c', serverCode], {
-        cwd: this.engineRoot, env: hermesEnv, stdio: ['ignore', 'pipe', 'pipe'],
+        cwd: this.engineRoot, env: hermesEnv, stdio: ['ignore', 'pipe', 'pipe'],windowsHide:true,shell:false,
       });
       this._wireChild(this.hermesProcess, 'hermes', 'Hermes 网关');
       let statusJson = null;
@@ -289,7 +293,7 @@ class HermesRuntime {
         if (!r.ok) return false;
         statusJson = await r.json().catch(() => null);
         return Boolean(statusJson);
-      }, 45000, 'Hermes 网关启动超时');
+      }, process.platform==='win32'?120000:45000, 'Hermes 网关启动超时');
       if (this.stopping) return this.status();
       this.version = String(statusJson?.version || '0.18.21');
       this._record('hermes', `upstream hermes-agent ${this.version} ready at 127.0.0.1:${this.hermesPort}`);

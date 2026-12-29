@@ -13,6 +13,7 @@
     "start": "electron .",
     "dev": "concurrently -k \"npm:dev:renderer\" \"wait-on http://127.0.0.1:5173 && cross-env KAKA_DEV_URL=http://127.0.0.1:5173 electron .\"",
     "pack": "npm run build:renderer && node scripts/pack.mjs",
+    "pack:win": "node scripts/pack-win.mjs",
     "test": "node --test test/*.test.mjs",
     "verify": "node scripts/verify-cloud.mjs",
     "e2e": "node scripts/e2e-hermes.mjs",

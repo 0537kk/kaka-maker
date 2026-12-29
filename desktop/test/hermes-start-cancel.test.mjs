@@ -55,3 +55,17 @@ test('Hermes 启动端口等待和 spawn 前取消时不得启动旧子进程或
   assert.equal(spawnCalls.length,prior);
   assert.equal(second.hermesProcess,null);
 });
+
+test('packaged Hermes uses only installed interpreter/dependencies, never KAKA_PYTHON override',t=>{
+  const d=fs.mkdtempSync(path.join(os.tmpdir(),'kaka-hermes-python-pin-'));t.after(()=>fs.rmSync(d,{recursive:true,force:true}));
+  const py=path.join(d,'verified-python'),site=path.join(d,'verified-site');fs.writeFileSync(py,'synthetic file');fs.mkdirSync(site);
+  const modulePath=fileURLToPath(new URL('../electron/hermes-runtime.cjs',import.meta.url)),localRequire=createRequire(modulePath);
+  const fakeProcess={...process,platform:'darwin',arch:'arm64',env:{KAKA_PYTHON:path.join(d,'untrusted-python')}};
+  const ctx=vm.createContext({module:{exports:{}},require:localRequire,process:fakeProcess,console,Buffer,URL,setTimeout,clearTimeout,AbortSignal});
+  vm.runInContext(fs.readFileSync(modulePath,'utf8'),ctx,{filename:modulePath});
+  const {HermesRuntime}=ctx.module.exports,options={engineRoot:d,overlayDir:d,userData:d};
+  const packaged=new HermesRuntime({...options,app:{isPackaged:true},pythonPath:py,sitePackages:site});
+  assert.equal(packaged.pythonCommand().cmd,py);assert.equal(packaged.pythonCommand().env.PYTHONPATH,site+path.delimiter+d);
+  assert.throws(()=>new HermesRuntime({...options,app:{isPackaged:true}}).pythonCommand(),/尚未准备/);
+  assert.equal(new HermesRuntime({...options,app:{isPackaged:false}}).pythonCommand().cmd,fakeProcess.env.KAKA_PYTHON);
+});

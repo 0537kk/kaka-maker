@@ -8,6 +8,7 @@ const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
 const { HermesRuntime } = require('./hermes-runtime.cjs');
 const { RuntimeBootstrap } = require('./runtime-bootstrap.cjs');
+const {safeProjectRelative,assertPe64,completePythonAllowed}=require('./runtime-platform.cjs');
 const { decodeMediaDataUrl, downloadMediaUrl, saveMediaAsset } = require('./media-assets.cjs');
 const { capabilitiesFromMe, identityValid, desktopAllowed, sessionFailure } = require('./session-policy.cjs');
 const {accountStorage,safeAccountPath,assertCleanTree,anonymousRuntime,legacyProjectsPresent}=require('./account-storage.cjs');
@@ -36,12 +37,12 @@ if (process.env.KAKA_USER_DATA) {
 app.setName(BRAND.name);
 
 const DEV_ENGINE_ROOT = path.join(__dirname, '..', '..', 'engine');
-const runtimeManifestPath = () => process.env.KAKA_RUNTIME_MANIFEST || (app.isPackaged
+const runtimeManifestPath = () => app.isPackaged
   ? path.join(process.resourcesPath, 'runtime-manifest.json')
-  : path.join(__dirname, '..', '..', 'releases', 'runtime-mirror', 'runtime-manifest.json'));
+  : process.env.KAKA_RUNTIME_MANIFEST||path.join(__dirname, '..', '..', 'releases', 'runtime-mirror',process.platform==='win32'?'runtime-manifest-win32-x64.json':'runtime-manifest.json');
 let packagedManifest = null;
 if (app.isPackaged) {
-  try { packagedManifest = JSON.parse(fs.readFileSync(runtimeManifestPath(), 'utf8')); } catch { /* startup will report a friendly manifest error */ }
+  try {const file=runtimeManifestPath(),st=fs.statSync(file);if(!st.isFile()||st.size>1024*1024)throw Error('invalid manifest');packagedManifest = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* startup will report a friendly manifest error */ }
 }
 let brandMeta = { engine_version: '0.18.21-kaka.2', persona: '阿飞', share_site: false };
 if (packagedManifest && packagedManifest.brand) brandMeta = { ...brandMeta, ...packagedManifest.brand };
@@ -67,8 +68,8 @@ let asrOperation=null;
 let teachingOperation=null;
 let sharingOperation=null;
 let refreshingModels = false;
-const engineDir = () => process.env.KAKA_ENGINE_DIR || (app.isPackaged ? path.join(activeRuntimeEnv?.engineRoot || path.join(userData || '', 'runtime-env', 'engine'), 'kaka') : path.join(DEV_ENGINE_ROOT, 'kaka'));
-const engineRootDir = () => process.env.KAKA_ENGINE_ROOT || (app.isPackaged ? (activeRuntimeEnv?.engineRoot || path.join(userData || '', 'runtime-env', 'engine')) : DEV_ENGINE_ROOT);
+const engineDir = () => app.isPackaged ? path.join(activeRuntimeEnv?.engineRoot || path.join(userData || '', 'runtime-env', 'engine'), 'kaka') : process.env.KAKA_ENGINE_DIR||path.join(DEV_ENGINE_ROOT,'kaka');
+const engineRootDir = () => app.isPackaged ? (activeRuntimeEnv?.engineRoot || path.join(userData || '', 'runtime-env', 'engine')) : process.env.KAKA_ENGINE_ROOT||DEV_ENGINE_ROOT;
 
 let mainWindow = null;
 let userData = '';
@@ -130,14 +131,8 @@ function runtimeUserData(){
   const storage=activeAccount||anonymousRuntime(userData);
   return assertCleanTree(storage,storage.runtime);
 }
-function safeRel(rel) {
-  const raw = String(rel ?? '').replace(/\\/g, '/').trim();
-  if (!raw || raw.length > 200 || raw.includes('\0')) throw new Error('非法的文件名');
-  const norm = path.posix.normalize(raw);
-  if (norm === '.' || norm === '..' || norm.startsWith('/') || norm.startsWith('../') || norm.includes('/../')) throw new Error('文件不能越出当前项目目录');
-  if (['meta.json', 'chats.json'].includes(norm)) throw new Error('这个文件由咔咔创客管理');
-  return norm;
-}
+function safeRel(rel) {return safeProjectRelative(rel,{platform:process.platform});}
+
 function resolveIn(base, rel) {
   const abs = path.resolve(base, ...rel.split('/'));
   if (abs !== base && !abs.startsWith(base + path.sep)) throw new Error('文件不能越出当前项目目录');
@@ -205,7 +200,7 @@ function listProjectFiles(id) {
     for (const entry of entries) {
       if (entry.name.startsWith('.') || entry.name.endsWith('.kaka-tmp')) continue;
       const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
-      if (['meta.json', 'chats.json'].includes(rel)) continue;
+      try{safeRel(rel);}catch{continue;}
       if (entry.isDirectory()) walk(path.join(dir, entry.name), rel, depth + 1);
       else if(entry.isFile()){
         try{const size=fs.statSync(projectPath(path.join(dir,entry.name),{mustExist:true})).size;out.push({path:rel,size});}catch{/* 跳过链接和无效文件 */}
@@ -219,7 +214,7 @@ function listProjectFiles(id) {
 function runFailure(message,code='run_unavailable'){return {ok:false,code,error:message};}
 function sameRunProject(id,epoch,generation){return activeRunProject?.id===id&&activeRunProject.epoch===epoch&&activeRunProject.generation===generation&&generationFor(id)===generation;}
 function nativeRunAllowed(meta){
-  return ['teacher','org_admin'].includes(session.user?.role)&&signedIn('class.read')&&!Object.hasOwn(meta||{},'classroom');
+  return completePythonAllowed(process.platform)&&['teacher','org_admin'].includes(session.user?.role)&&signedIn('class.read')&&!Object.hasOwn(meta||{},'classroom');
 }
 function runIdentity(epoch,generation,id){
   if(!Number.isSafeInteger(epoch)||epoch!==sessionEpoch||!Number.isSafeInteger(generation)||generation<0)throw Object.assign(new Error('需要当前已验证的登录和作品文件版本。'),{code:'session_changed'});
@@ -247,9 +242,9 @@ function pythonForProjectRun(mode) {
   else if(installed?.python){
     cmd=installed.python;
     sitePaths=[installed.sitePackages,installed.engineRoot].filter(p=>typeof p==='string'&&path.isAbsolute(p));
-  }else if(!app.isPackaged)cmd=path.join(DEV_ENGINE_ROOT,'.venv','bin','python');
+  }else if(!app.isPackaged)cmd=path.join(DEV_ENGINE_ROOT,'.venv',...(process.platform==='win32'?['Scripts','python.exe']:['bin','python']));
   if(typeof cmd!=='string'||!path.isAbsolute(cmd))throw Object.assign(new Error('本机 Python 运行环境尚未准备好；不会切换到其他解释器。'),{code:'runner_unavailable'});
-  try{const st=fs.statSync(cmd);if(!st.isFile())throw Error('not file');fs.accessSync(cmd,fs.constants.X_OK);}
+  try{const st=app.isPackaged?fs.lstatSync(cmd):fs.statSync(cmd);if(!st.isFile()||app.isPackaged&&(st.isSymbolicLink()||st.nlink!==1))throw Error('not file');if(process.platform==='win32'){if(app.isPackaged)assertPe64(cmd);}else fs.accessSync(cmd,fs.constants.X_OK);}
   catch{throw Object.assign(new Error('本机 Python 解释器不可用；请检查已安装的运行环境。'),{code:'runner_unavailable'});}
   return {cmd,sitePaths:mode==='native'?sitePaths:[]};
 }
@@ -1373,7 +1368,7 @@ function bootstrapForPackage() {
   if (!bootstrapRuntime) {
     bootstrapRuntime = new RuntimeBootstrap({
       app, userData, manifestPath: runtimeManifestPath(), manifest: packagedManifest || null,
-      rootDir: process.env.KAKA_RUNTIME_DIR || undefined,
+      rootDir: !app.isPackaged&&process.env.KAKA_RUNTIME_DIR || undefined,
       mirrorBases: runtimeMirrorBases(),
       onEvent: (evt) => { emitEngine(evt); },
       log: (line) => { if (runtimeVerbose()) console.log(`[kaka-bootstrap] ${line}`); },
@@ -1797,6 +1792,7 @@ function registerIpc() {
       if(!sameRunProject(id,expectedEpoch,expectedGeneration)||activationPending)return runFailure('请先打开当前作品，再运行当前文件。','activation_changed');
       if(!['education','native'].includes(mode)||mode==='education'&&confirmedNative===true)return runFailure('不支持该 Python 运行选择。','run_invalid');
       const rid=projectWriter(id,expectedEpoch,expectedGeneration),meta=requireExistingProject(rid),r=safeRel(rel);
+      if(mode==='native'&&!completePythonAllowed(process.platform))return runFailure('Windows x64 暂不提供本机完整 Python：子进程树安全退出尚未经实机验证；可使用默认教学 Python。','native_platform_unavailable');
       if(mode==='native'&&(confirmedNative!==true||!nativeRunAllowed(meta)))return runFailure('本机完整 Python 仅限正常登录且明确确认的教师或机构管理员本人非课堂作品。','forbidden');
       if(!/\.py$/i.test(r))return runFailure('仅支持运行当前作品内的 Python（.py）文件。','source_invalid');
       if(typeof runId!=='string'||!/^[A-Za-z0-9_-]{12,100}$/.test(runId)||usedRunIds.has(runId)||usedRunIds.size>=4096)return runFailure('运行标识无效、已使用或已达到本次登录的运行标识上限。','run_invalid');
@@ -2291,10 +2287,8 @@ function registerProjectProtocol() {
     try {
       const u = new URL(request.url);
       const id=safeProjectId(u.hostname);requireExistingProject(id);const fileGeneration=generationFor(id),sameFileGeneration=()=>generationFor(id)===fileGeneration&&!checkpointOperation;
-      let rel; try { rel = decodeURIComponent(u.pathname || '/index.html'); } catch { rel = '/index.html'; }
-      rel = rel.replace(/^\/+/, '') || 'index.html';
-      const norm = path.posix.normalize(rel);
-      if (norm === '..' || norm.startsWith('../') || norm.startsWith('/') || ['meta.json', 'chats.json'].includes(norm)) throw new Error('denied');
+      const rel=decodeURIComponent(u.pathname || '/index.html').replace(/^\//,'')||'index.html';
+      const norm=safeRel(rel);
       const storage=activeAccount,root=projectDir(id),abs=resolveIn(root,norm);
       if (!fs.existsSync(abs)) return new Response('还没有这个文件，先和阿飞一起做一个吧。', { status: 404, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
       const realRoot=await fsp.realpath(root);const realAbs=await fsp.realpath(abs);

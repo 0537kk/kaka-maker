@@ -6,6 +6,7 @@ const fs=require('node:fs');
 const path=require('node:path');
 const crypto=require('node:crypto');
 const {safeAccountPath,isVerifiedAccountStorage}=require('./account-storage.cjs');
+const {isWindowsPathComponent}=require('./runtime-platform.cjs');
 
 const MAX_FILES=1024,MAX_ENTRIES=2048,MAX_BYTES=64*1024*1024,MAX_DEPTH=32;
 const MAX_MANAGED=16*1024*1024,MAX_MANIFEST=8*1024*1024;
@@ -49,7 +50,7 @@ function mustProject(storage,id){const root=projectRoot(storage,id);valid(dir(st
 function mode(st){return st.mode&0o777;}
 function cleanName(name){
   // Refuse ambiguous/platform-special names rather than omitting them.
-  return typeof name==='string'&&name!=='.'&&name!=='..'&&name.length>0&&Buffer.byteLength(name)<=255&&!/[\x00-\x1f\x7f\\/:*?"<>|]/.test(name)&&!/[ .]$/.test(name)&&!/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name)&&!name.includes('\ufffd');
+  return isWindowsPathComponent(name)&&Buffer.byteLength(name)<=255;
 }
 const pathKey=name=>name.normalize('NFC').toLowerCase();
 function relName(rel,code='checkpoint_unsafe'){

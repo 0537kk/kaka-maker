@@ -1,0 +1,64 @@
+name: Release readiness (source checks only)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-x64-contract:
+    name: Windows x64 runtime and packaging contracts
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: '22.x'
+          architecture: x64
+          package-manager-cache: false
+      - name: Confirm runner and Node architecture
+        shell: pwsh
+        run: |
+          node --version
+          node -e "if(process.platform!=='win32'||process.arch!=='x64'||process.versions.node.split('.')[0]!=='22')process.exit(1)"
+      - name: Run synthetic, cross-platform contracts (no binary downloads or builds)
+        shell: pwsh
+        run: node --test desktop/test/pack-win.test.mjs desktop/test/runtime-platform.test.mjs desktop/test/runtime-bootstrap.test.mjs
+
+  macos-source-regression:
+    name: macOS source checks and renderer builds
+    runs-on: macos-15
+    timeout-minutes: 25
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: '22.x'
+          package-manager-cache: false
+      - name: Confirm runner and Node major
+        run: |
+          node --version
+          node -e "if(process.platform!=='darwin'||process.versions.node.split('.')[0]!=='22')process.exit(1)"
+      - name: Run synthetic runtime and packaging contracts
+        run: node --test desktop/test/pack-win.test.mjs desktop/test/runtime-platform.test.mjs desktop/test/runtime-bootstrap.test.mjs
+      - name: Install locked npm dependencies
+        run: |
+          npm --prefix cloud-api ci --no-audit --no-fund
+          npm --prefix admin-web ci --no-audit --no-fund
+          npm --prefix desktop ci --no-audit --no-fund
+      - name: Compile both renderers (not a desktop package)
+        run: |
+          npm run build:admin
+          npm run build:desktop
+      - name: Selected synthetic service and permission checks
+        run: |
+          node --test cloud-api/test/operations.test.js cloud-api/test/production-check.test.js
+          node --test admin-web/test/permissions.test.js admin-web/test/operations-policy.test.js

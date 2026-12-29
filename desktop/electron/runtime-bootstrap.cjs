@@ -10,14 +10,13 @@
 const fs = require('node:fs');
 const fsp = fs.promises;
 const path = require('node:path');
-const os = require('node:os');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
 const { Readable, Transform } = require('node:stream');
 const { pipeline } = require('node:stream/promises');
 
 const MARKER_NAME = '.kaka-runtime-installed.json';
-const SCHEMA = 1;
+const {validateRuntimeManifest,preflightRuntimeArchive,assertPe64,systemTarPath,activateRuntimeDirectory}=require('./runtime-platform.cjs');
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function sha256File(file) {
@@ -37,11 +36,15 @@ function safeRel(rel) {
   return norm;
 }
 
-function safeUrl(base, file) {
+function safeUrl(base, file, {windows=false}={}) {
   let u;
-  try { u = new URL(String(base).replace(/\/+$/, '') + '/' + encodeURIComponent(file)); } catch { throw new Error(`运行时镜像地址无效：${base}`); }
-  if (!['http:', 'https:'].includes(u.protocol)) throw new Error('运行时镜像只支持 http / https');
-  return u.toString();
+  try {
+    u=new URL(base);
+    if(!['http:','https:'].includes(u.protocol)||u.username||u.password||u.search||u.hash||/[?#]/.test(String(base)))throw Error('invalid');
+    if(windows&&u.protocol==='http:'&&!['localhost','127.0.0.1','[::1]'].includes(u.hostname))throw Error('insecure');
+    // URL normalization cannot change the fixed manifest filename or origin.
+    u.pathname=u.pathname.replace(/\/+$/,'')+'/'+encodeURIComponent(file);return u.toString();
+  } catch {throw Error(windows?'Windows 运行时镜像须为 HTTPS 或本机回环 HTTP，且不得包含凭据或查询参数':'运行时镜像地址无效');}
 }
 
 function friendlyError(err) {
@@ -59,11 +62,11 @@ class RuntimeBootstrap {
     this.userData = userData;
     this.manifestPath = manifestPath;
     this._manifestOverride = manifest;
-    this.rootDir = rootDir || process.env.KAKA_RUNTIME_DIR || path.join(userData, 'runtime-env');
+    this.rootDir = (!app?.isPackaged && (rootDir || process.env.KAKA_RUNTIME_DIR)) || path.join(userData, 'runtime-env');
     this.mirrorBases = (Array.isArray(mirrorBases) ? mirrorBases : []).map((s) => String(s || '').trim()).filter(Boolean);
     this.onEvent = onEvent || (() => {});
     this.log = log;
-    this.downloadTimeoutMs = Number(downloadTimeoutMs || process.env.KAKA_RUNTIME_DOWNLOAD_TIMEOUT_MS) || 60000;
+    this.downloadTimeoutMs = Math.min(180000,Math.max(1000,Number(downloadTimeoutMs || (!app?.isPackaged && process.env.KAKA_RUNTIME_DOWNLOAD_TIMEOUT_MS)) || 60000));
     this.state = 'idle';
     this.stage = '尚未检查';
     this.progress = 0;
@@ -111,32 +114,47 @@ class RuntimeBootstrap {
     let m = this._manifestOverride;
     if (!m) {
       if (!this.manifestPath) throw new Error('缺少运行时清单（runtime-manifest.json）');
-      try { m = JSON.parse(fs.readFileSync(this.manifestPath, 'utf8')); } catch (e) { throw new Error(`读取运行时清单失败：${e.message}`); }
+      try { const st=fs.statSync(this.manifestPath); if(!st.isFile()||st.size>1024*1024)throw Error('invalid manifest');m = JSON.parse(fs.readFileSync(this.manifestPath, 'utf8')); } catch { throw new Error('读取运行时清单失败'); }
     }
-    if (!m || m.schema !== SCHEMA) throw new Error('运行时清单版本不受支持');
-    if (!m.archive || !m.archive.file || !/^[0-9a-f]{64}$/i.test(String(m.archive.sha256 || '')) || !(Number(m.archive.bytes) > 0)) throw new Error('运行时清单缺少有效的归档信息');
-    if (!Array.isArray(m.checks) || !m.checks.length) throw new Error('运行时清单缺少完整性校验信息');
-    if (!m.python || !m.engineRoot || !m.sitePackages) throw new Error('运行时清单缺少启动路径');
-    return m;
+    return validateRuntimeManifest(m,{platform:process.platform,arch:process.arch});
   }
 
   _checkRoot(root, manifest, { requireMarker = true } = {}) {
-    if (!fs.existsSync(root) || !fs.statSync(root).isDirectory()) return { ok: false, reason: 'missing', detail: '本机还没有安装运行环境' };
+    const win=manifest.schema===2;
+    let rootStat;
+    try{rootStat=fs.lstatSync(root);}catch(e){return {ok:false,reason:e.code==='ENOENT'?'missing':'corrupt',detail:'本机运行环境目录不可用'};}
+    if(!rootStat.isDirectory()||rootStat.isSymbolicLink())return {ok:false,reason:'corrupt',detail:'本机运行环境目录不是普通目录'};
     const markerPath = path.join(root, MARKER_NAME);
     let marker = null;
     if (requireMarker) {
-      try { marker = JSON.parse(fs.readFileSync(markerPath, 'utf8')); } catch { return { ok: false, reason: 'incomplete', detail: '运行环境安装记录缺失' }; }
-      if (Number(marker.schema) !== SCHEMA || marker.archiveSha256 !== manifest.archive.sha256 || marker.runtimeVersion !== manifest.runtimeVersion) return { ok: false, reason: 'outdated', detail: '运行环境版本需要更新' };
-      if (marker.bytes !== Number(manifest.archive.bytes)) return { ok: false, reason: 'incomplete', detail: '运行环境安装记录不完整' };
+      try {const st=fs.lstatSync(markerPath);if(!st.isFile()||st.isSymbolicLink()||st.nlink!==1||st.size>16384)throw Error('invalid marker');marker = JSON.parse(fs.readFileSync(markerPath, 'utf8')); } catch { return { ok: false, reason: 'incomplete', detail: '运行环境安装记录缺失' }; }
+      if (marker.schema !== manifest.schema || marker.archiveSha256 !== manifest.archive.sha256 || marker.runtimeVersion !== manifest.runtimeVersion ||
+          (win && (marker.platform!==manifest.platform||marker.arch!==manifest.arch||marker.pythonVersion!==manifest.pythonVersion))) return { ok: false, reason: 'outdated', detail: '运行环境平台或版本需要更新' };
+      if (marker.bytes !== manifest.archive.bytes) return { ok: false, reason: 'incomplete', detail: '运行环境安装记录不完整' };
     }
+    // Critical paths must walk regular directories and files; no links or
+    // reparse aliases may point outside the verified runtime root.
+    const locate=(rel,dir=false)=>{
+      const parts=rel.split('/');let at=root;const realRoot=win?fs.realpathSync.native(root):null;
+      for(let i=0;i<parts.length;i++){
+        const parent=at;at=path.join(at,parts[i]);
+        if(win&&!fs.readdirSync(parent).includes(parts[i]))throw Error('alias');
+        const st=fs.lstatSync(at),isDir=dir||i<parts.length-1;
+        if(st.isSymbolicLink()||!(isDir?st.isDirectory():st.isFile()&&st.nlink===1))throw Error('invalid runtime path');
+        if(win&&fs.realpathSync.native(at)!==path.join(realRoot,...parts.slice(0,i+1)))throw Error('reparse alias');
+      }
+      return {file:at,stat:fs.lstatSync(at)};
+    };
+    try{locate(manifest.engineRoot,true);locate(manifest.sitePackages,true);}
+    catch{return {ok:false,reason:'corrupt',detail:'运行环境启动目录缺失或存在链接'};}
     for (const item of manifest.checks) {
-      let rel;
-      try { rel = safeRel(item.path); } catch { return { ok: false, reason: 'corrupt', detail: '运行环境清单路径非法' }; }
-      const abs = path.join(root, ...rel.split('/'));
-      let st;
-      try { st = fs.statSync(abs); } catch { return { ok: false, reason: 'incomplete', detail: `缺少 ${rel}` }; }
-      if (!st.isFile() || st.size !== Number(item.bytes)) return { ok: false, reason: 'corrupt', detail: `${rel} 大小不符` };
-      if (rel === safeRel(manifest.python)) { try { fs.accessSync(abs, fs.constants.X_OK); } catch { return { ok: false, reason: 'corrupt', detail: 'Python 解释器不可执行' }; } }
+      let abs,st;
+      try { const located=locate(item.path);abs=located.file;st=located.stat; } catch { return {ok:false,reason:'incomplete',detail:`缺少或无法安全访问 ${item.path}`}; }
+      if (st.size !== item.bytes) return { ok: false, reason: 'corrupt', detail: `${item.path} 大小不符` };
+      try{
+        if(win&&(item.path===manifest.python||item.path==='runtime/python/python312.dll'))assertPe64(abs);
+        else if(item.path===manifest.python)fs.accessSync(abs,fs.constants.X_OK);
+      }catch{return {ok:false,reason:'corrupt',detail:'Python 解释器架构无效或不可执行'};}
     }
     return { ok: true, marker: marker || null, detail: requireMarker ? '运行环境完整' : '解压内容检查通过' };
   }
@@ -165,6 +183,7 @@ class RuntimeBootstrap {
     if (!quick.ok) return quick;
     const sum = await this._verifyChecksums(this.rootDir, manifest);
     if (!sum.ok) return sum;
+    if(manifest.schema===2){try{await this._probePython(this.rootDir,manifest);}catch{return {ok:false,reason:'corrupt',detail:'Windows Python 平台或依赖自检失败'};}}
     return quick;
   }
 
@@ -209,7 +228,7 @@ class RuntimeBootstrap {
     fs.mkdirSync(parent, { recursive: true });
     const stamp = `${process.pid}-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
     this.downloadDir = path.join(parent, `.kaka-runtime-download-${stamp}`);
-    fs.mkdirSync(this.downloadDir, { recursive: true });
+    fs.mkdirSync(this.downloadDir, { mode:0o700 });
     const archivePath = path.join(this.downloadDir, path.basename(manifest.archive.file));
 
     try {
@@ -223,7 +242,7 @@ class RuntimeBootstrap {
         const base = this.mirrorBases[index];
         if (this.cancelled) throw this._cancelled();
         let url;
-        try { url = safeUrl(base, file); } catch (e) { lastError = e; continue; }
+        try { url = safeUrl(base,file,{windows:manifest.schema===2}); } catch (e) { lastError = e; continue; }
         this.attempt = index + 1;
         this.received = 0; this.total = expectedBytes; this.source = null; this.mirror = base;
         this._emit({ state: 'downloading', progress: 6, stage: this.attempt > 1 ? `正在从备用镜像重试（${this.attempt}/${this.mirrorBases.length}）` : '正在下载 Hermes 运行时', error: null });
@@ -235,7 +254,7 @@ class RuntimeBootstrap {
         const arm = () => { clearTimeout(timer); timer = setTimeout(() => { timedOut = true; try { ctrl.abort(new Error('timeout')); } catch { /* ignore */ } }, this.downloadTimeoutMs); };
         try {
           arm();
-          const res = await fetch(url, { signal: ctrl.signal, headers: { 'User-Agent': 'KakaMaker-Bootstrap/1.0', Accept: 'application/octet-stream' } });
+          const res = await fetch(url, { signal: ctrl.signal, redirect:'error', headers: { 'User-Agent': 'KakaMaker-Bootstrap/1.0', Accept: 'application/octet-stream' } });
           if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
           const contentLength = Number(res.headers.get('content-length') || 0);
           this.total = contentLength > 0 ? contentLength : expectedBytes;
@@ -290,18 +309,18 @@ class RuntimeBootstrap {
       // 3) 解压到同一父目录下的临时区，绝不直接覆盖正在使用的环境。
       if (this.cancelled) throw this._cancelled();
       this.staging = path.join(parent, `.kaka-runtime-stage-${stamp}`);
-      fs.mkdirSync(this.staging, { recursive: true });
+      fs.mkdirSync(this.staging, { mode:0o700 });
       this._emit({ state: 'extracting', progress: 88, stage: '解压 Hermes 运行时文件' });
       await this._extract(archivePath, this.staging);
 
       // 4) 校验解压后的关键文件，并试跑随包 Python 解释器与依赖导入。
       this._emit({ state: 'verifying', progress: 93, stage: '检查解压后的运行环境' });
       const marker = {
-        schema: SCHEMA, installedAt: new Date().toISOString(), runtimeVersion: manifest.runtimeVersion,
+        schema: manifest.schema, ...(manifest.schema===2?{platform:manifest.platform,arch:manifest.arch,pythonVersion:manifest.pythonVersion}:{}), installedAt: new Date().toISOString(), runtimeVersion: manifest.runtimeVersion,
         engineVersion: manifest.engineVersion, archiveSha256: expectedSha, bytes: expectedBytes,
         model: manifest.model || null, python: manifest.python,
       };
-      fs.writeFileSync(path.join(this.staging, MARKER_NAME), JSON.stringify(marker, null, 2) + '\n');
+      fs.writeFileSync(path.join(this.staging, MARKER_NAME), JSON.stringify(marker, null, 2) + '\n',{flag:'wx',mode:0o600});
       const check = this._checkRoot(this.staging, manifest);
       if (!check.ok) throw new Error(`解压结果不完整：${check.detail}`);
       const sums = await this._verifyChecksums(this.staging, manifest);
@@ -311,8 +330,7 @@ class RuntimeBootstrap {
       // 5) 原子切换（同一文件系统 rename），旧环境只在成功解压后才替换。
       if (this.cancelled) throw this._cancelled();
       this._emit({ state: 'installing', progress: 97, stage: '激活本机运行环境' });
-      fs.rmSync(this.rootDir, { recursive: true, force: true });
-      fs.renameSync(this.staging, this.rootDir);
+      activateRuntimeDirectory(this.staging,this.rootDir);
       this.staging = null;
       const env = this._envAt(this.rootDir, manifest);
       this.env = env;
@@ -330,45 +348,59 @@ class RuntimeBootstrap {
     }
   }
 
-  _extract(archivePath, staging) {
-    return new Promise((resolve, reject) => {
-      const tar = process.env.KAKA_TAR || '/usr/bin/tar';
-      const child = spawn(tar, ['-xzf', archivePath, '-C', staging], {
-        env: { ...process.env, COPYFILE_DISABLE: '1' }, stdio: ['ignore', 'ignore', 'pipe'],
-      });
-      this.child = child;
-      let stderr = '';
-      child.stderr.setEncoding('utf8');
-      child.stderr.on('data', (d) => { stderr = (stderr + d).slice(-2000); });
-      child.on('error', reject);
-      child.on('exit', (code, signal) => {
-        this.child = null;
-        if (code === 0) resolve(); else reject(new Error(`解压失败（${signal || `退出码 ${code}`}）${stderr ? '：' + stderr.trim().split('\n').pop() : ''}`));
+  async _extract(archivePath, staging) {
+    if(this.manifest?.schema===2){
+      const ctrl=new AbortController();this.abort=ctrl;const timer=setTimeout(()=>ctrl.abort(),600000);
+      try{await preflightRuntimeArchive(archivePath,{platform:process.platform,arch:process.arch,signal:ctrl.signal});}
+      finally{clearTimeout(timer);this.abort=null;}
+      if(this.cancelled)throw this._cancelled();
+    }
+    const tar=systemTarPath({platform:process.platform,systemRoot:process.env.SystemRoot||process.env.SYSTEMROOT,override:process.env.KAKA_TAR,isPackaged:this.app?.isPackaged});
+    const env=process.platform==='win32'?{SystemRoot:process.env.SystemRoot||process.env.SYSTEMROOT,WINDIR:process.env.SystemRoot||process.env.SYSTEMROOT,COPYFILE_DISABLE:'1'}:{PATH:'/usr/bin:/bin',COPYFILE_DISABLE:'1'};
+    await this._runChild(tar,['-xzf',archivePath,'-C',staging],{env},600000,'运行环境解压');
+  }
+
+  _runChild(cmd,args,opts,timeoutMs,label){
+    return new Promise((resolve,reject)=>{
+      if(this.cancelled){reject(this._cancelled());return;}
+      let child;
+      try{child=spawn(cmd,args,{...opts,shell:false,windowsHide:true,stdio:['ignore','pipe','pipe']});}
+      catch{reject(new Error(label+'无法启动'));return;}
+      this.child=child;
+      let out='',err='',settled=false,timedOut=false,timer,forceTimer;
+      const finish=(fn,v)=>{if(settled)return;settled=true;clearTimeout(timer);clearTimeout(forceTimer);if(this.child===child)this.child=null;fn(v);};
+      timer=setTimeout(()=>{
+        timedOut=true;
+        try{child.kill('SIGTERM');}catch{}
+        forceTimer=setTimeout(()=>{try{child.kill('SIGKILL');}catch{}},900);
+      },timeoutMs);
+      child.stdout.on('data',d=>{out=(out+d).slice(-4000);});
+      child.stderr.on('data',d=>{err=(err+d).slice(-1500);});
+      child.on('error',()=>finish(reject,Error(label+'无法启动')));
+      child.on('close',(code,signal)=>{
+        if(this.cancelled)finish(reject,this._cancelled());
+        else if(timedOut)finish(reject,Error(label+'超时'));
+        else if(code===0)finish(resolve,out);
+        else finish(reject,Error(`${label}失败（${signal||`退出码 ${code}`}）${err?'：'+err.trim().split('\n').pop():''}`));
       });
     });
   }
 
-  _probePython(root, manifest) {
-    return new Promise((resolve, reject) => {
-      const env = this._envAt(root, manifest);
-      const code = 'import sys, fastapi, uvicorn, pydantic, yaml; print("KAKA_RUNTIME_OK", sys.version.split()[0], fastapi.__version__)';
-      const child = spawn(env.python, ['-c', code], {
-        cwd: env.engineRoot,
-        env: { ...process.env, PYTHONPATH: `${env.sitePackages}${path.delimiter}${env.engineRoot}`, PYTHONDONTWRITEBYTECODE: '1', PYTHONNOUSERSITE: '1', PYTHONUTF8: '1' },
-        stdio: ['ignore', 'pipe', 'pipe'],
-      });
-      this.child = child;
-      let out = ''; let err = ''; let settled = false;
-      const finish = (fn, value) => { if (settled) return; settled = true; clearTimeout(timer); this.child = null; fn(value); };
-      const timer = setTimeout(() => { try { child.kill('SIGKILL'); } catch { /* ignore */ } finish(reject, new Error('Python 运行环境自检超时')); }, 20000);
-      child.stdout.on('data', (d) => { out = (out + d).slice(-1000); });
-      child.stderr.on('data', (d) => { err = (err + d).slice(-1500); });
-      child.on('error', (e) => finish(reject, new Error(`无法运行随包 Python：${e.message}`)));
-      child.on('exit', (code, signal) => {
-        if (code === 0 && out.includes('KAKA_RUNTIME_OK')) finish(resolve, out.trim());
-        else finish(reject, new Error(`Python 运行环境自检失败（${signal || `退出码 ${code}`}）${err ? '：' + err.trim().split('\n').pop() : ''}`));
-      });
-    });
+  async _probePython(root, manifest) {
+    const env=this._envAt(root,manifest),win=manifest.schema===2;
+    const code='import sys, platform, struct, json, fastapi, uvicorn, pydantic, yaml; print("KAKA_RUNTIME_OK "+json.dumps(dict(platform=sys.platform,machine=platform.machine(),bits=struct.calcsize("P")*8,version=sys.version.split()[0])))';
+    // Ignore ambient Python home/path and user-site; only the installed
+    // interpreter plus its verified bundled dependency paths are used.
+    const childEnv={};
+    for(const [k,v] of Object.entries(process.env))if(!/^(?:PYTHON|DYLD_|LD_)/i.test(k))childEnv[k]=v;
+    Object.assign(childEnv,{PYTHONPATH:`${env.sitePackages}${path.delimiter}${env.engineRoot}`,PYTHONDONTWRITEBYTECODE:'1',PYTHONNOUSERSITE:'1',PYTHONUTF8:'1'});
+    const out=await this._runChild(env.python,['-c',code],{cwd:env.engineRoot,env:childEnv},win?45000:20000,'Python 运行环境自检');
+    let info;
+    try{const lines=out.trim().split(/\r?\n/).filter(line=>line.startsWith('KAKA_RUNTIME_OK '));if(lines.length!==1)throw Error('bad probe');info=JSON.parse(lines[0].slice('KAKA_RUNTIME_OK '.length));}catch{throw Error('Python 运行环境自检返回无效');}
+    const expectedPlatform=win?'win32':'darwin',machine=String(info.machine||'').toLowerCase();
+    if(info.platform!==expectedPlatform||info.bits!==64||!(win?['amd64','x86_64']:['arm64','aarch64']).includes(machine)||
+       typeof info.version!=='string'||!(win?info.version===manifest.pythonVersion:/^3\.12\.\d+$/.test(info.version)))throw Error('Python 自检的平台、架构或版本不匹配');
+    return info;
   }
 
   _cleanupTemp(archivePath) {

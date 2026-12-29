@@ -326,7 +326,7 @@ export default function App() {
 
         <main className="km-body">
           {access.workspace&&<div className="km-workspace-holder" style={{display:activePage==='workspace'?'flex':'none'}}>
-            <Workspace key={String(sessionId)+':'+String(sessionEpoch)} session={session} access={access} user={user} notify={notify} engine={engine} onModelChange={setEngine} onOpenCommunity={access.community?()=>setPage('community'):null} onProjectsChange={(list,cid)=>{setProjects(list);setCurrentId(cid);}} newSessionNonce={newSessionNonce} openRequest={openRequest}/>
+            <Workspace key={String(sessionId)+':'+String(sessionEpoch)} platform={info?.platform||null} session={session} access={access} user={user} notify={notify} engine={engine} onModelChange={setEngine} onOpenCommunity={access.community?()=>setPage('community'):null} onProjectsChange={(list,cid)=>{setProjects(list);setCurrentId(cid);}} newSessionNonce={newSessionNonce} openRequest={openRequest}/>
           </div>}
           {access.safetyReports&&<div className="km-legacy-page" style={{display:activePage==='safetyReports'?'flex':'none'}}><SafetyReports key={`${sessionId}:${sessionEpoch}:${user.role}:${access.classroomOnly}`} session={session} visible={activePage==='safetyReports'} notify={notify}/></div>}
           {activePage==='teacherAssignments'&&access.teacherAssignments&&<div className="km-legacy-page"><TeacherAssignments key={`${sessionId}:${sessionEpoch}`} session={session} notify={notify}/></div>}

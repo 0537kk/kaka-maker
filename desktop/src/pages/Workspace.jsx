@@ -48,7 +48,8 @@ const isRunBusy = (run) => Boolean(run && ['preparing','starting','running','sto
 const RUN_HASH=/^[a-f0-9]{64}$/;
 const runEnvelope=run=>({runId:run.runId,projectId:run.projectId,expectedEpoch:run.epoch,expectedGeneration:run.generation});
 const runError=e=>typeof e?.error==='string'?e.error:e?.error?.message||e?.message||'无法运行 Python';
-function nativePythonAllowed(session,meta){
+function nativePythonAllowed(session,meta,platform){
+  if(platform==='win32')return false;
   const u=session?.user,o=session?.org,a=Array.isArray(session?.capabilities)?session.capabilities:null,b=Array.isArray(u?.capabilities)?u.capabilities:null,c=new Set(a&&b?a.filter(x=>b.includes(x)):a||b||[]);
   return Boolean(checkpointAccess(session)&&['teacher','org_admin'].includes(u?.role)&&o?.status==='active'&&c.has('class.read')&&!meta?.classroom);
 }
@@ -56,7 +57,7 @@ function runModeLabel(mode){return mode==='native'?'本机完整 Python（非沙
 const INPUT_MAX=4096;
 const inputValid=text=>typeof text==='string'&&!/[\r\n]/.test(text)&&new TextEncoder().encode(text).length<=INPUT_MAX;
 
-export default function Workspace({ user, session, access, notify, engine, onModelChange, onOpenCommunity, onProjectsChange, newSessionNonce = 0, openRequest = null }) {
+export default function Workspace({ user, session, access, notify, engine, onModelChange, onOpenCommunity, onProjectsChange, newSessionNonce = 0, openRequest = null, platform = null }) {
   const [projects, setProjects] = useState([]);
   const [currentId, setCurrentId] = useState(null);
   const [project, setProject] = useState(null);
@@ -156,7 +157,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
   const checkpointAllowed=Boolean(access.workManage&&checkpointAccess(session)&&k?.checkpoints);
   const conversationAllowed=Boolean(access.workManage&&checkpointAccess(session)&&k?.chats);
   const pythonAllowed=Boolean(access.workManage&&checkpointAccess(session));
-  const nativeAllowed=Boolean(pythonAllowed&&nativePythonAllowed(session,project?.meta));
+  const nativeAllowed=Boolean(pythonAllowed&&nativePythonAllowed(session,project?.meta,platform));
   const knowledgeModel=access.ai&&externalAllowed?knowledgeModelFor(engine,activeModelId,activeModel):null;
   const knowledgeModelKey=knowledgeModel?[knowledgeModel.id,knowledgeModel.provider,knowledgeModel.upstream_model,knowledgeModel.binding_version].join(':'):'readonly:'+activeModelId+':'+String(engine?.upstreamModel||'');
   const modelShort = activeModelUnavailable?(activeModelId+'（不可用）'):activeIsDemo?'kaka-local':activeModelId==='kaka-code'?`kaka-code · ${activeModel.upstream_model||'编程模型'}`:(activeModel.upstream_model||activeModelId);
@@ -518,7 +519,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
     const curProject=projectRef.current,filePath=activeEditorPath;
     if(!pythonAllowed||checkpointRef.current||conversationRef.current||fileMutationRef.current||syncLockRef.current||publishLockRef.current||!curProject||!isPythonPath(filePath)||isRunBusy(runRef.current)||currentIdRef.current!==curProject.meta.id)return;
     if(runningRef.current||engineStopRef.current){notify('阿飞正在创作或停止中，请等它完成再运行代码。','info');return;}
-    if(mode==='native'&&(!nativePythonAllowed(session,curProject.meta)||codeDirtyRef.current)){notify('请先保存代码，并确认当前账号允许本机完整 Python。','info');return;}
+    if(mode==='native'&&(!nativePythonAllowed(session,curProject.meta,platform)||codeDirtyRef.current)){notify('请先保存代码，并确认当前账号允许本机完整 Python。','info');return;}
     const initial={runId:`run_${Date.now().toString(36)}_${Math.random().toString(36).slice(2,10)}`,projectId:curProject.meta.id,path:filePath,epoch:session.epoch,generation:curProject.fileGeneration??0,identity:sessionIdentity,mode,sourceHash:null,status:'preparing',startedAt:Date.now(),output:[{stream:'system',text:`▶ ${runModeLabel(mode)} · ${filePath}\n`}],stopping:false};
     runInputLockRef.current=null;setRunInputBusy(false);setRunInput('');replaceRunState(initial);
     const stillPreparing=()=>{if(!currentRun(initial)||runRef.current.status!=='preparing')return false;if(editorPathRef.current!==filePath){appendRunNotice(initial.runId,'编辑目标已切换，本次运行已取消。');updateRun(initial.runId,{status:'stopped'});return false;}return true;};
@@ -529,7 +530,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
       if(!stillPreparing())return;
       if(codeDirtyRef.current||!RUN_HASH.test(source?.sourceHash)||typeof source?.content!=='string')throw new Error('无法核对当前磁盘源码，请重新打开文件后再运行。');
       if(mode==='native'){
-        if(!nativePythonAllowed(session,projectRef.current?.meta))throw new Error('当前项目或账号不允许本机完整 Python。');
+        if(!nativePythonAllowed(session,projectRef.current?.meta,platform))throw new Error('当前项目或账号不允许本机完整 Python。');
         if(source.content!==code){setCode(source.content);throw new Error('磁盘源码发生变化。已重新读取，请查看代码并再次确认运行。');}
         const confirmed=window.confirm(`本机完整 Python（非沙箱）：程序可能以本机操作系统权限读取、修改或执行文件，并访问网络。仅运行你已确认来源可信且理解的代码。\n\n当前文件：${filePath}\n源码 SHA-256：${source.sourceHash}\n\n你确认本次运行该文件吗？`);
         if(!confirmed){appendRunNotice(initial.runId,'已取消，未运行本机完整 Python。');updateRun(initial.runId,{status:'stopped'});return;}
@@ -1348,7 +1349,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
                     </div>
                   </div>
                   <div className={`km-runner-policy ${activeRun?.mode==='native'?'native':''}`}>
-                    {activeRun?.mode==='native'?'本机完整 Python 非沙箱，具有本机操作系统权限。请仅运行本次已确认的可信代码。':'教学 Python 支持变量、循环、条件、列表、函数、print() 和 input() 等基础语法。不支持 import、对象方法（如 append）或文件、网络、系统访问；不执行任意系统命令。'}
+                    {activeRun?.mode==='native'?'本机完整 Python 非沙箱，具有本机操作系统权限。请仅运行本次已确认的可信代码。':'教学 Python 支持变量、循环、条件、列表、函数、print() 和 input() 等基础语法。不支持 import、对象方法（如 append）或文件、网络、系统访问；不执行任意系统命令。'}{platform==='win32'&&' Windows x64 暂不开放本机完整 Python（子进程树安全退出尚未经实机验证）。'}
                     {activeRun?.timeoutMs&&activeRun?.outputLimitBytes&&<span> · 本次限制：{activeRun.timeoutMs/1000} 秒，输出 {Math.round(activeRun.outputLimitBytes/1024)} KiB</span>}
                   </div>
                   <div className="km-runner-output" ref={runOutputRef} role="log" aria-label="Python 运行输出" tabIndex={0}>
@@ -1357,7 +1358,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
                   {activeRun&&<form className="km-runner-input" onSubmit={sendRunInput}><span>›</span><input aria-label="向运行中的程序发送输入" value={runInput} onChange={e=>setRunInput(e.target.value)} disabled={activeRun.status!=='running'||activeRun.stopping||runInputBusy} placeholder={activeRun.status==='running'?'输入一行内容（可为空），回车发送…':runBusy?'等待程序启动…':'程序已结束'} autoComplete="off" spellCheck={false}/><button type="submit" disabled={activeRun.status!=='running'||activeRun.stopping||runInputBusy||!inputValid(runInput)}>{runInputBusy?'发送中…':'发送'}</button></form>}
                 </section>
               )}
-              <div className="km-code-foot"><span>{isPythonPath(activeEditorPath) ? '教学 Python · 编辑后运行会先保存；完整 Python 仅限授权成人明确保存并逐次确认' : activeEditorPath === 'index.html' ? 'HTML · 保存后先刷新预览；同步到云端时需要再次点「同步新版本」' : `${activeEditorPath?.split('.').pop()?.toUpperCase() || '文本'} · 修改保存在本机工作区，不影响云端版本直到重新同步`}</span><span><kbd>⌘</kbd> / <kbd>Ctrl</kbd> + <kbd>S</kbd> 保存</span></div>
+              <div className="km-code-foot"><span>{isPythonPath(activeEditorPath) ? (platform==='win32'?'教学 Python · Windows 暂不开放本机完整 Python':'教学 Python · 编辑后运行会先保存；完整 Python 仅限授权成人明确保存并逐次确认') : activeEditorPath === 'index.html' ? 'HTML · 保存后先刷新预览；同步到云端时需要再次点「同步新版本」' : `${activeEditorPath?.split('.').pop()?.toUpperCase() || '文本'} · 修改保存在本机工作区，不影响云端版本直到重新同步`}</span><span><kbd>⌘</kbd> / <kbd>Ctrl</kbd> + <kbd>S</kbd> 保存</span></div>
             </div>
           )}
         </div>

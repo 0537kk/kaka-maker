@@ -45,3 +45,22 @@ test('账号根、项目、文件与中间路径软链接/硬链接均不越界'
  fs.renameSync(a.projects,path.join(a.root,'old-projects'));fs.symlinkSync(b.projects,a.projects);
  assert.throws(()=>safeAccountPath(a,path.join(a.projects,'private.txt')),/链接/);
 });
+
+test('Windows account path lookup rejects exact-name and native resolved-path aliases',async t=>{
+ const vm=await import('node:vm'),file=new URL('../electron/account-storage.cjs',import.meta.url);
+ const d=fs.mkdtempSync(path.join(os.tmpdir(),'kaka-win-account-path-'));t.after(()=>fs.rmSync(d,{recursive:true,force:true}));
+ let alias=null,canonical=null,junction=null,outside=null;
+ const rp=(...args)=>fs.realpathSync(...args);
+ rp.native=v=>v===junction?outside:fs.realpathSync.native(v);
+ const fsMock={...fs,realpathSync:rp,lstatSync:v=>fs.lstatSync(v===alias?canonical:v)};
+ const localRequire=createRequire(file);
+ const ctx=vm.createContext({require:n=>n==='node:fs'?fsMock:localRequire(n),module:{exports:{}},process:{...process,platform:'win32'},URL});
+ vm.runInContext(fs.readFileSync(file,'utf8'),ctx);
+ const policy=ctx.module.exports,a=policy.accountStorage(d,'https://server.example',user(1),org),b=policy.accountStorage(d,'https://server.example',user(2),org);
+ const project=path.join(a.projects,'p-work');fs.mkdirSync(project);
+ canonical=path.join(project,'actual.txt');fs.writeFileSync(canonical,'own');
+ alias=path.join(project,'ACTUAL.TXT');assert.throws(()=>policy.safeAccountPath(a,alias,{mustExist:true}),/别名/);
+ assert.equal(policy.safeAccountPath(a,canonical,{mustExist:true}),canonical);
+ for(const name of ['NUL.txt','file:metadata','COM¹','foo.','file ','LONGFI~1.PY'])assert.throws(()=>policy.safeAccountPath(a,path.join(project,name)),/文件名/);
+ junction=path.join(project,'regular-dir');fs.mkdirSync(junction);outside=b.projects;assert.throws(()=>policy.safeAccountPath(a,junction),/重解析/);
+});

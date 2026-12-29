@@ -3,6 +3,7 @@ const fs=require('node:fs');
 const path=require('node:path');
 const crypto=require('node:crypto');
 const {desktopAllowed}=require('./session-policy.cjs');
+const {isWindowsPathComponent}=require('./runtime-platform.cjs');
 const verifiedAccountStorages=new WeakSet();
 
 function serverIdentity(apiBase){
@@ -30,12 +31,21 @@ function checkPath(anchor,target,{mustExist=false}={}){
   if(!inside(anchor,target))throw new Error('路径不能越出当前账户目录');
   const root=statNoLink(anchor);
   if(!root?.isDirectory())throw new Error('本机账号目录不存在');
+  if(process.platform==='win32'&&fs.realpathSync.native(anchor)!==anchor)throw new Error('应用数据目录别名已变化');
   const parts=path.relative(anchor,target).split(path.sep).filter(Boolean);
+  const windows=process.platform==='win32';
+  if(windows&&!parts.every(isWindowsPathComponent))throw new Error('Windows 账号目录包含不安全的文件名');
   let cursor=anchor;
   for(let i=0;i<parts.length;i++){
-    cursor=path.join(cursor,parts[i]);
+    const parent=cursor;cursor=path.join(cursor,parts[i]);
     const st=statNoLink(cursor);
     if(!st){if(mustExist)throw new Error('本机账号目录或文件不存在');return target;}
+    if(windows){
+      // NTFS may resolve short names, case aliases or reparse points even
+      // when lexical confinement succeeds. Require the exact entry name and
+      // native resolved path inside the trusted account anchor.
+      if(!fs.readdirSync(parent).includes(parts[i])||fs.realpathSync.native(cursor)!==cursor)throw new Error('Windows 账号目录禁止路径别名或重解析跳转');
+    }
     if(i<parts.length-1&&!st.isDirectory())throw new Error('账号目录中间路径不是目录');
   }
   return target;
@@ -53,7 +63,7 @@ function ensureDirectory(anchor,target){
 function trustedAnchor(userData){
   const st=fs.lstatSync(userData);
   if(!st.isDirectory()||st.isSymbolicLink())throw new Error('应用数据目录无效');
-  return fs.realpathSync(userData);
+  return process.platform==='win32'?fs.realpathSync.native(userData):fs.realpathSync(userData);
 }
 function accountStorage(userData,apiBase,user,org){
   if(!desktopAllowed(user,org))return null;

@@ -23,5 +23,7 @@ __pycache__/
 # Large generated distributables (source, tests, docs and small manifests stay tracked)
 /releases/.stage/
 /releases/mac-arm64/
+/releases/win32-x64/
+/releases/.kaka-win-build-*/
 /releases/*.zip
 /releases/runtime-mirror/*.tar.gz
