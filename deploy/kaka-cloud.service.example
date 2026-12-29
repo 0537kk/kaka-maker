@@ -1,0 +1,45 @@
+# TEMPLATE ONLY: example Linux systemd unit, NOT installed or executed.
+# Replace paths/user to match the verified deployment; create user and private
+# data directory first. Do not install source or secrets world-writable.
+[Unit]
+Description=KAKA MAKER cloud API
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=3
+
+[Service]
+Type=simple
+User=kaka-cloud
+Group=kaka-cloud
+WorkingDirectory=/opt/kaka/replica/cloud-api
+EnvironmentFile=/etc/kaka-cloud/kaka-cloud.env
+UMask=0077
+# Normal existing-DB start. For the explicitly confirmed FIRST deployment only,
+# follow the documented temporary ExecStartPre override with
+# --allow-initial-bootstrap, then remove that one-time override and credentials.
+ExecStartPre=/usr/bin/node /opt/kaka/replica/cloud-api/scripts/production-check.mjs
+ExecStart=/usr/bin/node /opt/kaka/replica/cloud-api/src/server.js
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=45
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+RestrictSUIDSGID=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+# Keep application/source and secret config read-only. If choosing a custom
+# DB outside this path, revise the explicit write directory and backup input
+# deliberately (include its SQLite WAL/SHM parent). Never grant a broad root.
+ReadWritePaths=/var/lib/kaka-cloud
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

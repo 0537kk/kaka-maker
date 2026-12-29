@@ -2,6 +2,7 @@
 import { buildApp, VERSION } from './app.js';
 import { openDb, DATA_DIR, CLOUD_DIR } from './db.js';
 import { assertAuthConfig } from './auth.js';
+import { trustedProxyConfig } from './ops-config.js';
 import { prepareInitialUsers } from './bootstrap.js';
 
 const PORT = Number(process.env.PORT || 8787);
@@ -9,6 +10,7 @@ const HOST = process.env.HOST || '127.0.0.1';
 let db, app;
 try {
   assertAuthConfig();
+  trustedProxyConfig(); // validate ingress before migration or initialization
   db = openDb();
   const initialized = prepareInitialUsers(db, CLOUD_DIR);
   if (initialized.seeded) {

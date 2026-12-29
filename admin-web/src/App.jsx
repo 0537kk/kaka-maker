@@ -10,6 +10,8 @@ import { AuthContext, api, auth } from './api.js';
 import { canAccessRoute, filteredNav, firstAllowedRoute, normalizeSessionUser } from './permissions.js';
 import {guardianSecureTransport} from './pages/guardian-policy.js';
 import {OrgSafetyReports,AdminSafetyReports,SafetyReportSecureRequired} from './pages/SafetyReportsPage.jsx';
+import AdminOperations,{OperationsSecureRequired} from './pages/OperationsPage.jsx';
+import {isOperationsPath} from './pages/operations-policy.js';
 import {OrgStudentProtection} from './pages/StudentProtectionPage.jsx';
 import {AdminWechatNotify} from './pages/GuardianNoticePage.jsx';
 import {OrgGuardianLinks,GuardianPortal,AdminGuardianSummary} from './pages/GuardianPages.jsx';
@@ -80,7 +82,7 @@ const NAV_ORG = [
 ];
 
 const NAV_ADMIN = [
-  { title: '总览', items: [{ to: '/admin', label: '平台概览', icon: LayoutDashboard, end: true, matchPrefix: '/admin' }] },
+  { title: '总览', items: [{ to: '/admin', label: '平台概览', icon: LayoutDashboard, end: true, matchPrefix: '/admin' }, {to:'/admin/operations',label:'系统运行监控',icon:Activity}] },
   {
     title: '机构与用户',
     items: [
@@ -224,6 +226,7 @@ export default function App() {
   // Parent/guardian entry never mounts the administrator authentication provider.
   const sensitivePath=location.pathname.replace(/\/+$/,'');
   if(sensitivePath==='/guardian')return <GuardianPortal/>;
+  if(isOperationsPath(location.pathname)&&!guardianSecureTransport(window.location,window.isSecureContext))return <OperationsSecureRequired/>;
   // Do not mount regular bearer-backed auth for a direct sensitive-report entry over remote HTTP.
   if(['/org/safety-reports','/admin/safety-reports'].includes(sensitivePath)&&!guardianSecureTransport(window.location,window.isSecureContext))return <SafetyReportSecureRequired/>;
   return (
@@ -266,6 +269,7 @@ export default function App() {
             </Route>
             <Route path="/admin" element={<Guard role="platform_admin"><AdminLayout /></Guard>}>
               <Route index element={<SuperDashboard />} />
+              <Route path="operations" element={<AdminOperations />} />
               <Route path="orgs" element={<SuperOrgs />} />
               <Route path="guardian-links" element={<AdminGuardianSummary />} />
               <Route path="safety-reports" element={<AdminSafetyReports />} />

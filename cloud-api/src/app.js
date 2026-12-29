@@ -25,6 +25,9 @@ import { registerGuardianNoticeRoutes } from './routes/guardian-notices.js';
 import { registerStudentProtectionRoutes } from './routes/student-protection.js';
 import { registerSafetyReportRoutes } from './routes/safety-reports.js';
 import { registerCourseRoutes } from './routes/courses.js';
+import { trustedProxyConfig } from './ops-config.js';
+import { operationsMonitor } from './operations.js';
+import { openRuntimeFile } from './runtime-file.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const VERSION = '1.0.0';
@@ -46,8 +49,16 @@ export function stripSecrets(value) {
 export async function buildApp({ db, cloudDir = CLOUD_DIR, logger = false, paymentFetchImpl } = {}) {
   if(paymentFetchImpl!==undefined&&(process.env.NODE_ENV!=='test'||typeof paymentFetchImpl!=='function'))throw new Error('Payment transport injection is test-only');
   assertAuthConfig();
+  const trustProxy = trustedProxyConfig();
   const database = db || openDb();
-  const app = Fastify({ logger, bodyLimit: 32 * 1024 * 1024, trustProxy: process.env.KAKA_TRUST_PROXY === 'true' });
+  const production = process.env.NODE_ENV === 'production';
+  // Production exposes aggregate operational metrics rather than raw request
+  // logs: even exceptional framework messages can contain share tokens/URLs.
+  // The existing server entrypoint already defaults to logger:false.
+  const app = Fastify({ logger: production ? false : logger, bodyLimit: 32 * 1024 * 1024, trustProxy });
+  const distDir = path.resolve(__dirname, '..', '..', 'admin-web', 'dist');
+  const operations = operationsMonitor({db:database,cloudDir,adminWebDir:distDir,version:VERSION});
+  app.addHook('onResponse', async (_req,reply) => { operations.record(reply.statusCode); });
 
   await app.register(cors, {
     origin: true,
@@ -71,7 +82,7 @@ export async function buildApp({ db, cloudDir = CLOUD_DIR, logger = false, payme
     if (!reply.sent) reply.code(status).send({ error: { message, code } });
   });
   app.setNotFoundHandler((req, reply) => {
-    reply.code(404).send({ error: { message: `接口不存在：${req.method} ${req.url}`, code: 'not_found' } });
+    reply.code(404).send({ error: { message: production ? '接口不存在' : `接口不存在：${req.method} ${req.url}`, code: 'not_found' } });
   });
 
   app.get('/api/health', async () => {
@@ -79,6 +90,17 @@ export async function buildApp({ db, cloudDir = CLOUD_DIR, logger = false, payme
     try { aiMode = runtimeConfigForClient(database).mode; } catch { /* 旧库尚未迁移时仍报告离线演示 */ }
     return { ok: true, service: 'kaka-cloud', version: VERSION, time: new Date().toISOString(), ai_mode: aiMode };
   });
+
+  const noStore = async (_req,reply) => { reply.header('Cache-Control','no-store, max-age=0'); };
+  app.get('/api/ready',{onRequest:noStore},async (_req,reply)=>{
+    const ready=operations.readiness().ready;
+    return reply.code(ready?200:503).send({ok:ready,service:'kaka-cloud'});
+  });
+  const operationsGuard=guard(database,['platform_admin'],'operations.read');
+  app.get('/api/admin/operations/status',{onRequest:noStore,preHandler:async(req,reply)=>{
+    // A closed/unavailable database cannot establish a current platform identity.
+    try{return await operationsGuard(req,reply);}catch{return reply.code(503).send({error:{message:'运行状态暂不可用',code:'operations_unavailable'}});}
+  }},async ()=>({data:operations.status()}));
 
   await app.register(async (instance) => {
     await authRoutes(instance, { db: database });
@@ -114,22 +136,19 @@ export async function buildApp({ db, cloudDir = CLOUD_DIR, logger = false, payme
     if (!rel || rel !== path.basename(rel) || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(rel) || rel.includes('..')) {
       return reply.code(400).send({ error: { message: '非法的运行时文件路径', code: 'bad_runtime_path' } });
     }
-    const abs = path.join(runtimeDir, rel);
-    if (!abs.startsWith(runtimeDir + path.sep)) return reply.code(400).send({ error: { message: '非法的运行时文件路径', code: 'bad_runtime_path' } });
-    let st = null;
-    try { st = await fs.promises.stat(abs); } catch { /* missing below */ }
-    if (!st || !st.isFile()) return reply.code(404).send({ error: { message: `没有这个运行时文件：${rel}`, code: 'runtime_not_found' } });
+    const opened = openRuntimeFile(runtimeDir,rel);
+    if (!opened) return reply.code(404).send({ error: { message: '运行时文件不存在或不可用', code: 'runtime_not_found' } });
+    const st=opened.stat;
     const isJson = rel.endsWith('.json');
     reply.header('content-type', isJson ? 'application/json; charset=utf-8' : rel.endsWith('.gz') ? 'application/gzip' : 'application/octet-stream');
     reply.header('content-length', String(st.size));
     reply.header('cache-control', rel === 'runtime-manifest.json' ? 'no-store' : 'public, max-age=31536000, immutable');
     reply.header('accept-ranges', 'bytes');
     reply.header('etag', `"${st.size.toString(16)}-${Math.floor(st.mtimeMs).toString(16)}"`);
-    return reply.send(fs.createReadStream(abs));
+    return reply.send(opened.stream);
   });
 
   // 可选：把构建好的管理后台挂到 /admin（开发时用 Vite dev server 亦可）
-  const distDir = path.resolve(__dirname, '..', '..', 'admin-web', 'dist');
   if (fs.existsSync(path.join(distDir, 'index.html'))) {
     // 根地址即产品入口：进入云端控制台，避免直接访问 http://127.0.0.1:8787/ 看到 API 404。
     app.get('/', async (req, reply) => reply.redirect('/admin/'));
