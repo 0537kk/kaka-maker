@@ -197,6 +197,7 @@ class HermesRuntime {
   }
 
   async start() {
+    if (this.stopping) return this.status();
     if (this.state === 'ready' && this.wsOpen) return this.status();
     if (this.startPromise) return this.startPromise;
     this.startPromise = this._start().finally(() => { this.startPromise = null; });
@@ -219,7 +220,9 @@ class HermesRuntime {
       if (!fs.existsSync(engineEntry)) throw new Error(`缺少上游 hermes-agent 源码：${engineEntry}`);
 
       this.modelPort = model.demo ? (Number(process.env.KAKA_MODEL_PORT) || await freePort()) : null;
+      if (this.stopping) return this.status();
       this.hermesPort = Number(process.env.KAKA_HERMES_PORT) || await freePort();
+      if (this.stopping) return this.status();
       this.token = crypto.randomBytes(24).toString('hex');
 
       fs.mkdirSync(this.hermesHome, { recursive: true });
@@ -231,6 +234,7 @@ class HermesRuntime {
         // 1) 本地 OpenAI-compatible 测试模型（只负责推理/工具调用决策）
         this.stage = '启动本地测试模型';
         this._gatewayEvent();
+        if (this.stopping) return this.status();
         this.modelProcess = spawn(py.cmd, ['-u', modelScript, '--port', String(this.modelPort)], {
           cwd: this.overlayDir,
           env: { ...process.env, ...py.env, PYTHONUNBUFFERED: '1', PYTHONIOENCODING: 'utf-8', PYTHONDONTWRITEBYTECODE: '1', KAKA_MODEL_ID: MODEL_ID },
@@ -264,6 +268,7 @@ class HermesRuntime {
       delete hermesEnv.OPENAI_API_KEY;
       delete hermesEnv.KAKA_GATEWAY_TOKEN;
       if (!model.demo) hermesEnv.KAKA_GATEWAY_TOKEN = model.token;
+      if (this.stopping) return this.status();
       this.hermesProcess = spawn(py.cmd, ['-u', '-c', serverCode], {
         cwd: this.engineRoot, env: hermesEnv, stdio: ['ignore', 'pipe', 'pipe'],
       });
@@ -283,6 +288,7 @@ class HermesRuntime {
       // 3) 主进程作为 JSON-RPC 客户端接入真实 WS 网关
       this.stage = '连接 Hermes WebSocket 网关';
       this._gatewayEvent();
+      if (this.stopping) return this.status();
       await this._connect();
       if (this.stopping) return this.status();
       this.state = 'ready';
@@ -298,6 +304,9 @@ class HermesRuntime {
       this._stopChildren();
       this._gatewayEvent();
       return this.status();
+    } finally {
+      // shutdown 可能在任意 await 期间发生；即使某个取消分支后来创建了子进程，也必须回收。
+      if (this.stopping) this._stopChildren();
     }
   }
 
@@ -355,7 +364,10 @@ class HermesRuntime {
       const ws = new WebSocket(url, { perMessageDeflate: false, handshakeTimeout: 8000 });
       this.ws = ws;
       let opened = false;
-      ws.on('open', () => { opened = true; this.wsOpen = true; resolve(); });
+      ws.on('open', () => {
+        if (this.stopping || this.ws !== ws) { try { ws.terminate(); } catch { /* ignore */ } reject(new Error('Hermes 运行时已停止')); return; }
+        opened = true; this.wsOpen = true; resolve();
+      });
       ws.on('message', (data) => this._onGatewayMessage(data));
       ws.on('error', (e) => {
         this._record('ws:err', e.message || String(e));

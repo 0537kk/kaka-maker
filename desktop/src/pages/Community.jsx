@@ -28,7 +28,7 @@ function htmlFromFiles(files) {
   return String(file.content || '');
 }
 
-export default function Community({ notify }) {
+export default function Community({ notify, canCreate }) {
   const [works, setWorks] = useState([]);
   const [total, setTotal] = useState(0);
   const [scope, setScope] = useState('school');
@@ -127,7 +127,7 @@ export default function Community({ notify }) {
       ) : error ? (
         <div className="state-box error-state"><div className="state-emoji">🙈</div><h3>社区暂时没能加载出来</h3><p>{error}</p><button className="primary-btn compact" onClick={() => setTick((v) => v + 1)}>再试一次</button></div>
       ) : !works.length ? (
-        <div className="state-box"><div className="state-emoji">🌱</div><h3>{q ? '没有找到匹配的作品' : '还没有人发布作品哦'}</h3><p>{q ? '换个关键词试试，或者看看全部类型。' : '成为第一个把自己的作品发布到社区的小创客吧！在创意工坊完成作品后，点「发布到社区」即可。'}</p>{q && <button className="ghost-btn" onClick={() => { setQ(''); setQInput(''); }}>清空搜索</button>}</div>
+        <div className="state-box"><div className="state-emoji">🌱</div><h3>{q ? '没有找到匹配的作品' : '还没有人发布作品哦'}</h3><p>{q?'换个关键词试试，或者看看全部类型。':canCreate?'成为第一个把自己的作品发布到社区的小创客吧！在创意工坊完成作品后，点「发布到社区」即可。':'目前暂无已发布的作品。'}</p>{q && <button className="ghost-btn" onClick={() => { setQ(''); setQInput(''); }}>清空搜索</button>}</div>
       ) : (
         <>
           <div className="works-meta-line"><span>共找到 <b>{total}</b> 个作品</span><span className="meta-note"><Icon name="shield" size={13} /> 展示的是已发布的版本；草稿和未发布的新版本不会出现</span></div>

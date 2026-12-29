@@ -13,6 +13,12 @@ contextBridge.exposeInMainWorld('kaka', {
     login: invoke('auth:login'),
     me: invoke('auth:me'),
     logout: invoke('auth:logout'),
+    onInvalidated(handler) {
+      if(typeof handler!=='function')return ()=>{};
+      const listener=(_event,payload)=>{try{handler(payload);}catch{/* 忽略页面回调错误 */}};
+      ipcRenderer.on('auth:invalidated',listener);
+      return ()=>ipcRenderer.removeListener('auth:invalidated',listener);
+    },
   },
   cloud: {
     request: invoke('cloud:request'),

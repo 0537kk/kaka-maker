@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { BrandMark, Icon } from './components/Icons.jsx';
 import Mascot from './components/Mascot.jsx';
 import { k, ROLE_LABEL } from './cloud.js';
+import { normalizeSession, desktopAccess, sessionFailure, firstPage } from './session-access.mjs';
 import LoginScreen from './pages/LoginScreen.jsx';
 import Workspace from './pages/Workspace.jsx';
 import Community from './pages/Community.jsx';
@@ -80,6 +81,9 @@ export default function App() {
   const [fatal, setFatal] = useState('');
   const [info, setInfo] = useState(null);
   const [session, setSession] = useState(null);
+  const [authNotice,setAuthNotice]=useState('');
+  const sessionRef=useRef(null);
+  const access=desktopAccess(session);
   const [page, setPage] = useState('workspace');
   const [toast, setToast] = useState(null);
   const [aboutOpen, setAboutOpen] = useState(false);
@@ -92,6 +96,17 @@ export default function App() {
   const [engine, setEngine] = useState(null);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const toastTimer = useRef(null);
+  function resetSession(message='') {
+    sessionRef.current=null;setSession(null);setAuthNotice(message);setPage('workspace');setProjects([]);setCurrentId(null);setOpenRequest(null);setNewSessionNonce(0);setUserMenuOpen(false);setAboutOpen(false);setToast(null);
+  }
+  function adoptSession(reply,{login=false}={}) {
+    const next=normalizeSession(reply);
+    if(!next)return false;
+    sessionRef.current=next;setSession(next);setAuthNotice('');
+    if(login)setPage(firstPage(desktopAccess(next)));
+    else setPage(old=>desktopAccess(next)[old]===true?old:firstPage(desktopAccess(next)));
+    return true;
+  }
 
   useEffect(() => {
     let alive = true;
@@ -101,22 +116,49 @@ export default function App() {
         const inf = await k.app.info();
         if (alive) { setInfo(inf); setEngine(inf.engine || null); }
         const me = await k.auth.me();
-        if (alive && me && me.ok) setSession({ user: me.user, org: me.org });
+        if(alive&&me?.ok){if(!adoptSession(me,{login:true}))resetSession('账号或机构状态未获服务器确认，请重新登录。');}
+        else if(alive&&me?.error?.code!=='unauthorized')setAuthNotice(me?.error?.message||'');
       } catch (e) { if (alive) setFatal(e.message || '启动时遇到了一点问题，请重新打开咔咔创客。'); }
       finally { if (alive) setBooting(false); }
     })();
     return () => { alive = false; };
   }, []);
 
+  // 主进程 HTTP 401 / 身份失效 403 事件立即撤销页面；普通功能 403 只在该功能提示。
+  useEffect(()=>{
+    if(!k?.auth?.onInvalidated)return undefined;
+    return k.auth.onInvalidated(result=>resetSession(result?.error?.message||'登录已失效，请重新登录。'));
+  },[]);
+  const sessionId=session?.user?.id,sessionEpoch=session?.epoch;
+  useEffect(()=>{
+    if(!sessionId||!k)return undefined;
+    let alive=true,busy=false;
+    const refresh=async()=>{
+      if(busy||!alive)return;
+      busy=true;
+      try {
+        const me=await k.auth.me();
+        if(!alive||sessionRef.current?.user?.id!==sessionId||sessionRef.current?.epoch!==sessionEpoch)return;
+        if(me?.ok){
+          if(!adoptSession(me))resetSession('账号或机构状态已失效，请重新登录。');
+        }else if(sessionFailure(me,'/api/auth/me'))resetSession(me?.error?.message||'登录已失效，请重新登录。');
+      }catch{/* 瞬时网络错误不伪装为权限撤销 */}
+      finally{busy=false;}
+    };
+    const timer=setInterval(refresh,15000);
+    window.addEventListener('focus',refresh);
+    return()=>{alive=false;clearInterval(timer);window.removeEventListener('focus',refresh);};
+  },[sessionId,sessionEpoch]);
+
   // 网关状态轮询：底部状态栏与关于弹窗显示真实 Hermes Agent 状态
   useEffect(() => {
-    if (!session || !k) return undefined;
+    if (!sessionId || !access.ai || !k) return undefined;
     let alive = true;
     const tick = async () => { try { const s = await k.engine.status(); if (alive) setEngine(s); } catch { /* 主进程重启中 */ } };
     tick();
     const timer = setInterval(tick, 1500);
     return () => { alive = false; clearInterval(timer); };
-  }, [session]);
+  }, [sessionId,access.ai]);
 
   // 运行环境/网关实时事件：进度条来自主进程真实下载与校验事件，而不是前端假进度。
   useEffect(() => {
@@ -144,13 +186,13 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!session) return undefined;
+    if (!sessionId || !access.workspace) return undefined;
     const onKey = (e) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'n') { e.preventDefault(); setPage('workspace'); setNewSessionNonce((v) => v + 1); }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [session]);
+  }, [sessionId,access.workspace]);
 
   function notify(message, type = 'info') {
     setToast({ message, type, id: Date.now() });
@@ -160,8 +202,8 @@ export default function App() {
 
   async function logout() {
     if (!window.confirm('退出当前账号吗？本机上的作品不会丢失，下次登录还能继续。')) return;
+    resetSession();
     await k.auth.logout().catch(() => {});
-    setSession(null); setPage('workspace'); setUserMenuOpen(false);
   }
 
   async function openAbout() {
@@ -180,16 +222,18 @@ export default function App() {
 
   if (booting) return <div className="boot-screen"><div className="boot-glow" /><BrandMark size={64} /><h1>咔咔创客</h1><p><span className="spinner" /> 正在唤醒 Hermes Agent 与你的创意工作台…</p></div>;
   if (fatal) return <div className="boot-screen"><div className="boot-emoji">🛠️</div><h1>启动没有成功</h1><p>{fatal}</p></div>;
-  if (!session) return <><LoginScreen info={info} onLogged={async (r) => { setSession({ user: r.user, org: r.org }); setPage('workspace'); try { const s = await k.engine.status(); if (s) setEngine(s); } catch { /* tick will refresh */ } }} /><RuntimeSplash engine={engine} onRetry={restartEngine} /></>;
+  if (!session) return <><LoginScreen info={info} notice={authNotice} onLogged={async (r) => { if(!adoptSession(r,{login:true})){resetSession('未能确认当前账号权限，请重新登录。');return;} if(desktopAccess(sessionRef.current).ai){try { const s=await k.engine.status();if(s)setEngine(s); }catch{/* tick will refresh */}} }} />{!authNotice&&<RuntimeSplash engine={engine} onRetry={restartEngine} />}</>;
 
   const user = session.user || {};
+  if(access.platform || firstPage(access)==='unavailable') return <div className="boot-screen"><div className="boot-glow"/><BrandMark size={64}/><h1>{access.platform?'请使用平台管理后台':'当前账号暂未开通桌面功能'}</h1><p>{access.platform?'平台管理员负责机构及平台管理，不使用机构账号的创作空间。请在浏览器打开管理后台。':'请联系机构管理员确认账号权限。'}</p>{access.platform&&<p className="mono">{(info?.apiBase||'').replace(/\/$/,'')}/admin/</p>}<button type="button" className="km-btn primary" onClick={logout}>退出登录</button></div>;
   const roleLabel = ROLE_LABEL[user.role] || '创客';
   const engineState = engine?.state || (info?.engineOnline ? 'ready' : 'starting');
   const engineText = engineState === 'ready' ? '网关就绪' : engineState === 'error' ? '网关未就绪' : engineState === 'stopping' ? '网关停止中' : '网关启动中…';
   const engineVersion = engine?.version || '—';
   const modelLabel = isCloudModel(engine) ? `${providerLabel(engine)} · ${engine.upstreamModel || engine.model || ''}` : 'kaka-local（本地演示模型）';
   const modeLabel = isCloudModel(engine) ? `本机 Hermes Agent · ${providerLabel(engine)} 云端网关` : '本机 Hermes Agent · 离线演示';
-  const recent = Array.isArray(projects) ? projects.slice(0, 6) : [];
+  const recent = access.workspace && Array.isArray(projects) ? projects.slice(0, 6) : [];
+  const activePage=access[page]===true?page:firstPage(access);
 
   return (
     <div className="km-app">
@@ -202,12 +246,12 @@ export default function App() {
           <div className="km-hi">Hi，{user.name || '小创客'}！一起创作吧！</div>
 
           <nav className="km-sidenav" aria-label="主导航">
-            <button type="button" className="km-side-new" onClick={() => { setPage('workspace'); setNewSessionNonce((v) => v + 1); setUserMenuOpen(false); }} title="新建会话（⌘N）">
+            {access.workspace&&<button type="button" className="km-side-new" onClick={() => { setPage('workspace'); setNewSessionNonce((v) => v + 1); setUserMenuOpen(false); }} title="新建会话（⌘N）">
               <span className="km-side-new-label"><Icon name="edit" size={17} />新建会话</span>
               <span className="km-shortcut"><kbd>⌘</kbd><kbd>N</kbd></span>
-            </button>
-            {NAV.map((n) => (
-              <button type="button" key={n.key} className={`km-side-link ${page === n.key ? 'active' : ''}`} onClick={() => { setPage(n.key); setUserMenuOpen(false); }}>
+            </button>}
+            {NAV.filter(n=>access[n.key]).map((n) => (
+              <button type="button" key={n.key} className={`km-side-link ${activePage === n.key ? 'active' : ''}`} onClick={() => { setPage(n.key); setUserMenuOpen(false); }}>
                 <Icon name={n.icon} size={18} /><span>{n.label}</span>
               </button>
             ))}
@@ -219,7 +263,7 @@ export default function App() {
               <div className="km-recent-list">
                 {recent.map((p) => {
                   const m = p.meta || p;
-                  const active = page === 'workspace' && currentId === m.id;
+                  const active = activePage === 'workspace' && currentId === m.id;
                   return (
                     <button type="button" key={m.id} className={`km-recent-item ${active ? 'active' : ''}`} title={m.title} onClick={() => { setPage('workspace'); setOpenRequest({ id: m.id, nonce: Date.now() }); setUserMenuOpen(false); }}>
                       <span className={`km-recent-dot ${m.cloudStatus || 'local'}`} /><span className="km-recent-name">{m.title || '新会话'}</span>{m.cloudWorkId ? <Icon name="cloud" size={12} /> : null}
@@ -246,29 +290,29 @@ export default function App() {
         </aside>
 
         <main className="km-body">
-          <div className="km-workspace-holder" style={{ display: page === 'workspace' ? 'flex' : 'none' }}>
-            <Workspace user={user} notify={notify} engine={engine} onModelChange={setEngine} onOpenCommunity={() => setPage('community')} onProjectsChange={(list, cid) => { setProjects(list); setCurrentId(cid); }} newSessionNonce={newSessionNonce} openRequest={openRequest} />
-          </div>
-          {page === 'community' && <div className="km-legacy-page"><Community notify={notify} /></div>}
-          {page === 'hackathon' && <div className="km-legacy-page"><Hackathon notify={notify} /></div>}
-          {page === 'courses' && <div className="km-legacy-page"><Courses onGoWorkspace={() => setPage('workspace')} /></div>}
+          {access.workspace&&<div className="km-workspace-holder" style={{display:activePage==='workspace'?'flex':'none'}}>
+            <Workspace key={String(sessionId)+':'+String(sessionEpoch)} session={session} access={access} user={user} notify={notify} engine={engine} onModelChange={setEngine} onOpenCommunity={access.community?()=>setPage('community'):null} onProjectsChange={(list,cid)=>{setProjects(list);setCurrentId(cid);}} newSessionNonce={newSessionNonce} openRequest={openRequest}/>
+          </div>}
+          {activePage==='community'&&access.community&&<div className="km-legacy-page"><Community notify={notify} canCreate={access.workspace}/></div>}
+          {activePage==='hackathon'&&access.hackathon&&<div className="km-legacy-page"><Hackathon notify={notify} session={session} access={access} onGoWorkspace={access.workspace?()=>setPage('workspace'):null}/></div>}
+          {activePage==='courses'&&access.courses&&<div className="km-legacy-page"><Courses session={session} onGoWorkspace={access.workspace?()=>setPage('workspace'):null}/></div>}
         </main>
       </div>
 
       <footer className="km-statusbar">
         <div className="km-status-left">
-          <button type="button" className={`km-gateway ${engineState}`} onClick={() => { if (engineState === 'error') restartEngine(); }} title={engine?.error || engine?.stage || 'Hermes Agent 网关状态'}>
+          {access.ai?<button type="button" className={`km-gateway ${engineState}`} onClick={() => { if (engineState === 'error') restartEngine(); }} title={engine?.error || engine?.stage || 'Hermes Agent 网关状态'}>
             {engineState === 'ready' ? <span className="km-pulse-ready" /> : engineState === 'error' ? <Icon name="alert" size={12} /> : <span className="km-spin tiny" />}
             <span>{engineText}</span>
             {engineState === 'error' && <small>点此重试</small>}
-          </button>
+          </button>:<span className="km-status-item"><Icon name="lock" size={13}/>AI 创作未开通</span>}
           <span className="km-status-item"><Icon name="shield" size={13} />代理</span>
           <span className="km-status-item"><Icon name="clock" size={13} />排程</span>
-          {engineState === 'starting' && engine?.stage && <span className="km-status-stage">{engine.stage}…</span>}
-          {engineState === 'ready' && <span className={`km-status-item km-status-model ${isCloudModel(engine) ? 'is-real' : ''}`}><Icon name="cpu" size={13} />{isCloudModel(engine) ? `${providerLabel(engine)} · ${engine.upstreamModel || engine.model || ''}` : 'kaka-local 演示'}</span>}
+          {access.ai && engineState === 'starting' && engine?.stage && <span className="km-status-stage">{engine.stage}…</span>}
+          {access.ai && engineState === 'ready' && <span className={`km-status-item km-status-model ${isCloudModel(engine) ? 'is-real' : ''}`}><Icon name="cpu" size={13} />{isCloudModel(engine) ? `${providerLabel(engine)} · ${engine.upstreamModel || engine.model || ''}` : 'kaka-local 演示'}</span>}
         </div>
         <div className="km-status-right">
-          <span>#{PAGE_META[page] || '创意工坊'}</span>
+          <span>#{PAGE_META[activePage] || '创意工坊'}</span>
           <span>v{info?.version || '1.0.0'}</span>
           <span className="km-engine-version">AI引擎 v{engineVersion} <em>({info?.engineCommit || '73ebbb3'})</em></span>
         </div>
@@ -321,7 +365,7 @@ export default function App() {
         </div>
       )}
 
-      {!aboutOpen && <RuntimeSplash engine={engine} onRetry={restartEngine} />}
+      {access.ai && !aboutOpen && <RuntimeSplash engine={engine} onRetry={restartEngine} />}
     </div>
   );
 }

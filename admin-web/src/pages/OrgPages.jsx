@@ -1,3 +1,4 @@
+import { canAccessRoute, can } from '../permissions.js';
 // 机构工作台页面（原创）
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
@@ -45,8 +46,8 @@ export function OrgHome() {
   const { user } = useAuth();
   const toast = useToast();
   const home = useAsync(() => api('/org/home'), []);
-  const meetings = useAsync(() => api('/org/meetings?state=live'), []);
-  const usage = useAsync(() => api('/org/usage/overview'), []);
+  const meetings = useAsync(() => can(user,'meeting.manage') ? api('/org/meetings?state=live') : Promise.resolve({data:[]}), [user]);
+  const usage = useAsync(() => can(user,'billing.manage') ? api('/org/usage/overview') : Promise.resolve({data:null}), [user]);
   if (home.loading && !home.data) return <Loading text="正在加载机构工作台…" />;
   if (home.error && !home.data) return <EmptyState icon={AlertTriangle} title="加载失败" desc={home.error.message} action={<Button onClick={() => home.reload().catch(() => {})}>重试</Button>} />;
   const d = home.data || {}; const org = d.org || {}; const c = d.counts || {};
@@ -71,8 +72,8 @@ export function OrgHome() {
           <h2>{greet}，{user?.name} 👋</h2>
           <p>欢迎回到「{org.name || '我的机构'}」。今天也一起把孩子们的奇思妙想，变成真正能运行的小作品吧。</p>
           <div className="row mt12">
-            <Button variant="soft" onClick={() => nav('/org/classes')} icon={Rocket}>去管理班级</Button>
-            <Button variant="outline" onClick={() => nav('/org/courses')} icon={BookOpen}>浏览课程中心</Button>
+            {canAccessRoute(user,'/org/classes')?<Button variant="soft" onClick={()=>nav('/org/classes')} icon={Rocket}>去管理班级</Button>:null}
+            {canAccessRoute(user,'/org/courses')?<Button variant="outline" onClick={()=>nav('/org/courses')} icon={BookOpen}>浏览课程中心</Button>:null}
           </div>
         </div>
         <div className="hero-metrics">
@@ -83,16 +84,16 @@ export function OrgHome() {
       </div>
 
       <div className="grid g4 mb16">
-        <StatCard label="在职老师" value={fmtNum(c.teachers)} icon={GraduationCap} tone="blue" hint={`席位上限 ${org.seats_teacher ?? '—'}`} onClick={() => nav('/org/accounts')} />
-        <StatCard label="在读学员" value={fmtNum(c.students)} icon={Users} tone="purple" hint={`席位上限 ${org.seats_student ?? '—'}`} onClick={() => nav('/org/accounts')} />
-        <StatCard label="进行中的班级" value={fmtNum(c.classes)} icon={BookOpen} tone="green" hint="活跃班级" onClick={() => nav('/org/classes')} />
-        <StatCard label="本校课包" value={fmtNum(c.courses)} icon={FolderKanban} tone="orange" hint="含草稿与已发布" onClick={() => nav('/org/courses')} />
+        <StatCard label="在职老师" value={fmtNum(c.teachers)} icon={GraduationCap} tone="blue" hint={`席位上限 ${org.seats_teacher ?? '—'}`} onClick={canAccessRoute(user,'/org/accounts')?()=>nav('/org/accounts'):undefined} />
+        <StatCard label="在读学员" value={fmtNum(c.students)} icon={Users} tone="purple" hint={`席位上限 ${org.seats_student ?? '—'}`} onClick={canAccessRoute(user,'/org/accounts')?()=>nav('/org/accounts'):undefined} />
+        <StatCard label="进行中的班级" value={fmtNum(c.classes)} icon={BookOpen} tone="green" hint="活跃班级" onClick={canAccessRoute(user,'/org/classes')?()=>nav('/org/classes'):undefined} />
+        <StatCard label="本校课包" value={fmtNum(c.courses)} icon={FolderKanban} tone="orange" hint="含草稿与已发布" onClick={canAccessRoute(user,'/org/courses')?()=>nav('/org/courses'):undefined} />
       </div>
 
       <div className="card mb16">
         <div className="card-head"><h3><Sparkles size={16} color="var(--primary)" />快捷入口</h3></div>
         <div className="quick-grid">
-          {quick.map((q) => (
+          {quick.filter(q=>canAccessRoute(user,q.to)).map((q) => (
             <div key={q.label} className="quick-item" onClick={() => nav(q.to)}>
               <div className={`qi-ico stat-ico ${q.tone}`} style={{ width: 38, height: 38 }}><q.icon size={18} /></div>
               <div><b>{q.label}</b><span>{q.desc}</span></div>
@@ -134,7 +135,7 @@ export function OrgHome() {
           </div>
 
           <div className="card">
-            <div className="card-head"><h3><Receipt size={16} color="var(--primary)" />最近积分流水</h3><span className="more" onClick={() => nav('/org/recharge')}>查看充值 <ChevronRight size={13} /></span></div>
+            <div className="card-head"><h3><Receipt size={16} color="var(--primary)" />最近积分流水</h3>{canAccessRoute(user,'/org/recharge')?<span className="more" onClick={()=>nav('/org/recharge')}>查看充值 <ChevronRight size={13} /></span>:null}</div>
             {usage.loading ? <Loading /> : ledger.length === 0 ? <EmptyState icon={Receipt} title="暂无积分流水" /> : (
               <DataTable
                 rowKey="id"
@@ -156,8 +157,8 @@ export function OrgHome() {
             <div className="bv">{fmtNum(org.balance_points)}<small>积分</small></div>
             <div className="bl">机构编码 {org.code} · 服务到期 {org.contract_end || '长期'}</div>
             <div className="row mt16">
-              <Button variant="soft" onClick={() => nav('/org/recharge')} icon={Wallet}>立即充值</Button>
-              <Button variant="outline" style={{ background: 'rgba(255,255,255,.1)', borderColor: 'rgba(255,255,255,.2)', color: '#fff' }} onClick={() => nav('/org/billing-packages')} icon={PackageOpen}>管理积分套餐</Button>
+              {canAccessRoute(user,'/org/recharge')?<Button variant="soft" onClick={()=>nav('/org/recharge')} icon={Wallet}>立即充值</Button>:null}
+              {canAccessRoute(user,'/org/billing-packages')?<Button variant="outline" style={{ background: 'rgba(255,255,255,.1)', borderColor: 'rgba(255,255,255,.2)', color: '#fff' }} onClick={()=>nav('/org/billing-packages')} icon={PackageOpen}>管理积分套餐</Button>:null}
             </div>
           </div>
           <div className="card">
@@ -168,7 +169,7 @@ export function OrgHome() {
               <div className="row"><span className="tag-chip">消息</span><span className="small">有 <b>{d.inbox_unread}</b> 条阿飞提醒待查看。</span></div>
             </div>
             <div className="divider" />
-            <Button variant="outline" className="block" onClick={() => nav('/org/inbox')} icon={InboxIcon}>打开阿飞提醒</Button>
+            {canAccessRoute(user,'/org/inbox')?<Button variant="outline" className="block" onClick={()=>nav('/org/inbox')} icon={InboxIcon}>打开阿飞提醒</Button>:null}
           </div>
           <div className="card">
             <div className="card-head"><h3><Clock size={16} color="var(--blue)" />机构信息</h3></div>
@@ -227,7 +228,7 @@ export function OrgAccounts() {
     setErr('');
     if (!form.name.trim()) { setErr('请填写姓名'); return; }
     if (!/^1\d{10}$/.test(String(form.phone))) { setErr('请输入 11 位手机号'); return; }
-    if (modal?.mode === 'add' && form.password && form.password.length < 6) { setErr('初始密码至少 6 位（留空则默认 123456）'); return; }
+    if (modal?.mode === 'add' && String(form.password||'').length < 6) { setErr('请设置至少 6 位的初始密码；正式环境须至少 10 位且不能使用演示口令'); return; }
     if (modal?.mode === 'edit' && form.password && form.password.length < 6) { setErr('新密码至少 6 位'); return; }
     const payload = { name: form.name.trim(), phone: form.phone, role: form.role, package_id: form.package_id ? Number(form.package_id) : null, status: form.status };
     if (form.password) payload.password = form.password;
@@ -238,7 +239,7 @@ export function OrgAccounts() {
         delete payload.role;
         await api(`/org/accounts/${modal.row.id}`, { method: 'PUT', body: payload });
       }
-      toast.success(modal.mode === 'add' ? `账号已创建${form.password ? '' : '（初始密码 123456）'}` : '账号信息已保存');
+      toast.success(modal.mode === 'add' ? '账号已创建' : '账号信息已保存');
       setModal(null); await list.reload(); home.reload().catch(() => {});
     } catch (e) { setErr(e.message); } finally { setSaving(false); }
   };
@@ -327,8 +328,8 @@ export function OrgAccounts() {
           <Field label="姓名" required><Input value={form.name || ''} onChange={(e) => setForm((s) => ({ ...s, name: e.target.value }))} placeholder="如：小满" /></Field>
           <Field label="手机号" required><Input value={form.phone || ''} onChange={(e) => setForm((s) => ({ ...s, phone: e.target.value.replace(/\D/g, '').slice(0, 11) }))} placeholder="11 位手机号（登录账号）" /></Field>
           <Field label="角色" required><Select value={form.role || ''} disabled={modal?.mode === 'edit'} onChange={(e) => setForm((s) => ({ ...s, role: e.target.value }))} options={[{ value: 'student', label: '学员' }, { value: 'teacher', label: '老师' }]} /></Field>
-          <Field label={modal?.mode === 'add' ? '初始密码' : '重置密码'} hint={modal?.mode === 'add' ? '留空则默认 123456，至少 6 位' : '留空表示不修改密码'}>
-            <Input type="text" value={form.password || ''} onChange={(e) => setForm((s) => ({ ...s, password: e.target.value }))} placeholder={modal?.mode === 'add' ? '默认 123456' : '不修改请留空'} /></Field>
+          <Field label={modal?.mode === 'add' ? '初始密码' : '重置密码'} hint={modal?.mode === 'add' ? '请设置初始密码；正式环境至少 10 位且不能使用演示口令' : '留空表示不修改密码'}>
+            <Input type="text" value={form.password || ''} onChange={(e) => setForm((s) => ({ ...s, password: e.target.value }))} placeholder={modal?.mode === 'add' ? '请输入初始密码' : '不修改请留空'} /></Field>
           <Field label="关联套餐" hint="可稍后通过「开通 / 续期」发放积分">
             <Select value={form.package_id ?? ''} placeholder="暂不开通" options={pkgList.map((p) => ({ value: String(p.id), label: `${p.name}（${p.monthly_points} 积分 / 月）` }))} onChange={(e) => setForm((s) => ({ ...s, package_id: e.target.value }))} />
           </Field>

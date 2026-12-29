@@ -19,7 +19,7 @@ function sourceTag(c, isOwn) {
   return { label: '本校课包', cls: 'school' };
 }
 
-export default function Courses({ onGoWorkspace }) {
+export default function Courses({ onGoWorkspace, session }) {
   const [source, setSource] = useState('all');
   const [qInput, setQInput] = useState('');
   const [q, setQ] = useState('');
@@ -147,7 +147,7 @@ export default function Courses({ onGoWorkspace }) {
               </div>
               <div className="side-tags">{(detail.tags || []).map((t) => <span key={t}>#{t}</span>)}</div>
               <div className="side-foot">
-                <button type="button" className="primary-btn wide" onClick={() => { setDetail(null); onGoWorkspace?.(); }}><Icon name="wand" size={16} /> 去创意工坊动手做</button>
+                {onGoWorkspace&&<button type="button" className="primary-btn wide" onClick={()=>{setDetail(null);onGoWorkspace();}}><Icon name="wand" size={16}/> 去创意工坊动手做</button>}
                 <p><Icon name="info" size={12} /> 课程内容由老师准备，这里供学习浏览，不能修改哦。</p>
               </div>
             </div>

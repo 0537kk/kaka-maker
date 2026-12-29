@@ -7,6 +7,8 @@ import {
   Presentation, MessagesSquare, Network, AlertTriangle, MapPinned, Share2,
 } from 'lucide-react';
 import { AuthContext, api, auth } from './api.js';
+import { canAccessRoute, filteredNav, firstAllowedRoute, normalizeSessionUser } from './permissions.js';
+import PermissionAuditPage from './pages/PermissionAuditPage.jsx';
 import { bindAuth, ToastProvider, ConfirmProvider, AppShell, Loading, Button, EmptyState } from './components.jsx';
 import LoginPage from './pages/LoginPage.jsx';
 import {
@@ -53,6 +55,7 @@ const NAV_ORG = [
       { to: '/org/recharge', label: '积分充值', icon: Wallet },
       { to: '/org/promo-materials', label: '宣传物料', icon: Megaphone },
       { to: '/org/mp-notify', label: '小程序通知', icon: BellRing },
+      { to: '/org/permission-audit-logs', label: '权限审计日志', icon: ShieldCheck },
     ],
   },
 ];
@@ -100,6 +103,7 @@ const NAV_ADMIN = [
     title: '安全与访问',
     items: [
       { to: '/admin/login-logs', label: '登录日志', icon: ScrollText },
+      { to: '/admin/permission-audit-logs', label: '权限审计日志', icon: ShieldCheck },
       { to: '/admin/mp-visitors', label: '微信访客', icon: Smartphone },
       { to: '/admin/wechat-mini', label: '小程序码', icon: Globe2 },
       { to: '/admin/region-watch', label: '区域预警', icon: AlertTriangle },
@@ -122,7 +126,7 @@ function AuthProvider({ children }) {
     if (!auth.token) { setUser(null); setReady(true); return null; }
     try {
       const res = await api('/auth/me');
-      const u = { ...res.user, org_name: res.org?.name || '', org: res.org || null };
+      const u = normalizeSessionUser(res);
       setUser(u); return u;
     } catch { setUser(null); return null; } finally { setReady(true); }
   }, []);
@@ -136,7 +140,7 @@ function AuthProvider({ children }) {
     const res = await api('/auth/login', { method: 'POST', body: { account, password } });
     auth.set(res.token);
     const me = await api('/auth/me');
-    const u = { ...me.user, org_name: me.org?.name || '', org: me.org || null };
+    const u = normalizeSessionUser(me);
     setUser(u); return u;
   }, []);
   const value = useMemo(() => ({ user, ready, login, logout, refresh }), [user, ready, login, logout, refresh]);
@@ -144,22 +148,26 @@ function AuthProvider({ children }) {
 }
 bindAuth(() => React.useContext(AuthContext));
 
+function PermissionDenied() {
+  const { user, logout } = React.useContext(AuthContext);
+  const nav=useNavigate(); const dest=firstAllowedRoute(user);
+  return <div className="center-screen" data-testid="permission-denied"><EmptyState icon={ShieldCheck} title="无权访问此页面" desc="当前账号没有此功能的访问权限。请返回有权限的工作台，或联系管理员确认账号角色。"
+    action={<div className="row">{dest ? <Button onClick={()=>nav(dest,{replace:true})}>返回工作台</Button> : null}<Button variant="outline" onClick={logout}>退出登录</Button></div>} /></div>;
+}
+
 function Guard({ role, children }) {
   const { user, ready } = React.useContext(AuthContext);
   if (!ready) return <Loading text="正在恢复登录状态…" />;
   if (!user) return <Navigate to="/login" replace />;
-  if (role && user.role !== role) {
-    if (user.role === 'platform_admin') return <Navigate to="/admin" replace />;
-    if (user.role === 'org_admin') return <Navigate to="/org" replace />;
-    return <Navigate to="/login" replace />;
-  }
+  if (['teacher','student'].includes(user.role)) return <DesktopOnly />;
+  if (role && user.role !== role) return <PermissionDenied />;
   return children;
 }
 
 function DesktopOnly() {
   const { user, logout } = React.useContext(AuthContext);
   return (
-    <div className="center-screen">
+    <div className="center-screen" data-testid="desktop-only">
       <div className="brand-logo" style={{ width: 54, height: 54, fontSize: 26 }}>K<i /></div>
       <h2>请使用咔咔创客桌面端登录</h2>
       <p className="muted" style={{ maxWidth: 400 }}>{user?.name}，老师与学员的创作、课堂和作品空间在桌面客户端里。管理后台仅面向机构管理员与平台管理员。</p>
@@ -168,15 +176,21 @@ function DesktopOnly() {
   );
 }
 
-function OrgLayout() {
-  const { user } = React.useContext(AuthContext);
-  if (user && user.role !== 'org_admin') return <DesktopOnly />;
-  return <AppShell nav={NAV_ORG}><Outlet /></AppShell>;
+function ConsoleLayout({nav}) {
+  const {user}=React.useContext(AuthContext);
+  const location=useLocation();
+  const allowed=canAccessRoute(user,location.pathname);
+  return <AppShell nav={filteredNav(user,nav)}>{allowed?<Outlet />:<PermissionDenied />}</AppShell>;
 }
-function AdminLayout() {
-  const { user } = React.useContext(AuthContext);
-  if (user && user.role !== 'platform_admin') return <Navigate to="/org" replace />;
-  return <AppShell nav={NAV_ADMIN}><Outlet /></AppShell>;
+function OrgLayout() { return <ConsoleLayout nav={NAV_ORG} />; }
+function AdminLayout() { return <ConsoleLayout nav={NAV_ADMIN} />; }
+function DesktopGate() {
+  const {user,ready}=React.useContext(AuthContext);
+  if(!ready)return <Loading text="正在恢复登录状态…" />;
+  if(!user)return <Navigate to="/login" replace />;
+  if(['teacher','student'].includes(user.role))return <DesktopOnly />;
+  const dest=firstAllowedRoute(user);
+  return dest?<Navigate to={dest} replace />:<PermissionDenied />;
 }
 // 避免额外引入：直接取 react-router 的 Outlet
 import { Outlet } from 'react-router-dom';
@@ -188,6 +202,7 @@ export default function App() {
         <AuthProvider>
           <Routes>
             <Route path="/login" element={<LoginPage />} />
+            <Route path="/org/desktop-required" element={<DesktopGate />} />
             <Route path="/org" element={<Guard role="org_admin"><OrgLayout /></Guard>}>
               <Route index element={<OrgHome />} />
               <Route path="accounts" element={<OrgAccounts />} />
@@ -208,6 +223,7 @@ export default function App() {
               <Route path="hackathon" element={<OrgHackathon />} />
               <Route path="inbox" element={<OrgInbox />} />
               <Route path="mp-notify" element={<OrgMpNotify />} />
+              <Route path="permission-audit-logs" element={<PermissionAuditPage scope="org" />} />
             </Route>
             <Route path="/admin" element={<Guard role="platform_admin"><AdminLayout /></Guard>}>
               <Route index element={<SuperDashboard />} />
@@ -232,6 +248,7 @@ export default function App() {
               <Route path="recharge" element={<SuperRecharge />} />
               <Route path="billing" element={<SuperBilling />} />
               <Route path="login-logs" element={<SuperLoginLogs />} />
+              <Route path="permission-audit-logs" element={<PermissionAuditPage scope="admin" />} />
               <Route path="mp-visitors" element={<SuperMp mode="visitors" />} />
               <Route path="wechat-mini" element={<SuperMp mode="mini" />} />
               <Route path="region-watch" element={<SuperRegionWatch />} />

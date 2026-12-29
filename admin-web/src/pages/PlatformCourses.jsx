@@ -1,3 +1,5 @@
+import { canDuplicateCourse } from '../permissions.js';
+import { useAuth } from '../api.js';
 // 平台管理端 · 课程 / 课程广场审核 / 师资培训 / 官方连接器（原创本地实现）
 import React, { useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
@@ -24,6 +26,7 @@ const tagsOf = (c) => { try { const t = c.tags; return Array.isArray(t) ? t : JS
    课程管理
 ============================================================ */
 export function SuperCourses() {
+  const {user}=useAuth();const manage=canDuplicateCourse(user,'platform');
   const nav = useNavigate(); const toast = useToast(); const confirm = useConfirm();
   const q = useAsync(() => api('/admin/courses?page_size=100'), []);
   const { orgMap } = useOrgs();
@@ -41,8 +44,9 @@ export function SuperCourses() {
     const arr = Array.isArray(all) ? all : [];
     return { total: arr.length, official: arr.filter((c) => c.source === 'official').length, published: arr.filter((c) => c.status === 'published').length, lessons: arr.reduce((s, c) => s + Number(c.lesson_count || 0), 0), school: arr.filter((c) => c.source === 'school').length };
   }, [all]);
-  const openCreate = () => { setErr(''); setForm({ title: '', description: '', grade: '', difficulty: 'easy', source: 'official', org_id: '' }); setCreateOpen(true); };
+  const openCreate = () => { if(!manage)return;setErr(''); setForm({ title: '', description: '', grade: '', difficulty: 'easy', source: 'official', org_id: '' }); setCreateOpen(true); };
   const create = async () => {
+    if(!manage)return;
     setErr('');
     if (!form.title.trim()) { setErr('请填写课程名称'); return; }
     setBusy(true);
@@ -53,11 +57,13 @@ export function SuperCourses() {
     } catch (e) { setErr(e.message); } finally { setBusy(false); }
   };
   const duplicate = async (c) => {
+    if(!manage)return;
     setDuping(c.id);
     try { const r = await api(`/admin/courses/${c.id}/duplicate`, { method: 'POST', body: {} }); toast.success(`已复制为「${r.data.title}」`); await q.reload(true); }
     catch (e) { toast.error(e); } finally { setDuping(null); }
   };
   const remove = async (c) => {
+    if(!manage)return;
     const ok = await confirm({ title: '删除课程', danger: true, okText: '确认删除', message: `删除「${c.title}」会同时移除其全部 ${fmtNum(c.lesson_count)} 个课时、素材和提示词，且不可恢复。已上架到课程广场的课程也将被一并移除。` });
     if (!ok) return;
     try { await api(`/admin/courses/${c.id}`, { method: 'DELETE' }); toast.success('课程已删除'); await q.reload(true); } catch (e) { toast.error(e); }
@@ -65,7 +71,7 @@ export function SuperCourses() {
   return (
     <>
       <PageHeader title="课程管理" icon={BookOpen} sub="管理平台官方课程与机构提交的全部课程：编辑内容、发布上下架、复制课程，或查看课程广场上架状态。"
-        actions={<><Button variant="outline" icon={RefreshCw} onClick={() => q.reload().catch(() => {})}>刷新</Button><Button icon={Plus} onClick={openCreate}>新建课程</Button></>} />
+        actions={<><Button variant="outline" icon={RefreshCw} onClick={() => q.reload().catch(() => {})}>刷新</Button>{manage?<Button icon={Plus} onClick={openCreate}>新建课程</Button>:null}</>} />
       <div className="grid g4 mb16">
         <StatCard label="课程总数" value={fmtNum(stats.total)} icon={BookOpen} tone="purple" hint={`官方 ${stats.official} 门 · 机构 ${stats.school} 门`} />
         <StatCard label="已发布" value={fmtNum(stats.published)} icon={CheckCircle2} tone="green" hint={`草稿 / 下架 ${stats.total - stats.published} 门`} />
@@ -80,7 +86,7 @@ export function SuperCourses() {
           <div className="spacer" /><span className="small muted">共 {rows.length} 门课程</span>
         </div>
         {q.loading && !q.data ? <Loading text="正在加载课程…" /> : q.error && !q.data ? <EmptyState icon={AlertTriangle} title="加载课程失败" desc={q.error.message} action={<Button onClick={() => q.reload().catch(() => {})}>重试</Button>} /> : rows.length === 0 ? (
-          <EmptyState icon={BookOpen} title={all.length === 0 ? '还没有课程' : '没有符合条件的课程'} desc={all.length === 0 ? '点击右上角「新建课程」，创建第一门官方课程。' : '调整搜索关键词或筛选条件后再试。'} action={all.length === 0 ? <Button icon={Plus} onClick={openCreate}>新建课程</Button> : null} />
+          <EmptyState icon={BookOpen} title={all.length === 0 ? '还没有课程' : '没有符合条件的课程'} desc={all.length === 0 ? '点击右上角「新建课程」，创建第一门官方课程。' : '调整搜索关键词或筛选条件后再试。'} action={all.length === 0 && manage ? <Button icon={Plus} onClick={openCreate}>新建课程</Button> : null} />
         ) : (
           <div className="grid g3" style={{ padding: 16, gap: 16 }}>
             {rows.map((c) => {
@@ -106,10 +112,10 @@ export function SuperCourses() {
                       <span style={{ flex: '0 0 auto' }}>更新于 {fmtDate(c.updated_at || c.created_at)}</span>
                     </div>
                     <div className="row wrap" style={{ gap: 6, marginTop: 'auto', paddingTop: 6, borderTop: '1px solid var(--line)' }}>
-                      <Button size="sm" icon={Pencil} onClick={() => nav(`/admin/courses/${c.id}`)}>编辑内容</Button>
-                      <Button size="sm" variant="outline" icon={Copy} loading={duping === c.id} onClick={() => duplicate(c)}>复制</Button>
+                      <Button size="sm" icon={manage?Pencil:Eye} onClick={() => nav(`/admin/courses/${c.id}`)}>{manage?'编辑内容':'查看内容'}</Button>
+                      {manage?<Button size="sm" variant="outline" icon={Copy} loading={duping === c.id} onClick={() => duplicate(c)}>复制</Button>:null}
                       <div className="spacer" />
-                      <Button size="sm" variant="ghost-danger" icon={Trash2} onClick={() => remove(c)}>删除</Button>
+                      {manage?<Button size="sm" variant="ghost-danger" icon={Trash2} onClick={() => remove(c)}>删除</Button>:null}
                     </div>
                   </div>
                 </div>
@@ -119,7 +125,7 @@ export function SuperCourses() {
         )}
       </div>
 
-      <Modal open={createOpen} title="新建官方课程" onClose={() => setCreateOpen(false)} width={520}
+      <Modal open={manage&&createOpen} title="新建官方课程" onClose={() => setCreateOpen(false)} width={520}
         footer={<><Button variant="outline" onClick={() => setCreateOpen(false)}>取消</Button><Button icon={Plus} onClick={create} loading={busy}>创建并开始编辑</Button></>}>
         {err ? <div className="login-err">{err}</div> : null}
         <div className="stack" style={{ gap: 12 }}>

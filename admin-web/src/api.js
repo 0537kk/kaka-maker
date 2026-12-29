@@ -4,9 +4,10 @@ import { createContext, useContext } from 'react';
 const TOKEN_KEY = 'kaka_admin_token';
 
 export const auth = {
+  notice: '',
   get token() { try { return localStorage.getItem(TOKEN_KEY) || ''; } catch { return ''; } },
-  set(t) { try { localStorage.setItem(TOKEN_KEY, t); } catch { /* ignore */ } },
-  clear() { try { localStorage.removeItem(TOKEN_KEY); } catch { /* ignore */ } },
+  set(t) { this.notice=''; try { localStorage.setItem(TOKEN_KEY, t); } catch { /* ignore */ } },
+  clear() { this.notice=''; try { localStorage.removeItem(TOKEN_KEY); } catch { /* ignore */ } },
 };
 
 export class ApiError extends Error {
@@ -23,6 +24,20 @@ export function toQuery(params = {}) {
   return s ? `?${s}` : '';
 }
 
+const invalidIdentityCodes = new Set(['org_disabled','account_disabled','invalid_identity','no_org','session_revoked']);
+function apiErrorForResponse(status,payload,path) {
+  const code=payload?.error?.code || '';
+  const original=payload?.error?.message || payload?.message || '';
+  const identityInvalid=status===403&&invalidIdentityCodes.has(code);
+  let message=original||`请求失败（${status}）`;
+  if(status===403&&!identityInvalid) message=/[权]|禁止|不能|仅限/.test(original)?original:'当前账号无权执行此操作，请联系管理员确认权限。';
+  if(path!=='/auth/login'&&(status===401||identityInvalid)) {
+    auth.clear();
+    auth.notice=identityInvalid?(original||'账号或所属机构不可用，请联系管理员。'):'登录状态已失效，请重新登录。';
+    window.dispatchEvent(new CustomEvent('kaka:unauthorized'));
+  }
+  return new ApiError(message,status,code);
+}
 /** path 以 / 开头、不含 /api 前缀，如 '/org/accounts?role=student' */
 export async function api(path, { method = 'GET', body, signal } = {}) {
   const headers = { Accept: 'application/json' };
@@ -39,15 +54,7 @@ export async function api(path, { method = 'GET', body, signal } = {}) {
   const isJson = ct.includes('application/json');
   let payload = null;
   if (isJson) { try { payload = await res.json(); } catch { payload = null; } }
-  if (!res.ok) {
-    const msg = payload?.error?.message || payload?.message || `请求失败（${res.status}）`;
-    const code = payload?.error?.code || '';
-    if (res.status === 401 && path !== '/auth/login') {
-      auth.clear();
-      window.dispatchEvent(new CustomEvent('kaka:unauthorized'));
-    }
-    throw new ApiError(msg, res.status, code);
-  }
+  if (!res.ok) throw apiErrorForResponse(res.status,payload,path);
   return isJson ? payload : payload ?? res;
 }
 
@@ -55,7 +62,7 @@ export async function downloadFile(path, filename) {
   const headers = {};
   if (auth.token) headers.Authorization = `Bearer ${auth.token}`;
   const res = await fetch(`/api${path}`, { headers });
-  if (!res.ok) throw new ApiError(`下载失败（${res.status}）`, res.status);
+  if (!res.ok) {let payload=null;try{payload=await res.json();}catch{/* 非 JSON 响应 */}throw apiErrorForResponse(res.status,payload,path);}
   const blob = await res.blob();
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');

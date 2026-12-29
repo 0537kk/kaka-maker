@@ -9,6 +9,7 @@ const { spawn } = require('node:child_process');
 const { HermesRuntime } = require('./hermes-runtime.cjs');
 const { RuntimeBootstrap } = require('./runtime-bootstrap.cjs');
 const { decodeMediaDataUrl, downloadMediaUrl, saveMediaAsset } = require('./media-assets.cjs');
+const { capabilitiesFromMe, identityValid, desktopAllowed, sessionFailure } = require('./session-policy.cjs');
 
 const APP_ROOT = path.join(__dirname, '..');
 const RENDERER_DIST = path.join(APP_ROOT, 'dist');
@@ -50,6 +51,10 @@ let mainWindow = null;
 let userData = '';
 let projectsRoot = '';
 let session = { token: null, user: null, org: null };
+let sessionVerified = false;
+let sessionEpoch=0;
+let authOperation=0;
+let runtimeDrain=Promise.resolve();
 let hermesRuntime = null;
 let shuttingDown = false;
 const projectRuns = new Map();
@@ -136,7 +141,8 @@ function listProjectFiles(id) {
   return out.sort((a, b) => (a.path === 'index.html' ? -1 : b.path === 'index.html' ? 1 : a.path.localeCompare(b.path)));
 }
 
-function emitProjectRun(evt) {
+function emitProjectRun(evt,epoch=sessionEpoch) {
+  if(epoch!==sessionEpoch||!signedIn('work.manage'))return;
   try { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('project-run:event', evt); } catch { /* window may be gone */ }
 }
 
@@ -161,7 +167,7 @@ function finishProjectRun(rec, evt) {
   if (!rec || rec.final) return;
   rec.final = true;
   projectRuns.delete(rec.runId);
-  emitProjectRun({ runId: rec.runId, projectId: rec.projectId, path: rec.path, ...evt });
+  emitProjectRun({ runId: rec.runId, projectId: rec.projectId, path: rec.path, ...evt },rec.epoch);
 }
 
 function stopProjectRun(rec) {
@@ -238,6 +244,8 @@ function restoreSession() {
   } catch { try { fs.rmSync(sessionFile(), { force: true }); } catch { /* ignore */ } }
 }
 function clearSession() {
+  sessionVerified = false;
+  sessionEpoch+=1;stopProjectRunsForProject(null);
   session = { token: null, user: null, org: null };
   cloudModelCatalog = localModelCatalog('signed-out');
   preferredModelId = null;
@@ -245,29 +253,64 @@ function clearSession() {
   try { fs.rmSync(sessionFile(), { force: true }); } catch { /* ignore */ }
 }
 
+function expireSession(result) {
+  if (!session.token) return;
+  authOperation+=1;clearSession();
+  try {
+    mainWindow?.webContents.send('auth:invalidated', { status: result?.status || 401, error: {
+      code: result?.error?.code || 'session_revoked', message: result?.error?.message || '登录已失效，请重新登录',
+    } });
+  } catch { /* 窗口已关闭 */ }
+  // 立即关闭带旧身份的 Hermes 网关与进行中的创作。
+  restartRuntimePipeline().catch(()=>{});
+}
+function signedIn(capability) {
+  return sessionVerified && desktopAllowed(session.user,session.org,capability);
+}
+function requireProject(...caps){
+  if (!caps.every(cap=>signedIn(cap))) throw new Error('当前账号没有本机作品访问权限，请重新登录或联系机构管理员。');
+}
+function ensureSameSession(epoch,...caps){
+  if(epoch!==sessionEpoch)throw new Error('登录会话已变更，已停止操作。');
+  requireProject(...caps);
+}
+function changedSession(){return {ok:false,status:409,error:{message:'登录会话已变更，旧请求已丢弃',code:'session_changed'}};}
+function aiDenied() { return {ok:false,code:'forbidden',error:'当前账号没有 AI 创作权限，或登录状态已失效。'}; }
+function applyVerifiedMe(me) {
+  if (!identityValid(me?.user,me?.org||null)) return false;
+  const capabilities=capabilitiesFromMe(me);
+  session.user={...me.user,capabilities}; session.org=me.org||null; sessionVerified=true;
+  if(!signedIn('work.manage'))stopProjectRunsForProject(null);
+  return true;
+}
+
 // ---------------------------------------------------------------------------
 // 云端代理（渲染层永远拿不到 token；所有请求经主进程带鉴权头）
 // ---------------------------------------------------------------------------
-async function cloudFetch(method, apiPath, body, timeoutMs = 20000) {
+async function cloudFetch(method, apiPath, body, timeoutMs = 20000, authToken = undefined) {
+  const requestEpoch=sessionEpoch;
   const m = String(method || 'GET').toUpperCase();
   if (!['GET', 'POST', 'PUT', 'DELETE'].includes(m)) throw new Error('不支持的请求方法');
   const p = String(apiPath || '');
   if (!p.startsWith('/api/') || p.includes('..') || p.includes('://') || /[\r\n]/.test(p)) throw new Error('非法的接口地址');
   const headers = { Accept: 'application/json' };
-  if (session.token) headers.Authorization = `Bearer ${session.token}`;
+  const requestToken=authToken===undefined?session.token:authToken;
+  if (requestToken) headers.Authorization = `Bearer ${requestToken}`;
   let payload;
   if (body !== undefined && m !== 'GET' && m !== 'HEAD') { headers['Content-Type'] = 'application/json'; payload = JSON.stringify(body); }
   let res;
   try {
     res = await fetch(`${API_BASE}${p}`, { method: m, headers, body: payload, signal: AbortSignal.timeout(timeoutMs) });
   } catch (e) {
+    if(requestEpoch!==sessionEpoch)return changedSession();
     return { ok: false, status: 0, error: { message: `连接不上云端服务（${API_BASE}）。请确认云服务已启动，或检查网络后重试。`, code: 'network_error' } };
   }
   let parsed = null; const text = await res.text();
+  if(requestEpoch!==sessionEpoch)return changedSession();
   try { parsed = text ? JSON.parse(text) : null; } catch { parsed = text; }
   if (!res.ok) {
     const error = parsed && typeof parsed === 'object' && parsed.error ? parsed.error : { message: (typeof parsed === 'string' && parsed) || `云端请求失败（HTTP ${res.status}）`, code: 'http_error' };
-    if (res.status === 401 && !p.startsWith('/api/auth/login')) clearSession();
+    if (requestToken && requestToken===session.token && requestEpoch===sessionEpoch && sessionFailure({status:res.status,error},p.split('?')[0])) expireSession({status:res.status,error});
     return { ok: false, status: res.status, error };
   }
   return { ok: true, status: res.status, data: parsed };
@@ -412,7 +455,7 @@ function demoModelConfig() {
 }
 
 function effectiveModelConfig() {
-  if (!isRealProviderMode(cloudModelCatalog.mode) || !session.token) return demoModelConfig();
+  if (!isRealProviderMode(cloudModelCatalog.mode) || !signedIn('ai.use')) return demoModelConfig();
   const wanted = preferredModelId || cloudModelCatalog.default_model;
   let opt = cloudModelCatalog.models.find(m => m.id === wanted);
   if (!opt || (opt.demo && !cloudModelCatalog.allow_demo_fallback)) opt = cloudModelCatalog.models.find(m => !m.demo) || cloudModelCatalog.models[0];
@@ -471,20 +514,25 @@ function runtimeSignature(cfg) {
 }
 
 async function refreshCloudModelCatalog() {
-  if (!session.token) { cloudModelCatalog = localModelCatalog('signed-out'); return cloudModelCatalog; }
+  if (!signedIn('ai.use')) { cloudModelCatalog = localModelCatalog('signed-out'); return cloudModelCatalog; }
+  const requestedToken=session.token,epoch=sessionEpoch;
   const r = await cloudFetch('GET', '/api/org/ai/runtime-config', undefined, 3500);
-  if (!session.token) { cloudModelCatalog = localModelCatalog('signed-out'); return cloudModelCatalog; }
+  if (epoch!==sessionEpoch || requestedToken!==session.token || !signedIn('ai.use')) return cloudModelCatalog;
   if (r.ok && r.data && r.data.data) {
     cloudModelCatalog = normalizeCloudModelCatalog(r.data.data, 'cloud');
   } else {
     const message = String(r.error?.message || `云端模型配置暂不可用（HTTP ${r.status || 0}）`).slice(0, 180);
-    cloudModelCatalog = localModelCatalog('fallback', `${message}；本机已回退到 kaka-local 本地演示模型。`);
+    // 不把网络错误/403误作开放离线演示的授权。已有成功模型目录才可保留。
+    if (cloudModelCatalog.source==='cloud') cloudModelCatalog={...cloudModelCatalog,error:message};
+    else cloudModelCatalog=localModelCatalog('unavailable',message);
   }
   return cloudModelCatalog;
 }
 
 async function applyModelRouting({ forceRestart = false } = {}) {
+  const epoch=sessionEpoch;
   await refreshCloudModelCatalog();
+  if(epoch!==sessionEpoch)return {restarted:false};
   const sig = runtimeSignature(effectiveModelConfig());
   const changed = forceRestart || sig !== appliedModelSignature;
   if (changed) await restartRuntimePipeline();
@@ -542,7 +590,8 @@ function currentEngineStatus() {
 
 function initRuntimePipeline() {
   if (pipelinePromise) return pipelinePromise;
-  const generation = ++pipelineGeneration;
+  const generation = ++pipelineGeneration,epoch=sessionEpoch;
+  const emitCurrent=evt=>{if(generation===pipelineGeneration&&epoch===sessionEpoch&&!shuttingDown)emitEngine(evt);};
   pipelinePromise = (async () => {
     try {
       const devDirect = !app.isPackaged && process.env.KAKA_FORCE_BOOTSTRAP !== '1';
@@ -553,14 +602,14 @@ function initRuntimePipeline() {
         hermesRuntime = new HermesRuntime({
           app, engineRoot: DEV_ENGINE_ROOT, overlayDir: path.join(DEV_ENGINE_ROOT, 'kaka'), userData,
           modelConfig,
-          onEvent: emitEngine, log: (line) => { if (runtimeVerbose()) console.log(`[kaka-engine] ${line}`); },
+          onEvent: emitCurrent, log: (line) => { if (runtimeVerbose()) console.log(`[kaka-engine] ${line}`); },
         });
         await hermesRuntime.start();
         return;
       }
       const bootstrap = bootstrapForPackage();
       const result = await bootstrap.ensure();
-      if (generation !== pipelineGeneration || shuttingDown) return;
+      if (generation !== pipelineGeneration || epoch!==sessionEpoch || shuttingDown) return;
       if (!result || !result.ok) return;
       activeRuntimeEnv = result.env;
       const modelConfig = effectiveModelConfig();
@@ -568,13 +617,13 @@ function initRuntimePipeline() {
       hermesRuntime = new HermesRuntime({
         app, engineRoot: result.env.engineRoot, overlayDir: path.join(result.env.engineRoot, 'kaka'),
         pythonPath: result.env.python, sitePackages: result.env.sitePackages, runtimeRoot: result.env.root,
-        userData, modelConfig, onEvent: emitEngine, log: (line) => { if (runtimeVerbose()) console.log(`[kaka-engine] ${line}`); },
+        userData, modelConfig, onEvent: emitCurrent, log: (line) => { if (runtimeVerbose()) console.log(`[kaka-engine] ${line}`); },
       });
       await hermesRuntime.start();
     } catch (e) {
       if (e && e.code === 'KAKA_BOOTSTRAP_CANCELED') return;
-      if (generation === pipelineGeneration && !shuttingDown) {
-        emitEngine({ type: 'gateway', state: 'error', stage: '启动失败', error: String(e?.message || e), version: '0.18.21', ...modelDisplayMeta(effectiveModelConfig()) });
+      if (generation === pipelineGeneration && epoch===sessionEpoch && !shuttingDown) {
+        emitCurrent({ type: 'gateway', state: 'error', stage: '启动失败', error: String(e?.message || e), version: '0.18.21', ...modelDisplayMeta(effectiveModelConfig()) });
       }
     } finally {
       if (generation === pipelineGeneration) pipelinePromise = null;
@@ -583,20 +632,17 @@ function initRuntimePipeline() {
   return pipelinePromise;
 }
 
-async function restartRuntimePipeline() {
-  const oldRuntime = hermesRuntime;
-  hermesRuntime = null;
-  activeRuntimeEnv = null;
-  const oldPromise = pipelinePromise;
-  pipelinePromise = null;
-  appliedModelSignature = null;
-  pipelineGeneration += 1;
-  try { bootstrapRuntime?.cancel(); } catch { /* ignore */ }
-  if (oldRuntime) { try { await oldRuntime.shutdown(); } catch { /* ignore */ } }
-  if (oldPromise) { try { await oldPromise; } catch { /* ignore */ } }
-  if (shuttingDown) return { ok: false, error: '应用正在退出' };
-  initRuntimePipeline();
-  return { ok: true };
+async function restartRuntimePipeline({start=true}={}) {
+  const oldRuntime=hermesRuntime,oldPromise=pipelinePromise;
+  hermesRuntime=null;activeRuntimeEnv=null;pipelinePromise=null;appliedModelSignature=null;
+  const generation=++pipelineGeneration,epoch=sessionEpoch;
+  try{bootstrapRuntime?.cancel();}catch{/* ignore */}
+  // 等此前所有 detach/shutdown 完成再启动新网关; 不允许旧异步重启覆盖新的会话。
+  runtimeDrain=Promise.allSettled([runtimeDrain,oldPromise,oldRuntime?.shutdown()]);
+  await runtimeDrain;
+  if(shuttingDown||generation!==pipelineGeneration||epoch!==sessionEpoch)return {ok:false,error:'运行环境已被新会话替换'};
+  if(start)initRuntimePipeline();
+  return {ok:true};
 }
 
 // ---------------------------------------------------------------------------
@@ -631,9 +677,9 @@ function registerIpc() {
     };
   });
   ipcMain.handle('app:update-info', () => readUpdateInfo());
-  ipcMain.handle('app:open-projects-dir', async () => { try { await shell.openPath(projectsRoot); return { ok: true }; } catch (e) { return { ok: false, error: e.message }; } });
+  ipcMain.handle('app:open-projects-dir', async () => { try { requireProject('work.manage'); await shell.openPath(projectsRoot); return { ok: true }; } catch (e) { return { ok: false, error: e.message }; } });
   ipcMain.handle('app:show-item', (_e, rel) => {
-    try {
+    try { requireProject('work.manage');
       const r = safeRel(rel);
       const abs = path.resolve(projectsRoot, '..');
       if (r !== 'projects') return { ok: false };
@@ -644,45 +690,73 @@ function registerIpc() {
 
   // ---- auth ----
   ipcMain.handle('auth:login', async (_e, payload = {}) => {
-    const account = String(payload.account || '').trim(); const password = String(payload.password || '');
-    if (!account || !password) return { ok: false, error: { message: '请输入账号和密码' } };
-    const r = await cloudFetch('POST', '/api/auth/login', { account, password });
-    if (!r.ok) return r;
-    session.token = r.data.token; session.user = r.data.user; session.org = null;
-    const me = await cloudFetch('GET', '/api/auth/me');
-    if (me.ok) { session.user = me.data.user; session.org = me.data.org; }
+    const account=String(payload.account||'').trim(),password=String(payload.password||'');
+    if(!account||!password)return {ok:false,error:{message:'请输入账号和密码'}};
+    const operation=++authOperation;
+    clearSession();
+    const epoch=sessionEpoch;
+    // 身份即将切换，先分离旧网关。即使两个账号都用本地演示也要重建运行上下文。
+    const stopped=restartRuntimePipeline({start:false}).catch(()=>{});
+    const current=()=>operation===authOperation&&epoch===sessionEpoch;
+    const r=await cloudFetch('POST','/api/auth/login',{account,password});
+    if(!current())return changedSession();
+    if(!r.ok){await stopped;return current()?r:changedSession();}
+    if(typeof r.data?.token!=='string')return {ok:false,error:{message:'服务器未返回有效登录会话',code:'invalid_session'}};
+    const token=r.data.token;session={token,user:null,org:null};
+    const me=await cloudFetch('GET','/api/auth/me');
+    if(!current()||session.token!==token)return me.ok?changedSession():me;
+    if(!me.ok||!applyVerifiedMe(me.data)){
+      clearSession();
+      return me.ok?{ok:false,status:403,error:{message:'服务器未确认账号权限，请联系机构管理员',code:'invalid_identity'}}:me;
+    }
     persistSession();
-    preferredModelId = loadPreferredModel();
-    reasoningPreferences = loadReasoningPreferences();
-    try { await applyModelRouting(); } catch { /* 模型路由失败不阻止登录，状态栏可重试 */ }
-    const selected = effectiveModelConfig();
-    return { ok: true, user: session.user, org: session.org, mode: selected.mode, model: selected.id, modelLabel: realModelLabel(selected) };
+    preferredModelId=loadPreferredModel();reasoningPreferences=loadReasoningPreferences();
+    await stopped;
+    if(!current()||session.token!==token||!sessionVerified)return changedSession();
+    try{await applyModelRouting({forceRestart:true});}catch{/* 模型服务异常不阻止其他功能 */}
+    if(!current()||session.token!==token||!sessionVerified)return changedSession();
+    const selected=effectiveModelConfig();
+    return {ok:true,user:session.user,org:session.org,capabilities:session.user.capabilities,session_epoch:epoch,mode:selected.mode,model:selected.id,modelLabel:realModelLabel(selected)};
   });
   ipcMain.handle('auth:me', async () => {
-    if (!session.token) return { ok: false, user: null };
-    const me = await cloudFetch('GET', '/api/auth/me');
-    if (!me.ok) { if (me.status === 401) clearSession(); return { ok: false, status: me.status, error: me.error }; }
-    session.user = me.data.user; session.org = me.data.org; persistSession();
-    if (preferredModelId === null) { preferredModelId = loadPreferredModel(); reasoningPreferences = loadReasoningPreferences(); }
-    try { await applyModelRouting(); } catch { /* 稍后由状态栏重试 */ }
-    return { ok: true, user: session.user, org: session.org };
+    const token=session.token,epoch=sessionEpoch,operation=authOperation;
+    if(!token)return {ok:false,status:401,user:null,error:{message:'请先登录',code:'unauthorized'}};
+    const current=()=>operation===authOperation&&epoch===sessionEpoch&&session.token===token;
+    const first=!sessionVerified,beforeAI=signedIn('ai.use');
+    const me=await cloudFetch('GET','/api/auth/me');
+    if(!current())return me.ok?changedSession():me;
+    if(!me.ok)return {ok:false,status:me.status,error:me.error};
+    if(!applyVerifiedMe(me.data)){
+      const result={ok:false,status:403,error:{message:'账号身份或机构状态无效，请重新登录',code:'invalid_identity'}};
+      expireSession(result);return result;
+    }
+    persistSession();
+    if(first){preferredModelId=loadPreferredModel();reasoningPreferences=loadReasoningPreferences();}
+    if(first||beforeAI!==signedIn('ai.use')){
+      try{await applyModelRouting({forceRestart:true});}catch{/* 模型服务异常不阻止其他功能 */}
+    }
+    if(!current()||!sessionVerified)return changedSession();
+    return {ok:true,user:session.user,org:session.org,capabilities:session.user.capabilities,session_epoch:epoch};
   });
   ipcMain.handle('auth:logout', async () => {
-    if (hermesRuntime) { try { await hermesRuntime.interrupt(); } catch { /* ignore */ } }
-    if (session.token) { try { await cloudFetch('POST', '/api/auth/logout'); } catch { /* ignore */ } }
-    clearSession();
-    try { await restartRuntimePipeline(); } catch { /* ignore */ }
-    return { ok: true };
+    const oldToken=session.token;
+    authOperation+=1;clearSession();
+    const stopped=restartRuntimePipeline().catch(()=>{});
+    // 先撤销本地权限；旧请求只用旧 token 发到服务端，不得清掉之后的新登录。
+    if(oldToken){try{await cloudFetch('POST','/api/auth/logout',undefined,3500,oldToken);}catch{/* ignore */}}
+    await stopped;return {ok:true};
   });
 
   // ---- cloud proxy ----
-  ipcMain.handle('cloud:request', async (_e, { method, path: apiPath, body } = {}) => {
-    if (String(apiPath).startsWith('/api/auth/login')) return { ok: false, error: { message: '请使用登录入口' } };
-    return cloudFetch(method, apiPath, body);
+  ipcMain.handle('cloud:request', async (_e, {method,path:apiPath,body}={}) => {
+    if(!signedIn())return {ok:false,status:session.token?403:401,error:{message:'当前账号不能访问机构桌面服务',code:session.token?'forbidden':'unauthorized'}};
+    if(!String(apiPath).startsWith('/api/org/')) return {ok:false,status:403,error:{message:'桌面端只能访问机构服务，请在管理后台操作',code:'forbidden'}};
+    return cloudFetch(method,apiPath,body);
   });
 
   // ---- projects ----
   ipcMain.handle('projects:list', () => {
+    requireProject('work.read');
     const list = [];
     try {
       for (const entry of fs.readdirSync(projectsRoot, { withFileTypes: true })) {
@@ -695,6 +769,7 @@ function registerIpc() {
     return list.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
   });
   ipcMain.handle('projects:create', (_e, { title } = {}) => {
+    requireProject('work.manage');
     const clean = String(title || '').trim().slice(0, 40) || '我的新创意';
     const id = `p-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
     const ts = nowIso();
@@ -705,28 +780,34 @@ function registerIpc() {
     return { meta, messages: [], files: [] };
   });
   ipcMain.handle('projects:get', (_e, { id } = {}) => {
+    requireProject('work.read');
     const meta = readMeta(id);
     if (!meta) throw new Error('项目不存在或已被删除');
     return { meta, messages: readChats(id), files: listProjectFiles(safeProjectId(id)) };
   });
   ipcMain.handle('projects:rename', (_e, { id, title } = {}) => {
+    requireProject('work.manage');
     const meta = readMeta(id); if (!meta) throw new Error('项目不存在');
     const clean = String(title || '').trim().slice(0, 40) || meta.title;
     meta.title = clean; meta.updatedAt = nowIso(); writeMeta(id, meta);
     return meta;
   });
   ipcMain.handle('projects:delete', async (_e, { id } = {}) => {
+    requireProject('work.manage');
+    const epoch=sessionEpoch;
     safeProjectId(id);
     stopProjectRunsForProject(id);
     if (hermesRuntime) {
       if (hermesRuntime.active && hermesRuntime.active.projectId === id) await hermesRuntime.interrupt();
       hermesRuntime.forgetProject(id);
     }
+    ensureSameSession(epoch,'work.manage');
     moveProjectToTrash(id);
     return { ok: true };
   });
-  ipcMain.handle('projects:files', (_e, { id } = {}) => listProjectFiles(safeProjectId(id)));
+  ipcMain.handle('projects:files', (_e, { id } = {}) => {requireProject('work.read');return listProjectFiles(safeProjectId(id));});
   ipcMain.handle('projects:delete-file', (_e, { id, path: rel } = {}) => {
+    requireProject('work.manage');
     const rid = safeProjectId(id); const meta = readMeta(rid); if (!meta) throw new Error('项目不存在或已被删除');
     const r = safeRel(rel);
     if (!listProjectFiles(rid).some((f) => f.path === r)) throw new Error('工作区里没有这个文件，可能已经被删除');
@@ -736,6 +817,7 @@ function registerIpc() {
     return { ...result, updatedAt: meta.updatedAt };
   });
   ipcMain.handle('projects:run-file', (_e, { id, path: rel, runId } = {}) => {
+    requireProject('work.manage');
     const rid = safeProjectId(id); const r = safeRel(rel);
     if (!/\.py$/i.test(r)) throw new Error('目前支持在内置终端直接运行 Python（.py）文件');
     if (!/^[A-Za-z0-9_-]{12,100}$/.test(String(runId || ''))) throw new Error('非法的运行任务标识');
@@ -756,7 +838,7 @@ function registerIpc() {
     };
     const child = spawn(py.cmd, ['-u', realAbs], { cwd: realRoot, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     const rec = {
-      runId, projectId: rid, path: r, child, startedAt: Date.now(), stopped: false, final: false,
+      runId, projectId: rid, path: r, child, epoch:sessionEpoch, startedAt: Date.now(), stopped: false, final: false,
       limitExceeded: false, outputChars: 0,
     };
     projectRuns.set(runId, rec);
@@ -770,7 +852,7 @@ function registerIpc() {
         rec.limitExceeded = true; rec.stopped = true;
         try { child.kill('SIGTERM'); } catch { /* ignore */ }
       }
-      emitProjectRun({ type: 'output', runId, projectId: rid, path: r, stream, text });
+      emitProjectRun({ type: 'output', runId, projectId: rid, path: r, stream, text },rec.epoch);
     };
     child.stdout.on('data', onOutput('stdout'));
     child.stderr.on('data', onOutput('stderr'));
@@ -780,12 +862,13 @@ function registerIpc() {
       type: 'exit', code: typeof code === 'number' ? code : null, signal: signal || null,
       stopped: rec.stopped, limitExceeded: rec.limitExceeded, durationMs: Date.now() - rec.startedAt,
     }));
-    emitProjectRun({ type: 'started', runId, projectId: rid, path: r, startedAt: rec.startedAt });
+    emitProjectRun({ type: 'started', runId, projectId: rid, path: r, startedAt: rec.startedAt },rec.epoch);
     return { ok: true, runId, projectId: rid, path: r };
   });
   ipcMain.handle('projects:run-input', (_e, { runId, text } = {}) => {
+    requireProject('work.manage');
     const rec = projectRuns.get(String(runId || ''));
-    if (!rec || rec.final) return { ok: false, error: '程序已经结束，不能再输入' };
+    if (!rec || rec.final || rec.epoch!==sessionEpoch) return { ok: false, error: '程序已经结束，不能再输入' };
     const raw = String(text ?? '');
     if (raw.length > 4096) return { ok: false, error: '一次输入最多 4096 个字符' };
     const payload = raw.endsWith('\n') ? raw : `${raw}\n`;
@@ -793,25 +876,28 @@ function registerIpc() {
       try {
         rec.child.stdin.write(payload, 'utf8', (err) => {
           if (err) { resolve({ ok: false, error: '程序没有接收输入，可能已经结束' }); return; }
-          emitProjectRun({ type: 'input', runId: rec.runId, projectId: rec.projectId, path: rec.path, text: payload });
+          emitProjectRun({ type: 'input', runId: rec.runId, projectId: rec.projectId, path: rec.path, text: payload },rec.epoch);
           resolve({ ok: true });
         });
       } catch (e) { resolve({ ok: false, error: String(e?.message || e) }); }
     });
   });
   ipcMain.handle('projects:stop-run', (_e, { runId } = {}) => {
+    requireProject('work.manage');
     const rec = projectRuns.get(String(runId || ''));
-    if (!rec) return { ok: true, alreadyExited: true };
+    if (!rec || rec.epoch!==sessionEpoch) return { ok: true, alreadyExited: true };
     stopProjectRun(rec);
     return { ok: true };
   });
   ipcMain.handle('projects:read', (_e, { id, path: rel } = {}) => {
+    requireProject('work.read');
     const rid = safeProjectId(id); const r = safeRel(rel); const abs = resolveIn(projectDir(rid), r);
     const stat = fs.statSync(abs);
     if (stat.size > 2 * 1024 * 1024) throw new Error('文件超过 2MB，编辑器暂不支持打开这么大的文件');
     return { path: r, content: fs.readFileSync(abs, 'utf8'), size: stat.size };
   });
   ipcMain.handle('projects:write', (_e, { id, path: rel, content } = {}) => {
+    requireProject('work.manage');
     const rid = safeProjectId(id); const meta = readMeta(rid); if (!meta) throw new Error('项目不存在');
     const r = safeRel(rel); if (Buffer.byteLength(String(content ?? ''), 'utf8') > 2 * 1024 * 1024) throw new Error('文件太大啦（最多 2MB）');
     const abs = resolveIn(projectDir(rid), r);
@@ -821,15 +907,19 @@ function registerIpc() {
     return { ok: true, path: r, savedAt: meta.updatedAt };
   });
   ipcMain.handle('projects:save-media', async (_e, { id, kind, url } = {}) => {
+    requireProject('work.manage','ai.use');
     const rid = safeProjectId(id); const meta = readMeta(rid); if (!meta) throw new Error('项目不存在');
     if (!['image', 'audio', 'video'].includes(kind)) throw new Error('不支持的媒体类型');
     if (typeof url !== 'string' || url.length > 750 * 1024 * 1024) throw new Error('生成媒体数据过大，未保存');
+    const epoch=sessionEpoch;
     const asset = url.startsWith('data:') ? decodeMediaDataUrl(kind, url) : await downloadMediaUrl(kind, url);
+    ensureSameSession(epoch,'work.manage','ai.use');
     const saved = saveMediaAsset(projectDir(rid), kind, asset);
     meta.updatedAt = nowIso(); writeMeta(rid, meta);
     return { ok: true, ...saved, updatedAt: meta.updatedAt };
   });
   ipcMain.handle('projects:mkdir', (_e, { id, path: rel } = {}) => {
+    requireProject('work.manage');
     const rid = safeProjectId(id); const meta = readMeta(rid); if (!meta) throw new Error('项目不存在');
     const r = safeRel(rel); const abs = resolveIn(projectDir(rid), r);
     fs.mkdirSync(abs, { recursive: true });
@@ -837,6 +927,7 @@ function registerIpc() {
     return { ok: true, path: r };
   });
   ipcMain.handle('projects:saveMessages', (_e, { id, messages } = {}) => {
+    requireProject('work.manage');
     const rid = safeProjectId(id); const meta = readMeta(rid); if (!meta) throw new Error('项目不存在');
     const clean = (Array.isArray(messages) ? messages : []).slice(-200).map((m) => ({
       role: m.role === 'user' ? 'user' : 'assistant', content: String(m.content || '').slice(0, 20000), at: typeof m.at === 'string' ? m.at : nowIso(),
@@ -846,6 +937,7 @@ function registerIpc() {
     return { ok: true, updatedAt: meta.updatedAt };
   });
   ipcMain.handle('projects:setCloud', (_e, { id, cloudWorkId, cloudRevision, cloudPublishedRevision, cloudStatus } = {}) => {
+    requireProject('work.manage');
     const rid = safeProjectId(id); const meta = readMeta(rid); if (!meta) throw new Error('项目不存在');
     if (cloudWorkId === null || typeof cloudWorkId === 'number') meta.cloudWorkId = cloudWorkId;
     if (typeof cloudRevision === 'number') meta.cloudRevision = cloudRevision;
@@ -855,6 +947,7 @@ function registerIpc() {
     return meta;
   });
   ipcMain.handle('projects:read-snapshot', (_e, { id } = {}) => {
+    requireProject('work.read','work.manage');
     // 读取一个项目里适合上传的文本文件（<=8MB/个，总计<=24MB）
     const rid = safeProjectId(id); const root = projectDir(rid);
     const files = []; let total = 0;
@@ -870,6 +963,8 @@ function registerIpc() {
   // ---- engine ----
   ipcMain.handle('engine:status', () => currentEngineStatus());
   ipcMain.handle('engine:start', async (_e, { projectId, instruction } = {}) => {
+    if(!signedIn('ai.use')||!signedIn('work.manage'))return aiDenied();
+    if(cloudModelCatalog.source==='unavailable')return {ok:false,code:'models_unavailable',error:'尚未取得云端模型权限配置，刷新模型后重试。'};
     try {
       const rid = safeProjectId(projectId);
       const meta = readMeta(rid);
@@ -878,18 +973,32 @@ function registerIpc() {
         const s = currentEngineStatus();
         return { ok: false, code: 'runtime_not_ready', error: s.error || '本机 Hermes 运行环境还在准备中，请稍候再试。' };
       }
-      return await hermesRuntime.submit({ projectId: rid, projectPath: projectDir(rid), title: meta.title, text: instruction });
+      const runtime=hermesRuntime,epoch=sessionEpoch;
+      const result=await runtime.submit({projectId:rid,projectPath:projectDir(rid),title:meta.title,text:instruction});
+      if(epoch!==sessionEpoch||runtime!==hermesRuntime||!signedIn('ai.use')||!signedIn('work.manage')){
+        if(result?.taskId)runtime.interrupt(result.taskId).catch(()=>{});
+        return {ok:false,code:'session_changed',error:'会话已变更，旧创作任务已停止。'};
+      }
+      return result;
     } catch (e) { return { ok: false, error: e.message }; }
   });
-  ipcMain.handle('engine:cancel', async (_e, { taskId } = {}) => hermesRuntime ? hermesRuntime.interrupt(taskId) : { ok: true });
+  ipcMain.handle('engine:cancel', async (_e,{taskId}={})=>{
+    if(!signedIn('ai.use')||!signedIn('work.manage')||typeof taskId!=='string'||!taskId||hermesRuntime?.active?.taskId!==taskId)return {ok:true,ignored:true};
+    return hermesRuntime.interrupt(taskId);
+  });
   ipcMain.handle('engine:restart', async () => {
-    try { await refreshCloudModelCatalog(); return await restartRuntimePipeline(); } catch (e) { return { ok: false, error: String(e?.message || e) }; }
+    try { const epoch=sessionEpoch;await refreshCloudModelCatalog();if(epoch!==sessionEpoch)return changedSession();return await restartRuntimePipeline(); } catch (e) { return { ok: false, error: String(e?.message || e) }; }
   });
   ipcMain.handle('engine:set-model', async (_e, { modelId } = {}) => {
+    if(!signedIn('ai.use'))return aiDenied();
+    const epoch=sessionEpoch;
     try {
       if (typeof modelId !== 'string' || !MODEL_ID_RE.test(modelId)) return { ok: false, code: 'invalid_model', error: '模型标识不正确。' };
       if (hermesRuntime?.active) return { ok: false, code: 'engine_busy', error: '阿飞正在创作作品，请等它完成或先停止，再切换模型。' };
       await refreshCloudModelCatalog();
+      if(epoch!==sessionEpoch)return changedSession();
+      if(!signedIn('ai.use'))return aiDenied();
+      if(cloudModelCatalog.source==='unavailable')return {ok:false,code:'models_unavailable',error:'无法确认云端模型权限配置，请稍后重试。'};
       const option = cloudModelCatalog.models.find(m => m.id === modelId);
       if (!option) return { ok: false, code: 'model_unavailable', error: '这个模型当前不可用，请刷新模型列表或检查管理后台配置。' };
       if (option.demo && isRealProviderMode(cloudModelCatalog.mode) && !cloudModelCatalog.allow_demo_fallback) return { ok: false, code: 'demo_disabled', error: `平台管理员未开放离线演示模型，请选择 ${REAL_PROVIDER_LABELS[cloudModelCatalog.mode]} 模型。` };
@@ -897,18 +1006,23 @@ function registerIpc() {
       preferredModelId = modelId;
       savePreferredModel(modelId);
       try { await applyModelRouting({ forceRestart: true }); }
-      catch (e) { preferredModelId = previous; savePreferredModel(previous); return { ok: false, error: String(e?.message || e) }; }
+      catch (e) { if(epoch!==sessionEpoch)return changedSession(); preferredModelId = previous; savePreferredModel(previous); return { ok: false, error: String(e?.message || e) }; }
+      if(epoch!==sessionEpoch)return changedSession();
       const cfg = effectiveModelConfig();
       return { ok: true, model: cfg.id, mode: cfg.mode, modelLabel: realModelLabel(cfg) };
     } catch (e) { return { ok: false, error: String(e?.message || e) }; }
   });
   ipcMain.handle('engine:set-reasoning', async (_e, { thinking, effort } = {}) => {
+    if(!signedIn('ai.use'))return aiDenied();
+    const epoch=sessionEpoch;
     try {
       if (typeof thinking !== 'boolean') return { ok: false, code: 'invalid_reasoning', error: '思考开关参数不正确。' };
       const selectedEffort = typeof effort === 'string' ? effort.trim().toLowerCase() : '';
       if (!REASONING_EFFORTS.includes(selectedEffort)) return { ok: false, code: 'invalid_reasoning', error: '推理强度不可用，请选择 最小、低、中、高 或 最高。' };
       if (hermesRuntime?.active) return { ok: false, code: 'engine_busy', error: '阿飞正在创作作品，请等它完成或先停止，再修改思考设置。' };
       await refreshCloudModelCatalog();
+      if(epoch!==sessionEpoch)return changedSession();
+      if(!signedIn('ai.use'))return aiDenied();
       const current = effectiveModelConfig();
       if (current.mode !== 'deepseek' || !current.supportsReasoning) return { ok: false, code: 'reasoning_unavailable', error: '当前模型不支持思考设置。' };
       const upstream = current.upstreamModel;
@@ -921,23 +1035,31 @@ function registerIpc() {
       saveReasoningPreferences();
       try { await applyModelRouting({ forceRestart: true }); }
       catch (e) {
+        if(epoch!==sessionEpoch)return changedSession();
         reasoningPreferences = previousMap;
         saveReasoningPreferences();
         return { ok: false, error: String(e?.message || e) };
       }
+      if(epoch!==sessionEpoch)return changedSession();
       return { ok: true, reasoning: activeReasoningPreference(upstream), supportsReasoning: true, restarted: true };
     } catch (e) { return { ok: false, error: String(e?.message || e) }; }
   });
   ipcMain.handle('engine:refresh-models', async () => {
+    if(!signedIn('ai.use'))return aiDenied();
+    const epoch=sessionEpoch;
     try {
       if (hermesRuntime?.active) return { ok: false, code: 'engine_busy', error: '阿飞正在创作作品，请等它完成或先停止，再刷新模型。' };
       if (refreshingModels) return { ok: false, code: 'models_busy', error: '正在更新模型配置，请稍候。' };
       refreshingModels = true;
       await refreshCloudModelCatalog();
+      if(epoch!==sessionEpoch)return changedSession();
+      if(!signedIn('ai.use'))return aiDenied();
+      if(cloudModelCatalog.source==='unavailable')return {ok:false,code:'models_unavailable',error:'尚未取得云端模型权限配置，请稍后重试。'};
       const beforeSig = appliedModelSignature;
       const nextCfg = effectiveModelConfig();
       const nextSig = runtimeSignature(nextCfg);
       if (nextSig !== beforeSig) await restartRuntimePipeline();
+      if(epoch!==sessionEpoch)return changedSession();
       return { ok: true, restarted: nextSig !== beforeSig, status: currentEngineStatus() };
     } catch (e) { return { ok: false, error: String(e?.message || '刷新模型失败，请稍后重试。') }; }
     finally { refreshingModels = false; }
@@ -950,6 +1072,9 @@ function registerIpc() {
 // ---------------------------------------------------------------------------
 function registerProjectProtocol() {
   protocol.handle('kaka', async (request) => {
+    const epoch=sessionEpoch;
+    const denied=()=>new Response('当前账号无权访问本机作品',{status:403,headers:{'Cache-Control':'no-store','Content-Type':'text/plain; charset=utf-8'}});
+    if(!signedIn('work.read'))return denied();
     try {
       const u = new URL(request.url);
       const id = safeProjectId(u.hostname);
@@ -959,7 +1084,10 @@ function registerProjectProtocol() {
       if (norm === '..' || norm.startsWith('../') || norm.startsWith('/') || ['meta.json', 'chats.json'].includes(norm)) throw new Error('denied');
       const abs = resolveIn(projectDir(id), norm);
       if (!fs.existsSync(abs)) return new Response('还没有这个文件，先和阿飞一起做一个吧。', { status: 404, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
-      const stat = await fsp.stat(abs);
+      const realRoot=await fsp.realpath(projectDir(id));const realAbs=await fsp.realpath(abs);
+      if(!realAbs.startsWith(realRoot+path.sep))return denied();
+      const stat = await fsp.stat(realAbs);
+      if(epoch!==sessionEpoch||!signedIn('work.read'))return denied();
       if (!stat.isFile()) return new Response('文件不存在', { status: 404, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
       const headers = { 'Content-Type': mimeOf(abs), 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' };
       const range = request.headers.get('range') || '';
@@ -975,12 +1103,14 @@ function registerProjectProtocol() {
           start = Number(match[1]); end = match[2] ? Math.min(stat.size - 1, Number(match[2])) : stat.size - 1;
         }
         if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || start >= stat.size || end < start) return new Response(null, { status: 416, headers: { ...headers, 'Content-Range': `bytes */${stat.size}` } });
-        const length = end - start + 1; const chunk = Buffer.alloc(length); const handle = await fsp.open(abs, 'r');
+        const length = end - start + 1; const chunk = Buffer.alloc(length); const handle = await fsp.open(realAbs, 'r');
         try { await handle.read(chunk, 0, length, start); } finally { await handle.close(); }
+        if(epoch!==sessionEpoch||!signedIn('work.read'))return denied();
         return new Response(chunk, { status: 206, headers: { ...headers, 'Content-Range': `bytes ${start}-${end}/${stat.size}`, 'Content-Length': String(length) } });
       }
       if (request.method === 'HEAD') return new Response(null, { status: 200, headers: { ...headers, 'Content-Length': String(stat.size) } });
-      const data = await fsp.readFile(abs);
+      const data = await fsp.readFile(realAbs);
+      if(epoch!==sessionEpoch||!signedIn('work.read'))return denied();
       return new Response(data, { status: 200, headers: { ...headers, 'Content-Length': String(data.length) } });
     } catch {
       return new Response('作品文件不可用', { status: 404, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });

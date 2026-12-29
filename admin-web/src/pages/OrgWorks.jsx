@@ -5,6 +5,7 @@ import {
   FileText, Code2, Image as ImageIcon, Video, Music, Gamepad2, Globe, Cpu, Award, ExternalLink, AlertTriangle,
   ListChecks, Layers, ChevronRight, X, Clock, BookOpen, Rocket, Crown,
 } from 'lucide-react';
+import { can } from '../permissions.js';
 import { api, useAuth, fmtTime, fmtDate, fmtNum, parseJsonField, STATUS_LABEL } from '../api.js';
 import { PageHeader, StatCard, Badge, Button, Modal, SearchBox, Select, EmptyState, Loading, Avatar, StatusBadge, useToast } from '../components.jsx';
 import { useAsync } from './OrgPages.jsx';
@@ -97,7 +98,7 @@ function OrgWorksCommunity() {
   const published = rows.filter((w) => w.status === 'published');
   const totalViews = rows.reduce((s, w) => s + Number(w.views || 0), 0);
   const totalLikes = rows.reduce((s, w) => s + Number(w.likes || 0), 0);
-  const canSeeData = user?.role === 'org_admin' || user?.role === 'teacher';
+  const canSeeData = can(user,'report.read');
   return (
     <>
       <PageHeader title="作品社区" icon={FolderKanban} sub="这里展示学员在课堂上用 AI 创作并发布的作品：网页、小游戏、AI 绘画、硬件创意……每一件都是孩子把想法变成现实的一次尝试。" />

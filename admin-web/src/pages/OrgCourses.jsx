@@ -7,6 +7,7 @@ import {
   MessageSquareText, Send, Globe2, ShieldCheck, Eye, EyeOff, Save, X, ArrowUpRight, LibraryBig, Lightbulb, Upload,
   ListChecks, Rocket, Award, BookMarked, RefreshCw, AlertTriangle, Info, Search,
 } from 'lucide-react';
+import { canEditCourse, canDuplicateCourse } from '../permissions.js';
 import { api, useAuth, fmtTime, fmtDate, fmtNum, parseJsonField, STATUS_LABEL } from '../api.js';
 import {
   PageHeader, StatCard, Badge, Button, Modal, Field, Input, Select, Textarea, Tabs, SearchBox, EmptyState, Loading,
@@ -55,6 +56,7 @@ const statusLabel = (s) => STATUS_TEXT[s] || STATUS_LABEL[s] || s || '—';
    机构课程中心
 ============================================================ */
 export function OrgCourses() {
+  const {user}=useAuth();const manage=canDuplicateCourse(user,'org');
   const nav = useNavigate(); const toast = useToast(); const confirm = useConfirm();
   const [tab, setTab] = useState('official');
   const [q, setQ] = useState('');
@@ -65,8 +67,9 @@ export function OrgCourses() {
   const all = counts.data || [];
   const cnt = { official: all.filter((c) => c.source === 'official').length, school: all.filter((c) => c.source === 'school').length, plaza: all.filter((c) => c.source === 'plaza').length };
   const rows = (list.data || []).filter((c) => { const k = q.trim().toLowerCase(); return !k || `${c.title || ''}${c.description || ''}${tagsOf(c).join(' ')}`.toLowerCase().includes(k); });
-  const openCreate = () => { setErr(''); setForm({ title: '', description: '', grade: '', difficulty: 'easy', tags: '', status: 'draft' }); setOpen(true); };
+  const openCreate = () => { if(!manage)return; setErr(''); setForm({ title: '', description: '', grade: '', difficulty: 'easy', tags: '', status: 'draft' }); setOpen(true); };
   const create = async () => {
+    if(!manage)return;
     setErr(''); if (!form.title.trim()) { setErr('请填写课程名称'); return; }
     setSaving(true);
     try {
@@ -75,6 +78,7 @@ export function OrgCourses() {
     } catch (e) { setErr(e.message); } finally { setSaving(false); }
   };
   const duplicate = async (c) => {
+    if(!manage)return;
     setBusyId(c.id);
     try { const r = await api(`/org/courses/${c.id}/duplicate`, { method: 'POST', body: {} }); toast.success('已复制为本校课程草稿'); await list.reload(true); counts.reload(true).catch(() => {}); nav(`/org/courses/${r.data.id}`); }
     catch (e) { toast.error(e); } finally { setBusyId(null); }
@@ -82,7 +86,7 @@ export function OrgCourses() {
   return (
     <>
       <PageHeader title="课程中心" icon={BookOpen} sub="官方课程由平台统一研发；本校课程可以自由创建、复制与编辑；课程广场可以挑选其他机构公开分享的课程，复制到本校后改造成适合自己的版本。"
-        actions={<Button icon={Plus} onClick={openCreate}>新建校本课程</Button>} />
+        actions={manage?<Button icon={Plus} onClick={openCreate}>新建校本课程</Button>:null} />
       <div className="grid g3 mb16">
         <StatCard label="官方课程" value={fmtNum(cnt.official)} icon={ShieldCheck} tone="purple" hint="平台出品，持续更新" onClick={() => setTab('official')} />
         <StatCard label="本校课程" value={fmtNum(cnt.school)} icon={GraduationCap} tone="blue" hint="含草稿，可编辑可发布" onClick={() => setTab('school')} />
@@ -95,7 +99,7 @@ export function OrgCourses() {
         </div>
         <div style={{ padding: '4px 16px 20px' }}>
           {list.loading && !list.data ? <Loading /> : rows.length === 0 ? (
-            tab === 'school' ? <EmptyState icon={BookOpen} title="还没有校本课程" desc="把机构自己的课堂经验沉淀成课程：新建一门课程，添加课时、素材和提示词，就能在课堂上使用。" action={<Button icon={Plus} onClick={openCreate}>新建校本课程</Button>} /> :
+            tab === 'school' ? <EmptyState icon={BookOpen} title="还没有校本课程" desc={manage?"把机构自己的课堂经验沉淀成课程：新建一门课程，添加课时、素材和提示词，就能在课堂上使用。":"当前账号只有查看权限，等待机构发布或新增课程。"} action={manage?<Button icon={Plus} onClick={openCreate}>新建校本课程</Button>:null} /> :
             <EmptyState icon={tab === 'official' ? ShieldCheck : Globe2} title={tab === 'official' ? '还没有官方课程' : '课程广场暂时空着'} desc={tab === 'official' ? '平台发布官方课程后会出现在这里，可以先从「本校课程」开始创建自己的课程。' : '本校课程可以申请上架课程广场，审核通过后会展示在这里。'} action={tab === 'plaza' ? <Button variant="outline" icon={GraduationCap} onClick={() => setTab('school')}>查看本校课程</Button> : undefined} />
           ) : (
             <div className="course-grid">
@@ -127,13 +131,13 @@ export function OrgCourses() {
                           </>
                         ) : c.source === 'school' ? (
                           <>
-                            <Button variant="outline" size="sm" icon={Pencil} onClick={() => nav(`/org/courses/${c.id}`)}>编辑内容</Button>
+                            <Button variant="outline" size="sm" icon={canEditCourse(user,c,'org')?Pencil:Eye} onClick={() => nav(`/org/courses/${c.id}`)}>{canEditCourse(user,c,'org')?'编辑内容':'查看大纲'}</Button>
                             <Button size="sm" icon={PlayCircle} onClick={() => nav(`/org/courses/${c.id}/learn`)}>进入课堂</Button>
                           </>
                         ) : (
                           <>
                             <Button variant="outline" size="sm" icon={Eye} onClick={() => nav(`/org/courses/${c.id}`)}>查看大纲</Button>
-                            <Button size="sm" icon={Copy} loading={busyId === c.id} onClick={() => duplicate(c)}>复制到本校</Button>
+                            {manage?<Button size="sm" icon={Copy} loading={busyId === c.id} onClick={() => duplicate(c)}>复制到本校</Button>:null}
                           </>
                         )}
                       </div>
@@ -146,7 +150,7 @@ export function OrgCourses() {
         </div>
       </div>
 
-      <Modal open={open} title="新建校本课程" onClose={() => setOpen(false)} width={560}
+      <Modal open={manage&&open} title="新建校本课程" onClose={() => setOpen(false)} width={560}
         footer={<><Button variant="outline" onClick={() => setOpen(false)}>取消</Button><Button loading={saving} onClick={create}>创建并编辑内容</Button></>}>
         {err ? <div className="login-err">{err}</div> : null}
         <div className="form-grid">
@@ -170,7 +174,8 @@ export function CourseEditor({ courseId, scope = 'org', backTo, onAfterDelete })
   const base = scope === 'platform' ? '/admin/courses' : '/org/courses';
   const cr = useAsync(() => api(`${base}/${courseId}`), [base, courseId]);
   const course = cr.data;
-  const editable = scope === 'platform' ? true : (course?.source === 'school' && Number(course?.org_id) === Number(user?.org_id) && user?.role === 'org_admin');
+  const editable = canEditCourse(user,course,scope);
+  const canDuplicate = canDuplicateCourse(user,scope);
   const lessons = course?.lessons || [];
   const [expanded, setExpanded] = useState(null);
   useEffect(() => { if (lessons.length && expanded === null) setExpanded(lessons[0].id); // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -201,6 +206,7 @@ export function CourseEditor({ courseId, scope = 'org', backTo, onAfterDelete })
   };
   const [busyDup, setBusyDup] = useState(false);
   const duplicate = async () => {
+    if(!canDuplicate)return;
     setBusyDup(true);
     try { const r = await api(`${base}/${course.id}/duplicate`, { method: 'POST', body: {} }); toast.success(scope === 'org' ? '已复制为本校课程草稿' : '课程已复制'); if (scope === 'org') nav(`/org/courses/${r.data.id}`); else await cr.reload(true); }
     catch (e) { toast.error(e); } finally { setBusyDup(false); }
@@ -289,11 +295,11 @@ export function CourseEditor({ courseId, scope = 'org', backTo, onAfterDelete })
               {scope === 'org' && course.source === 'school' && course.plaza_status !== 'pending' && course.plaza_status !== 'approved' ? <Button variant="soft" size="sm" icon={Globe2} loading={plazaBusy} onClick={submitPlaza}>{course.plaza_status === 'rejected' ? '重新申请上架广场' : '申请上架课程广场'}</Button> : null}
               <Button variant="ghost-danger" size="sm" icon={Trash2} loading={delBusy} onClick={removeCourse}>删除课程</Button>
             </>
-          ) : scope === 'org' && course.source !== 'school' ? (
+          ) : canDuplicate && scope === 'org' && course.source !== 'school' ? (
             <Button icon={Copy} loading={busyDup} onClick={duplicate}>复制到本校后编辑</Button>
           ) : null}
-          {scope === 'platform' ? <Button variant="outline" size="sm" icon={Copy} loading={busyDup} onClick={duplicate}>复制课程</Button> : null}
-          {scope === 'platform' && course.plaza_status === 'pending' ? (
+          {scope === 'platform' && canDuplicate ? <Button variant="outline" size="sm" icon={Copy} loading={busyDup} onClick={duplicate}>复制课程</Button> : null}
+          {scope === 'platform' && editable && course.plaza_status === 'pending' ? (
             <>
               <Button variant="success" size="sm" icon={CheckCircle2} onClick={() => { setReviewNote(''); setReview('approve'); }}>通过广场申请</Button>
               <Button variant="danger" size="sm" icon={X} onClick={() => { setReviewNote(''); setReview('reject'); }}>驳回申请</Button>
@@ -329,7 +335,7 @@ export function CourseEditor({ courseId, scope = 'org', backTo, onAfterDelete })
       </div>
 
       {!editable ? (
-        <div className="notice info mb16"><Info size={15} /><span>{course.source === 'school' ? '该课程属于其他机构或你当前不是机构管理员，只能查看课程内容。' : '官方课程与课程广场课程为只读内容。把它复制到本校课程库后，就可以自由增删课时、调整素材和提示词，改成最适合自己学生的版本。'}</span></div>
+        <div className="notice info mb16"><Info size={15} /><span>{!canDuplicate ? '当前账号只有课程查看权限，不能新增、修改、复制或删除课程。' : course.source === 'school' ? '该课程属于其他机构，只能查看课程内容。' : '官方课程与课程广场课程为只读内容。复制到本校课程库后，才可以编辑独立的本校副本。'}</span></div>
       ) : (
         <div className="notice ok mb16"><CheckCircle2 size={15} /><span>你正在管理这门课程：可以新增和编辑课时，为每个课时维护素材（课件、代码、视频、链接等）与提示词卡片，并在编辑完成后发布课程。</span></div>
       )}
@@ -481,7 +487,7 @@ export function OrgCourseDetail() {
    课程学习页（机构端 / 本地学习记录）
 ============================================================ */
 export function OrgCourseReader({ mode = 'learn' }) {
-  const { id } = useParams(); const nav = useNavigate(); const toast = useToast();
+  const { id } = useParams(); const nav = useNavigate(); const toast = useToast(); const {user}=useAuth();
   const cr = useAsync(() => api(`/org/courses/${id}`), [id]);
   const course = cr.data; const lessons = course?.lessons || [];
   const [cur, setCur] = useState(0);
@@ -513,7 +519,7 @@ export function OrgCourseReader({ mode = 'learn' }) {
       <div className="row between wrap mb12" style={{ gap: 8 }}>
         <div className="row wrap" style={{ gap: 6 }}>
           <Button variant="ghost" size="sm" icon={ChevronLeft} onClick={() => nav('/org/courses')}>返回课程中心</Button>
-          {course.source === 'school' && mode !== 'library' ? <Button variant="ghost" size="sm" icon={Pencil} onClick={() => nav(`/org/courses/${course.id}`)}>编辑课程</Button> : null}
+          {canEditCourse(user,course,'org') && mode !== 'library' ? <Button variant="ghost" size="sm" icon={Pencil} onClick={() => nav(`/org/courses/${course.id}`)}>编辑课程</Button> : null}
         </div>
         <div className="row wrap" style={{ gap: 8 }}>
           {lessons.length ? <span className="tag-chip"><Sparkles size={13} />本课预计共消耗 {fmtNum(lessons.reduce((s, l) => s + Number(l.points_estimate || 0), 0))} 积分</span> : null}

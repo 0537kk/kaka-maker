@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Icon } from '../components/Icons.jsx';
 import Mascot from '../components/Mascot.jsx';
 import { cloudRequest, k } from '../cloud.js';
+import { canUseWork } from '../session-access.mjs';
 
 const GREETING_PROMPTS = [
   { text: '帮我做一个贪吃蛇', prompt: '做一个贪吃蛇大冒险游戏，名字叫「贪吃蛇大冒险」' },
@@ -32,7 +33,7 @@ const isTextFilePath = (filePath = '') => Boolean(filePath) && !BINARY_FILE_RE.t
 const isPythonPath = (filePath = '') => /\.py$/i.test(String(filePath));
 const isRunBusy = (run) => Boolean(run && ['starting', 'running', 'stopping'].includes(run.status));
 
-export default function Workspace({ user, notify, engine, onModelChange, onOpenCommunity, onProjectsChange, newSessionNonce = 0, openRequest = null }) {
+export default function Workspace({ user, session, access, notify, engine, onModelChange, onOpenCommunity, onProjectsChange, newSessionNonce = 0, openRequest = null }) {
   const [projects, setProjects] = useState([]);
   const [currentId, setCurrentId] = useState(null);
   const [project, setProject] = useState(null);
@@ -52,6 +53,7 @@ export default function Workspace({ user, notify, engine, onModelChange, onOpenC
   const [savingCode, setSavingCode] = useState(false);
   const [previewVersion, setPreviewVersion] = useState(0);
   const [syncing, setSyncing] = useState(false);
+  const [bindingAccess,setBindingAccess]=useState({});
   const [publishing, setPublishing] = useState(false);
   const [selectedFile, setSelectedFile] = useState(null);
   const [plusOpen, setPlusOpen] = useState(false);
@@ -100,7 +102,7 @@ export default function Workspace({ user, notify, engine, onModelChange, onOpenC
   const modelShort = activeIsDemo ? 'kaka-local' : (activeModel.upstream_model || activeModelId);
   const activeProviderLabel = activeIsDemo ? '本地演示' : (PROVIDER_LABELS[activeModel.provider || engine?.provider] || '云端');
   const modelFooter = activeIsDemo ? 'kaka-local 本地演示模型 · 不联网，不调用外部 API' : `${modelShort} · 经咔咔云端网关调用，按${activeModel.provider === 'doubao' ? '用量' : 'token'}结算机构积分`;
-  const mediaReady = Boolean(mediaModel && mediaModel.provider === 'doubao' && mediaModel.upstream_model);
+  const mediaReady = Boolean(access.ai && mediaModel && Number(mediaModel.enabled)===1 && mediaModel.provider === 'doubao' && mediaModel.upstream_model);
   // 只有 DeepSeek 的思考控制会下发到模型；豆包等其他供应商固定关闭思考选项。
   const activeSupportsReasoning = !activeIsDemo && activeModel.provider === 'deepseek' && activeModel.supportsReasoning === true;
   const offeredEfforts = activeSupportsReasoning
@@ -134,6 +136,7 @@ export default function Workspace({ user, notify, engine, onModelChange, onOpenC
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      mediaSeqRef.current+=1;
       const run = runningRef.current;
       runningRef.current = null;
       k.engine.cancel({ taskId: run?.taskId }).catch(() => {});
@@ -141,6 +144,12 @@ export default function Workspace({ user, notify, engine, onModelChange, onOpenC
       if (isRunBusy(scriptRun)) k.projects.stopRun({ runId: scriptRun.runId }).catch(() => {});
     };
   }, []);
+
+  useEffect(()=>{
+    if(access.ai)return;
+    mediaSeqRef.current+=1;setMediaTool(null);setModelOpen(false);setPlusOpen(false);setMaterialsOpen(false);setMediaBusy(false);
+    if(runningRef.current)stopActive(true).catch(()=>{});
+  },[access.ai]);
 
   useEffect(() => {
     const node = runOutputRef.current;
@@ -226,18 +235,28 @@ export default function Workspace({ user, notify, engine, onModelChange, onOpenC
     return updatedMeta;
   }
 
-  async function reconcileCloud(meta, pid) {
+  async function reconcileCloud(meta,pid) {
+    if(!meta.cloudWorkId)return true;
+    if(!access.workRead){setBindingAccess(old=>({...old,[pid]:'denied'}));return false;}
+    setBindingAccess(old=>({...old,[pid]:'checking'}));
     try {
-      const r = await cloudRequest(`/api/org/cloud/works/${meta.cloudWorkId}`);
-      const w = r.data || {};
-      if (!w.id) return;
-      const statusMap = { draft: 'synced', published: 'published', taken_down: 'taken_down' };
-      await persistCloud(pid, {
-        cloudWorkId: w.id, cloudRevision: w.current_revision?.number ?? meta.cloudRevision ?? 0,
-        cloudPublishedRevision: w.published_revision?.number ?? null, cloudStatus: statusMap[w.status] || 'synced',
+      const r=await cloudRequest(`/api/org/cloud/works/${meta.cloudWorkId}`);
+      const w=r.data||{};
+      if(!mountedRef.current)return false;
+      if(!canUseWork(session,w)||Number(w.id)!==Number(meta.cloudWorkId)){
+        setBindingAccess(old=>({...old,[pid]:'denied'}));return false;
+      }
+      const statusMap={draft:'synced',published:'published',taken_down:'taken_down'};
+      await persistCloud(pid,{
+        cloudWorkId:w.id,cloudRevision:w.current_revision?.number??meta.cloudRevision??0,
+        cloudPublishedRevision:w.published_revision?.number??null,cloudStatus:statusMap[w.status]||'unknown_error',
       });
-    } catch (e) {
-      if (e.status === 404) await persistCloud(pid, { cloudWorkId: null, cloudRevision: 0, cloudPublishedRevision: null, cloudStatus: 'local' }).catch(() => {});
+      if(mountedRef.current)setBindingAccess(old=>({...old,[pid]:'owner'}));
+      return w.status!=='taken_down';
+    }catch(e){
+      // 403/404 可能是跨账号绑定。保留原本机记录，不自动解绑或重新上传。
+      if(mountedRef.current)setBindingAccess(old=>({...old,[pid]:e.status===403||e.status===404?'denied':'unavailable'}));
+      return false;
     }
   }
 
@@ -401,6 +420,7 @@ export default function Workspace({ user, notify, engine, onModelChange, onOpenC
   }
 
   async function switchModel(modelId) {
+    if(!access.ai){notify('当前账号没有 AI 创作权限，请联系机构管理员。','error');return;}
     if (modelId === activeModelId || switchingModel) { setModelOpen(false); return; }
     if (runningRef.current) { notify('阿飞正在创作作品，请等它完成或先停止，再切换模型。', 'info'); return; }
     setSwitchingModel(true);
@@ -415,6 +435,7 @@ export default function Workspace({ user, notify, engine, onModelChange, onOpenC
   }
 
   async function saveReasoning(patch) {
+    if(!access.ai){notify('当前账号没有 AI 创作权限，请联系机构管理员。','error');return;}
     if (!activeSupportsReasoning || modelBusy || runningRef.current) return;
     const next = { thinking: typeof patch.thinking === 'boolean' ? patch.thinking : thinkingEnabled, effort: patch.effort || currentEffort };
     if (next.thinking === thinkingEnabled && next.effort === currentEffort) return;
@@ -430,6 +451,7 @@ export default function Workspace({ user, notify, engine, onModelChange, onOpenC
   }
 
   async function refreshModels() {
+    if(!access.ai){notify('当前账号没有 AI 创作权限，请联系机构管理员。','error');return;}
     if (modelBusy || runningRef.current) return;
     setRefreshingModels(true);
     try {
@@ -442,6 +464,7 @@ export default function Workspace({ user, notify, engine, onModelChange, onOpenC
   }
 
   async function openMediaTool(kind, label, noun) {
+    if(!access.ai){notify('当前账号没有 AI 创作权限，请联系机构管理员。','error');return;}
     const seq = ++mediaSeqRef.current;
     const slot = kind === 'audio' ? 'kaka-voice' : `kaka-${kind}`;
     const placeholder = kind === 'image' ? '描述你想画的画面，例如：一只戴着宇航头盔的橘猫，柔和晨光，插画风' : kind === 'video' ? '描述你想要的镜头，例如：海边的灯塔，海浪轻拍礁石，镜头缓慢推近' : noun === '播客' ? '输入本期播客的主题或文稿，例如：用三分钟讲讲为什么星星会眨眼' : '输入要配音的文字，并描述声音风格，例如：用温柔清晰的语气说“欢迎来到我的创作空间”';
@@ -467,6 +490,7 @@ export default function Workspace({ user, notify, engine, onModelChange, onOpenC
   }
 
   async function generateMedia() {
+    if(!access.ai){notify('当前账号没有 AI 创作权限，请联系机构管理员。','error');return;}
     if (!mediaTool || mediaBusy) return;
     const seq = mediaSeqRef.current;
     const prompt = mediaPrompt.trim();
@@ -648,6 +672,7 @@ export default function Workspace({ user, notify, engine, onModelChange, onOpenC
   };
 
   async function send(instructionArg) {
+    if(!access.ai){notify('当前账号没有 AI 创作权限，请联系机构管理员。','error');return;}
     const text = (typeof instructionArg === 'string' ? instructionArg : draft).trim();
     if (!text) return;
     if (runningRef.current) { notify('阿飞正在认真创作中，可以点「停止」或者等一等哦', 'info'); return; }
@@ -702,6 +727,7 @@ export default function Workspace({ user, notify, engine, onModelChange, onOpenC
   }
 
   async function syncToCloud() {
+    if(!access.workManage){notify('当前账号没有同步作品权限。','error');return;}
     if (syncing) return;
     const cur = projectRef.current; if (!cur) return;
     if (runningRef.current) { notify('等阿飞写完再同步吧，或者先点「停止」', 'info'); return; }
@@ -709,15 +735,18 @@ export default function Workspace({ user, notify, engine, onModelChange, onOpenC
     if (!(cur.files || []).some((f) => f.path === 'index.html')) { notify('还没有作品文件，先和阿飞一起做一个吧', 'info'); return; }
     setSyncing(true);
     try {
+      if(cur.meta.cloudWorkId && !await reconcileCloud(cur.meta,cur.meta.id))throw new Error('当前账号无法修改此云端绑定，请确认作品归属。');
       const snapshot = await k.projects.readSnapshot({ id: cur.meta.id });
       if (!snapshot.some((f) => f.path === 'index.html')) throw new Error('没有找到 index.html');
       const title = cur.meta.title || '我的创意作品';
       const worksRes = await cloudRequest('/api/org/cloud/works', { method: 'POST', body: { project_id: cur.meta.id, title, kind: 'web', ...(cur.meta.cloudWorkId ? {} : { description: '在咔咔创客里和阿飞一起完成的创意网页作品。' }) } });
+      if(!canUseWork(session,worksRes.data)||(cur.meta.cloudWorkId&&Number(worksRes.data.id)!==Number(cur.meta.cloudWorkId)))throw new Error('服务器没有确认当前账号是作品所有者。');
       const workId = worksRes.data.id;
       const revRes = await cloudRequest(`/api/org/cloud/works/${workId}/revisions`, { method: 'POST', body: { files: snapshot.map((f) => ({ path: f.path, content: f.content, encoding: 'utf8' })), note: `来自本机项目《${cur.meta.title}》` } });
       const number = revRes.revision?.number ?? revRes.data?.current_revision?.number ?? 0;
       const statusMap = { draft: 'synced', published: 'published', taken_down: 'taken_down' };
       await persistCloud(cur.meta.id, { cloudWorkId: workId, cloudRevision: number, cloudPublishedRevision: revRes.data?.published_revision?.number ?? null, cloudStatus: statusMap[revRes.data?.status] || 'synced' });
+      if(mountedRef.current)setBindingAccess(old=>({...old,[cur.meta.id]:'owner'}));
       notify(`已同步到云端：版本 r${number}（同步不等于发布哦）`, 'success');
     } catch (e) {
       if (e.code === 'work_taken_down') await persistCloud(cur.meta.id, { cloudStatus: 'taken_down' }).catch(() => {});
@@ -726,11 +755,13 @@ export default function Workspace({ user, notify, engine, onModelChange, onOpenC
   }
 
   async function publish() {
+    if(!access.workManage){notify('当前账号没有发布作品权限。','error');return;}
     const cur = projectRef.current; if (!cur || publishing) return;
     if (!cur.meta.cloudWorkId || !cur.meta.cloudRevision) { notify('先点「同步到云端」，再把云端版本发布到社区', 'info'); return; }
     if (runningRef.current) { notify('阿飞还在写，等完成后再发布吧', 'info'); return; }
     setPublishing(true);
     try {
+      if(!await reconcileCloud(cur.meta,cur.meta.id))throw new Error('服务器未确认当前账号可以发布该作品。');
       const r = await cloudRequest(`/api/org/cloud/works/${cur.meta.cloudWorkId}/publish`, { method: 'POST', body: {} });
       const pubNo = r.data?.published_revision?.number ?? cur.meta.cloudRevision;
       await persistCloud(cur.meta.id, { cloudStatus: 'published', cloudPublishedRevision: pubNo, cloudRevision: r.data?.current_revision?.number ?? cur.meta.cloudRevision });
@@ -742,10 +773,12 @@ export default function Workspace({ user, notify, engine, onModelChange, onOpenC
   }
 
   async function unpublish() {
+    if(!access.workManage){notify('当前账号没有撤回作品权限。','error');return;}
     const cur = projectRef.current; if (!cur || publishing) return;
     if (!window.confirm('把这个作品从社区收回来吗？\n收回后同学们就看不到了，云端保存的版本仍会保留。')) return;
     setPublishing(true);
     try {
+      if(!await reconcileCloud(cur.meta,cur.meta.id))throw new Error('服务器未确认当前账号可以撤回该作品。');
       await cloudRequest(`/api/org/cloud/works/${cur.meta.cloudWorkId}/unpublish`, { method: 'POST', body: {} });
       await persistCloud(cur.meta.id, { cloudStatus: 'synced', cloudPublishedRevision: null });
       notify('已从社区撤回，现在只有云端草稿啦', 'success');
@@ -813,12 +846,15 @@ export default function Workspace({ user, notify, engine, onModelChange, onOpenC
   const pubRev = meta.cloudPublishedRevision ?? null;
   const isPublished = cloudStatus === 'published';
   const newerPublished = isPublished && curRev > (pubRev || 0);
-  const canPublish = Boolean(meta.cloudWorkId && curRev) && cloudStatus !== 'taken_down' && cloudStatus !== 'unknown_error' && (!isPublished || newerPublished);
+  const bindingAllowed=!meta.cloudWorkId||bindingAccess[meta.id]==='owner';
+  const cloudWrite=access.workManage&&bindingAllowed;
+  const canPublish = cloudWrite && Boolean(meta.cloudWorkId && curRev) && cloudStatus !== 'taken_down' && cloudStatus !== 'unknown_error' && (!isPublished || newerPublished);
   let statusLabel = '仅保存在本机';
   if (cloudStatus === 'synced') statusLabel = curRev ? `已同步云端 · r${curRev}（未发布）` : '已同步云端（未发布）';
   if (isPublished) statusLabel = `已发布到社区 · r${pubRev ?? curRev}${newerPublished ? `（新版本 r${curRev} 待发布）` : ''}`;
   if (cloudStatus === 'taken_down') statusLabel = '平台已下架';
   if (cloudStatus === 'unknown_error') statusLabel = '云端状态异常';
+  if(meta.cloudWorkId&&!bindingAllowed)statusLabel=bindingAccess[meta.id]==='denied'?'当前账号无权修改此云端作品':bindingAccess[meta.id]==='unavailable'?'暂时无法确认云端权限':'正在确认云端权限…';
   const workspaceTag = `U-${String(user?.id || '0000').padStart(4, '0')}`;
   const codeLines = code ? code.split('\n').length : 0;
   const toolBusy = toolInfo && ['preparing', 'start', 'progress'].includes(toolInfo.phase);
@@ -829,7 +865,7 @@ export default function Workspace({ user, notify, engine, onModelChange, onOpenC
     catch { notify('复制失败，请手动选择编号', 'error'); }
   }
   function scrollToCloud() { rightScrollRef.current?.querySelector('.km-cloud-card')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); }
-  function openMaterials() { setMaterialsOpen(true); }
+  function openMaterials() { if(access.ai)setMaterialsOpen(true); }
 
   return (
     <div className="km-workspace">
@@ -862,7 +898,7 @@ export default function Workspace({ user, notify, engine, onModelChange, onOpenC
                   <Mascot size={168} mood="happy" />
                   <h1>准备好创作了吗？</h1>
                   <p className="km-welcome-tip">可以试试：{GREETING_PROMPTS.map((it, i) => (
-                    <React.Fragment key={it.text}><button type="button" className="km-inline-suggest" onClick={() => send(it.prompt)}>{`「${it.text}」`}</button>{i < GREETING_PROMPTS.length - 1 ? '、' : '。'}</React.Fragment>
+                    <React.Fragment key={it.text}><button type="button" className="km-inline-suggest" disabled={!access.ai} onClick={() => send(it.prompt)}>{`「${it.text}」`}</button>{i < GREETING_PROMPTS.length - 1 ? '、' : '。'}</React.Fragment>
                   ))}</p>
                   <div className="km-welcome-badges"><span><i className="km-dot green" />Hermes Agent 已就绪</span><span>·</span><span>作品只保存在这台电脑</span></div>
                 </div>
@@ -892,7 +928,7 @@ export default function Workspace({ user, notify, engine, onModelChange, onOpenC
                 </div>
               )}
 
-              <div className="km-composer-wrap">
+              {access.ai?<div className="km-composer-wrap">
                 <div className="km-quick-row" aria-label="创作工具">
                   {[['image', '生成图片', '图片', 'image'], ['video', '生成视频', '视频', 'video'], ['mic', '生成播客', '播客', 'audio'], ['audio', '生成配音', '配音', 'audio']].map(([icon, label, noun, kind]) => (
                     <button type="button" key={label} className="km-tool-btn" onClick={() => openMediaTool(kind, label, noun)}><Icon name={icon} size={15} />{label}</button>
@@ -985,7 +1021,7 @@ export default function Workspace({ user, notify, engine, onModelChange, onOpenC
                   </div>
                 </div>
                 <div className="km-composer-foot"><span><i className="km-dot green" />由 Hermes Agent 驱动</span><span>·</span><span>{modelFooter}</span></div>
-              </div>
+              </div>:<div className="km-permission-note"><p className="km-input-hint">当前账号未开通 AI 创作权限。可继续编辑和预览本机作品，请联系机构管理员。</p></div>}
             </div>
           ) : stage === 'preview' ? (
             <div className="km-preview-stage">
@@ -1044,7 +1080,7 @@ export default function Workspace({ user, notify, engine, onModelChange, onOpenC
           <div className="km-right-head-actions">
             <button type="button" className="km-icon-btn" title="复制工作区编号" aria-label="复制工作区编号" onClick={copyWorkspaceId}><Icon name="copy" size={15} /></button>
             <button type="button" className="km-icon-btn" title="打开本机作品文件夹" aria-label="打开作品文件夹" onClick={() => k.app.openProjectsDir()}><Icon name="folder" size={16} /></button>
-            <button type="button" className="km-icon-btn" title="同步到云端" aria-label="同步到云端" onClick={syncToCloud} disabled={syncing || runningHere || !hasIndex}><Icon name="cloudUp" size={16} /></button>
+            <button type="button" className="km-icon-btn" title="同步到云端" aria-label="同步到云端" onClick={syncToCloud} disabled={!cloudWrite || syncing || runningHere || !hasIndex}><Icon name="cloudUp" size={16} /></button>
             <button type="button" className="km-icon-btn" title="刷新文件列表" aria-label="刷新文件列表" onClick={() => refreshEverything(false)}><Icon name="refresh" size={15} /></button>
           </div>
         </div>
@@ -1078,26 +1114,27 @@ export default function Workspace({ user, notify, engine, onModelChange, onOpenC
 
           <div className="km-cloud-card">
             <div className="km-cloud-head"><div className="km-cloud-title"><span className={`km-cloud-icon ${STATUS_META[cloudStatus] || 'local'}`}><Icon name="cloud" size={15} /></span><div><b>云空间</b><small>{meta.cloudWorkId ? `云端作品 #${meta.cloudWorkId}` : '还没有同步'}</small></div></div><span className={`km-cloud-pill ${STATUS_META[cloudStatus] || 'local'}`}><i />{statusLabel}</span></div>
-            <p className="km-cloud-desc">{cloudStatus === 'local' ? '作品先安心保存在这台电脑。同步到云端 = 做一份云端备份；发布到社区 = 让机构的同学也能试玩。' : isPublished ? (newerPublished ? `社区正在展示 r${pubRev}；本机最新 r${curRev} 还没有发布。同步并发布新版本后，社区才会更新。` : `机构作品社区正在展示 r${pubRev}。新同学打开就能直接试玩这个已发布版本。`) : cloudStatus === 'taken_down' ? '这个作品已被平台下架，暂时不能同步或发布。可以在「作品社区」查看其他作品，或联系机构管理员。' : `云端草稿 r${curRev} 已保存，但还没有发布到社区。只有你、老师和机构管理员能看到。`}</p>
+            <p className="km-cloud-desc">{cloudStatus === 'local' ? '作品先安心保存在这台电脑。同步到云端 = 做一份云端备份；发布到社区 = 让机构的同学也能试玩。' : isPublished ? (newerPublished ? `社区正在展示 r${pubRev}；本机最新 r${curRev} 还没有发布。同步并发布新版本后，社区才会更新。` : `机构作品社区正在展示 r${pubRev}。新同学打开就能直接试玩这个已发布版本。`) : cloudStatus === 'taken_down' ? '这个作品已被平台下架，暂时不能同步或发布。可以在「作品社区」查看其他作品，或联系机构管理员。' : `云端草稿 r${curRev} 已保存，但还没有发布到社区。只有作品作者可管理文件；教师按任教班级查看教学作品，机构管理员可监管作品信息。`}</p>
+            {meta.cloudWorkId&&!bindingAllowed&&<div className="km-cloud-warn"><Icon name="lock" size={14}/>{statusLabel}。不会自动解绑或改为当前账号的云端作品。</div>}
             {cloudStatus === 'taken_down' && <div className="km-cloud-warn"><Icon name="alert" size={14} />平台已下架，暂不能同步/发布</div>}
             <div className="km-cloud-revs"><div><small>本机最新</small><b>{curRev ? `r${curRev}` : '—'}</b></div><div><small>社区展示</small><b>{isPublished && pubRev ? `r${pubRev}` : '未发布'}</b></div><div><small>数据位置</small><b>{isPublished ? '云端 + 本机' : curRev ? '云端 + 本机' : '仅本机'}</b></div></div>
             <div className="km-cloud-actions">
               {canPublish && <button type="button" className="km-btn km-publish-btn" onClick={publish} disabled={publishing || runningHere}><Icon name="rocket" size={14} />{publishing ? '发布中…' : (isPublished ? '发布新版本' : '发布到社区')}</button>}
-              {isPublished && <button type="button" className="km-ghost-btn" onClick={unpublish} disabled={publishing || runningHere}><Icon name="lock" size={13} />撤回发布</button>}
-              <button type="button" className="km-ghost-btn km-sync-btn" onClick={syncToCloud} disabled={syncing || runningHere || cloudStatus === 'taken_down' || !hasIndex}><Icon name="cloudUp" size={14} />{syncing ? '同步中…' : (meta.cloudWorkId ? '同步新版本' : '同步到云端')}</button>
+              {isPublished && cloudWrite && <button type="button" className="km-ghost-btn" onClick={unpublish} disabled={publishing || runningHere}><Icon name="lock" size={13} />撤回发布</button>}
+              <button type="button" className="km-ghost-btn km-sync-btn" onClick={syncToCloud} disabled={!cloudWrite || syncing || runningHere || cloudStatus === 'taken_down' || !hasIndex}><Icon name="cloudUp" size={14} />{syncing ? '同步中…' : (meta.cloudWorkId ? '同步新版本' : '同步到云端')}</button>
             </div>
-            <div className="km-cloud-foot"><button type="button" className="km-link-btn" onClick={() => onOpenCommunity?.()}><Icon name="community" size={13} />去作品社区看看</button><button type="button" className="km-link-btn danger" onClick={removeCurrent} disabled={runningHere}><Icon name="trash" size={13} />移到回收站</button></div>
+            <div className="km-cloud-foot">{onOpenCommunity&&<button type="button" className="km-link-btn" onClick={onOpenCommunity}><Icon name="community" size={13}/>去作品社区看看</button>}<button type="button" className="km-link-btn danger" onClick={removeCurrent} disabled={runningHere}><Icon name="trash" size={13} />移到回收站</button></div>
           </div>
         </div>
 
         <div className="km-right-foot">
           <button type="button" onClick={() => refreshEverything(false)}><Icon name="refresh" size={14} />刷新</button>
           <button type="button" onClick={scrollToCloud}><Icon name="cloud" size={15} />云空间</button>
-          <button type="button" onClick={openMaterials}><Icon name="layers" size={15} />素材中心</button>
+          {access.ai&&<button type="button" onClick={openMaterials}><Icon name="layers" size={15}/>素材中心</button>}
         </div>
       </aside>
 
-      {mediaTool && (
+      {access.ai && mediaTool && (
         <div className="km-modal-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) closeMediaTool(); }}>
           <div className="km-media-modal" role="dialog" aria-modal="true" aria-label={`${mediaTool.label} · 真实模型`}>
             <div className="km-modal-head">
@@ -1139,7 +1176,7 @@ export default function Workspace({ user, notify, engine, onModelChange, onOpenC
         </div>
       )}
 
-      {materialsOpen && (
+      {access.ai && materialsOpen && (
         <div className="km-modal-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) setMaterialsOpen(false); }}>
           <div className="km-materials-modal" role="dialog" aria-modal="true" aria-label="素材中心">
             <div className="km-modal-head"><div><span className="km-modal-ico"><Icon name="layers" size={18} /></span><div><h3>灵感素材中心</h3><p>选一个起点，把想法改成你自己的样子</p></div></div><button type="button" className="km-icon-btn" aria-label="关闭" onClick={() => setMaterialsOpen(false)}><span style={{ fontSize: 20 }}>×</span></button></div>

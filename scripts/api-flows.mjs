@@ -85,8 +85,13 @@ try {
   assert('班级添加学员', addm.status === 201 && Array.isArray(addm.json?.data), `HTTP ${addm.status} ${addm.text.slice(0, 200)}`);
   const clsDetail = await call('GET', `/api/org/classes/${state.classId}`, org);
   assert('班级详情含新成员', (clsDetail.json?.data?.members || []).some((m) => m.id === state.studentId), `HTTP ${clsDetail.status}`);
+  const deniedPick = await call('GET', `/api/org/classes/${state.classId}/random-pick`, teacher);
+  assert('未任教老师不可随机点名', deniedPick.status === 403, `HTTP ${deniedPick.status}`);
+  const meTeacher = await call('GET', '/api/auth/me', teacher);
+  const assignTeacher = await call('PUT', `/api/org/classes/${state.classId}`, org, { teacher_id: meTeacher.json?.user?.id });
+  assert('机构管理员将班级分配给老师', assignTeacher.status === 200 && Number(assignTeacher.json?.data?.teacher_id) === Number(meTeacher.json?.user?.id), `HTTP ${assignTeacher.status}`);
   const pick = await call('GET', `/api/org/classes/${state.classId}/random-pick`, teacher);
-  assert('老师可随机点名', pick.status === 200 && !!pick.json?.data?.name, `HTTP ${pick.status} ${pick.text.slice(0, 120)}`);
+  assert('任教老师可随机点名', pick.status === 200 && !!pick.json?.data?.name, `HTTP ${pick.status} ${pick.text.slice(0, 120)}`);
 
   // ---------- 4. 课程内容与广场审核 ----------
   const crs = await call('POST', '/api/org/courses', org, { title: '接口测试校本课', description: '验证课包→课时→提示词→素材→广场流程', status: 'draft' });

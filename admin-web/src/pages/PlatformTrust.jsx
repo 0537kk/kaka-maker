@@ -1,3 +1,5 @@
+import { can } from '../permissions.js';
+import { useAuth } from '../api.js';
 // 平台管理端 · 作品库 / 黑客松 / 站内信 / 登录日志 / 微信访客 / 风控禁用 / 访问限流（原创本地实现）
 import React, { useEffect, useMemo, useState } from 'react';
 import {
@@ -29,6 +31,7 @@ function LoadingBlock({ q, children }) {
    作品库（全平台作品 + 下架 / 恢复）
 ============================================================ */
 export function SuperWorks() {
+  const {user}=useAuth(); const review=can(user,'work.review');
   const toast = useToast(); const confirm = useConfirm();
   const q = useAsync(async () => {
     const [w, u] = await Promise.all([api('/admin/works?page_size=200'), api('/admin/users?page_size=200')]);
@@ -47,10 +50,12 @@ export function SuperWorks() {
   }), [works, status, org, kind, search, userMap]);
 
   const doRestore = async (w) => {
+    if(!review)return;
     const ok = await confirm({ title: '恢复上架', okText: '恢复为已发布', message: `确定恢复作品《${w.title}》吗？恢复后作品会重新出现在机构作品社区中。` }); if (!ok) return;
     try { await api(`/admin/works/${w.id}/restore`, { method: 'POST', body: {} }); toast.success('作品已恢复为已发布'); setDetail(null); await q.reload(true); } catch (e) { toast.error(e); }
   };
   const submitTakedown = async () => {
+    if(!review)return;
     if (!reason.trim()) { toast.error('请填写下架原因'); return; }
     setBusy(true);
     try { await api(`/admin/works/${takedown.id}/takedown`, { method: 'POST', body: { reason: reason.trim() } }); toast.success('作品已下架，原因已记录'); setTakedown(null); setReason(''); setDetail(null); await q.reload(true); } catch (e) { toast.error(e); } finally { setBusy(false); }
@@ -84,8 +89,8 @@ export function SuperWorks() {
               { key: 'updated_at', title: '更新时间', render: (w) => <span className="small muted" style={{ whiteSpace: 'nowrap' }}>{fmtTime(w.updated_at || w.created_at)}</span> },
               { key: '__ops', title: '操作', width: 1, render: (w) => <div className="actions">
                 <Button size="sm" variant="ghost" icon={Eye} onClick={() => setDetail(w)}>详情</Button>
-                {w.status === 'published' ? <Button size="sm" variant="ghost-danger" icon={EyeOff} onClick={() => { setReason(''); setTakedown(w); }}>下架</Button> : null}
-                {w.status === 'taken_down' ? <Button size="sm" variant="ghost" icon={RotateCcw} onClick={() => doRestore(w)}>恢复</Button> : null}
+                {review && w.status === 'published' ? <Button size="sm" variant="ghost-danger" icon={EyeOff} onClick={() => { setReason(''); setTakedown(w); }}>下架</Button> : null}
+                {review && w.status === 'taken_down' ? <Button size="sm" variant="ghost" icon={RotateCcw} onClick={() => doRestore(w)}>恢复</Button> : null}
               </div> },
             ]} />
           </div>
@@ -93,7 +98,7 @@ export function SuperWorks() {
       </div>
 
       <Modal open={!!detail} title={detail ? `作品详情 · ${detail.title}` : ''} onClose={() => setDetail(null)} width={620}
-        footer={detail ? <><Button variant="outline" onClick={() => setDetail(null)}>关闭</Button>{detail.status === 'published' ? <Button variant="danger" icon={EyeOff} onClick={() => { setReason(''); setTakedown(detail); }}>下架该作品</Button> : null}{detail.status === 'taken_down' ? <Button icon={RotateCcw} onClick={() => doRestore(detail)}>恢复上架</Button> : null}</> : null}>
+        footer={detail ? <><Button variant="outline" onClick={() => setDetail(null)}>关闭</Button>{review && detail.status === 'published' ? <Button variant="danger" icon={EyeOff} onClick={() => { setReason(''); setTakedown(detail); }}>下架该作品</Button> : null}{review && detail.status === 'taken_down' ? <Button icon={RotateCcw} onClick={() => doRestore(detail)}>恢复上架</Button> : null}</> : null}>
         {detail ? (
           <div className="stack" style={{ gap: 12 }}>
             <div className="row wrap" style={{ gap: 8 }}><Badge tone={WORK_STATUS[detail.status]?.[1] || 'gray'} dot>{WORK_STATUS[detail.status]?.[0] || detail.status}</Badge><Badge tone="blue">{WORK_KIND[detail.kind] || detail.kind}</Badge><span className="small muted">版本：{detail.current_revision_id || '—'} / 发布：{detail.published_revision_id || '—'}</span></div>
@@ -112,7 +117,7 @@ export function SuperWorks() {
           </div>
         ) : null}
       </Modal>
-      <Modal open={!!takedown} title="下架作品" onClose={() => setTakedown(null)} width={480}
+      <Modal open={review&&!!takedown} title="下架作品" onClose={() => setTakedown(null)} width={480}
         footer={<><Button variant="outline" onClick={() => setTakedown(null)}>取消</Button><Button variant="danger" icon={EyeOff} loading={busy} onClick={submitTakedown}>确认下架</Button></>}>
         {takedown ? <div className="stack" style={{ gap: 12 }}><div className="notice warning" style={{ marginBottom: 0 }}><AlertTriangle size={15} /><span>即将下架《<b>{takedown.title}</b>》。下架后作品会从机构作品社区隐藏，学员端不可再访问；记录会保留，可随时恢复。</span></div><Field label="下架原因" required><Textarea rows={3} value={reason} onChange={(e) => setReason(e.target.value)} placeholder="例如：作品包含不适宜公开的内容 / 涉嫌侵权 / 作者申请下架" /></Field></div> : null}
       </Modal>

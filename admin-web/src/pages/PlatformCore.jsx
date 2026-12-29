@@ -1,3 +1,4 @@
+import { canAccessRoute } from '../permissions.js';
 // 平台管理端 · 总览 / 机构 / 用户 / 平台管理员（原创）
 import React, { useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
@@ -48,9 +49,9 @@ export function SuperDashboard() {
           <p style={{ margin: '8px 0 0', opacity: .85, fontSize: 13.5, maxWidth: 560, lineHeight: 1.7 }}>平台目前有 {fmtNum(d.orgs?.active)} 家活跃机构、{fmtNum(u.total)} 个账号，已发布 {fmtNum(d.platform_admin !== undefined ? undefined : d.courses)} 门课程课程资源。积云池余额 {fmtNum(p.balance_total)} 积分，累计已消耗 {fmtNum(p.usage_points)} 积分。</p>
         </div>
         <div style={{ display: 'flex', gap: 10, position: 'relative', zIndex: 1, flexWrap: 'wrap' }}>
-          <Link to="/admin/orgs" className="btn" style={{ background: '#fff', color: '#3a2a8c', border: 0 }}><Building2 size={15} />机构管理</Link>
-          <Link to="/admin/users" className="btn" style={{ background: 'rgba(255,255,255,.16)', color: '#fff', border: '1px solid rgba(255,255,255,.25)' }}><Users size={15} />用户管理</Link>
-          <Link to="/admin/billing" className="btn" style={{ background: 'rgba(255,255,255,.16)', color: '#fff', border: '1px solid rgba(255,255,255,.25)' }}><CircleDollarSign size={15} />计费与模型</Link>
+          {canAccessRoute(user,'/admin/orgs')?<Link to="/admin/orgs" className="btn" style={{ background: '#fff', color: '#3a2a8c', border: 0 }}><Building2 size={15} />机构管理</Link>:null}
+          {canAccessRoute(user,'/admin/users')?<Link to="/admin/users" className="btn" style={{ background: 'rgba(255,255,255,.16)', color: '#fff', border: '1px solid rgba(255,255,255,.25)' }}><Users size={15} />用户管理</Link>:null}
+          {canAccessRoute(user,'/admin/billing')?<Link to="/admin/billing" className="btn" style={{ background: 'rgba(255,255,255,.16)', color: '#fff', border: '1px solid rgba(255,255,255,.25)' }}><CircleDollarSign size={15} />计费与模型</Link>:null}
         </div>
       </div>
 
@@ -72,7 +73,7 @@ export function SuperDashboard() {
         <div className="card">
           <div className="card-head"><h3><Zap size={16} color="var(--primary)" />快捷入口</h3><span className="small muted">常用管理动作</span></div>
           <div className="grid g2" style={{ gap: 12 }}>
-            {quick.map((it) => (
+            {quick.filter(it=>canAccessRoute(user,it.to)).map((it) => (
               <Link key={it.to} to={it.to} style={{ textDecoration: 'none', color: 'inherit', display: 'flex', gap: 12, alignItems: 'center', padding: '13px 14px', border: '1px solid var(--line)', borderRadius: 14, background: '#fff' }}>
                 <div style={{ width: 38, height: 38, borderRadius: 12, background: it.bg, color: it.color, display: 'flex', alignItems: 'center', justifyContent: 'center', flex: '0 0 auto' }}><it.icon size={18} /></div>
                 <div style={{ minWidth: 0, flex: 1 }}><div style={{ fontWeight: 700, fontSize: 13.5 }}>{it.label}</div><div className="small muted ellipsis">{it.desc}</div></div>
@@ -95,7 +96,7 @@ export function SuperDashboard() {
         </div>
 
         <div className="card pad-0">
-          <div className="row between" style={{ padding: '16px 16px 10px' }}><h3 style={{ fontSize: 15 }}><Clock size={16} style={{ verticalAlign: -2, color: 'var(--blue)' }} /> 最近登录记录</h3><Link to="/admin/login-logs" className="small" style={{ color: 'var(--primary)', textDecoration: 'none', fontWeight: 600 }}>查看全部 →</Link></div>
+          <div className="row between" style={{ padding: '16px 16px 10px' }}><h3 style={{ fontSize: 15 }}><Clock size={16} style={{ verticalAlign: -2, color: 'var(--blue)' }} /> 最近登录记录</h3>{canAccessRoute(user,'/admin/login-logs')?<Link to="/admin/login-logs" className="small" style={{ color: 'var(--primary)', textDecoration: 'none', fontWeight: 600 }}>查看全部 →</Link>:null}</div>
           {(d.recent_logins || []).length === 0 ? <EmptyState icon={LogIn} title="暂无登录记录" desc="有账号登录后，最近记录会显示在这里。" /> : (
             <div style={{ padding: '0 16px 14px' }} className="stack">
               {(d.recent_logins || []).map((l, i) => (
@@ -140,7 +141,7 @@ export function SuperOrgs() {
     { key: 'notes', label: '备注', type: 'textarea', rows: 2 },
     { key: 'admin_name', label: '机构管理员姓名', placeholder: '仅新建时生效，可留空' },
     { key: 'admin_phone', label: '机构管理员手机号', placeholder: '仅新建时生效，如 13900000000' },
-    { key: 'admin_password', label: '管理员初始密码', placeholder: '仅新建时生效，默认 123456' },
+    { key: 'admin_password', label: '管理员初始密码', placeholder: '创建管理员时必须填写，正式环境至少10位' },
   ];
   const toPayload = (form, editing) => {
     const out = {
@@ -179,16 +180,16 @@ export function SuperOrgDetail() {
   const { id } = useParams(); const nav = useNavigate(); const toast = useToast();
   const s = useAsync(() => api(`/admin/orgs/${id}/summary`), [id]);
   const admins = useAsync(() => api(`/admin/users?role=org_admin&org_id=${id}&page_size=100`), [id]);
-  const [open, setOpen] = useState(false); const [form, setForm] = useState({ name: '', phone: '', password: '123456' }); const [err, setErr] = useState(''); const [saving, setSaving] = useState(false);
+  const [open, setOpen] = useState(false); const [form, setForm] = useState({ name: '', phone: '', password: '' }); const [err, setErr] = useState(''); const [saving, setSaving] = useState(false);
   const d = s.data; const org = d?.org; const stats = d?.stats || {}; const ledger = d?.ledger || [];
-  const openModal = () => { setForm({ name: '', phone: '', password: '123456' }); setErr(''); setOpen(true); };
+  const openModal = () => { setForm({ name: '', phone: '', password: '' }); setErr(''); setOpen(true); };
   const saveAdmin = async () => {
     setErr('');
     if (!/^1\d{10}$/.test(form.phone.trim())) { setErr('请输入 11 位手机号'); return; }
-    if (form.password && form.password.length < 6) { setErr('初始密码至少 6 位'); return; }
+    if (String(form.password||'').length < 6) { setErr('请设置至少 6 位的初始密码；正式环境至少 10 位且不能使用演示口令'); return; }
     setSaving(true);
     try {
-      await api(`/admin/orgs/${id}/admins`, { method: 'POST', body: { name: form.name.trim(), phone: form.phone.trim(), password: form.password || '123456' } });
+      await api(`/admin/orgs/${id}/admins`, { method: 'POST', body: { name: form.name.trim(), phone: form.phone.trim(), password: form.password } });
       toast.success('机构管理员已添加'); setOpen(false); await admins.reload(true); await s.reload(true);
     } catch (e) { setErr(e.message); } finally { setSaving(false); }
   };
@@ -273,7 +274,7 @@ export function SuperOrgDetail() {
         <div className="stack" style={{ gap: 12 }}>
           <Field label="管理员姓名"><Input value={form.name} onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))} placeholder="留空则默认使用机构名 + 管理员" /></Field>
           <Field label="手机号" required hint="11 位手机号，将作为登录账号"><Input value={form.phone} onChange={(e) => setForm((f) => ({ ...f, phone: e.target.value }))} placeholder="例如 13900000000" maxLength={11} /></Field>
-          <Field label="初始密码" hint="默认 123456，至少 6 位"><Input value={form.password} onChange={(e) => setForm((f) => ({ ...f, password: e.target.value }))} placeholder="123456" /></Field>
+          <Field label="初始密码" hint="正式环境至少 10 位且不能使用演示口令"><Input value={form.password} onChange={(e) => setForm((f) => ({ ...f, password: e.target.value }))} placeholder="请输入初始密码" /></Field>
         </div>
       </Modal>
     </>
@@ -304,9 +305,9 @@ export function SuperUsers() {
   }), [all, role, org, status, q]);
   const counts = useMemo(() => all.reduce((m, u) => { m.total += 1; m[u.role] = (m[u.role] || 0) + 1; if (u.status === 'disabled') m.disabled += 1; if (u.status === 'active') m.active += 1; return m; }, { total: 0, active: 0, disabled: 0 }), [all]);
   const refresh = async () => { try { await usersQ.reload(true); await reloadOrgs(true); } catch { /* toast handled below */ } };
-  const openCreate = () => { setErr(''); setForm({ name: '', phone: '', role: 'student', org_id: orgs.find((o) => o.status === 'active')?.id ? String(orgs.find((o) => o.status === 'active').id) : '', password: '123456', status: 'active' }); setModal({ mode: 'create' }); };
+  const openCreate = () => { setErr(''); setForm({ name: '', phone: '', role: 'student', org_id: orgs.find((o) => o.status === 'active')?.id ? String(orgs.find((o) => o.status === 'active').id) : '', password: '', status: 'active' }); setModal({ mode: 'create' }); };
   const openEdit = (u) => { setErr(''); setForm({ name: u.name || '', phone: u.phone || '', role: u.role, org_id: u.org_id ? String(u.org_id) : '', password: '', status: u.status === 'disabled' ? 'disabled' : 'active' }); setModal({ mode: 'edit', user: u }); };
-  const openReset = (u) => { setErr(''); setForm((f) => ({ ...f, password: '123456' })); setModal({ mode: 'reset', user: u }); };
+  const openReset = (u) => { setErr(''); setForm((f) => ({ ...f, password: '' })); setModal({ mode: 'reset', user: u }); };
   const closeModal = () => { setModal(null); setErr(''); };
 
   const save = async () => {
@@ -321,11 +322,11 @@ export function SuperUsers() {
     if (!name) { setErr('请填写姓名'); return; }
     if (!/^1\d{10}$/.test(phone)) { setErr('请输入 11 位手机号'); return; }
     if (form.role !== 'platform_admin' && !form.org_id) { setErr('非平台管理员必须选择所属机构'); return; }
-    if (modal.mode === 'create' && form.password && form.password.length < 6) { setErr('初始密码至少 6 位'); return; }
+    if (modal.mode === 'create' && String(form.password||'').length < 6) { setErr('初始密码至少 6 位'); return; }
     if (modal.mode === 'edit' && form.password && form.password.length < 6) { setErr('新密码至少 6 位'); return; }
     const payload = { name, phone, role: form.role, org_id: form.role === 'platform_admin' ? null : Number(form.org_id), status: modal.mode === 'edit' ? form.status : 'active' };
     if (form.role === 'platform_admin') payload.status = modal.mode === 'edit' ? form.status : 'active';
-    if (form.password) payload.password = form.password; else if (modal.mode === 'create') payload.password = '123456';
+    if (form.password) payload.password = form.password;
     setSaving(true);
     try {
       if (modal.mode === 'create') { await api('/admin/users', { method: 'POST', body: payload }); toast.success('账号已创建'); }
@@ -397,8 +398,8 @@ export function SuperUsers() {
             {form.role !== 'platform_admin' ? (
               <Field label="所属机构" required className="span2"><Select value={form.org_id} onChange={(e) => setForm((f) => ({ ...f, org_id: e.target.value }))} placeholder="请选择所属机构" options={OrgSelectOptions(orgs)} /></Field>
             ) : <div className="notice purple span2" style={{ gridColumn: 'span 2' }}><ShieldCheck size={15} /><span>平台管理员不隶属任何机构，登录后进入平台管理端并拥有全部平台权限，请谨慎授予。</span></div>}
-            <Field label={modal?.mode === 'create' ? '初始密码' : '新密码（留空则不修改）'} className="span2" hint={modal?.mode === 'create' ? '默认 123456，至少 6 位；建议首次登录后修改' : '只在需要修改密码时填写，至少 6 位'}>
-              <Input value={form.password} onChange={(e) => setForm((f) => ({ ...f, password: e.target.value }))} placeholder={modal?.mode === 'create' ? '默认 123456' : '留空保持不变'} autoComplete="new-password" />
+            <Field label={modal?.mode === 'create' ? '初始密码' : '新密码（留空则不修改）'} className="span2" hint={modal?.mode === 'create' ? '请设置初始密码；正式环境至少 10 位且不能使用演示口令' : '只在需要修改密码时填写，至少 6 位'}>
+              <Input value={form.password} onChange={(e) => setForm((f) => ({ ...f, password: e.target.value }))} placeholder={modal?.mode === 'create' ? '请输入初始密码' : '留空保持不变'} autoComplete="new-password" />
             </Field>
           </div>
         )}
@@ -414,13 +415,13 @@ export function SuperAdmins() {
   const { user: me } = useAuth(); const toast = useToast(); const confirm = useConfirm();
   const q = useAsync(() => api('/admin/users?role=platform_admin&page_size=200'), []);
   const [modal, setModal] = useState(null);
-  const [form, setForm] = useState({ name: '', phone: '', password: '123456' });
+  const [form, setForm] = useState({ name: '', phone: '', password: '' });
   const [err, setErr] = useState(''); const [saving, setSaving] = useState(false);
   const rows = q.data || [];
   const close = () => { setModal(null); setErr(''); };
-  const openCreate = () => { setErr(''); setForm({ name: '', phone: '', password: '123456' }); setModal({ mode: 'create' }); };
+  const openCreate = () => { setErr(''); setForm({ name: '', phone: '', password: '' }); setModal({ mode: 'create' }); };
   const openEdit = (u) => { setErr(''); setForm({ name: u.name || '', phone: u.phone || '', password: '' }); setModal({ mode: 'edit', user: u }); };
-  const openReset = (u) => { setErr(''); setForm({ name: u.name || '', phone: u.phone || '', password: '123456' }); setModal({ mode: 'reset', user: u }); };
+  const openReset = (u) => { setErr(''); setForm({ name: u.name || '', phone: u.phone || '', password: '' }); setModal({ mode: 'reset', user: u }); };
   const save = async () => {
     setErr('');
     if (modal.mode === 'reset') {
@@ -431,10 +432,10 @@ export function SuperAdmins() {
     }
     if (!form.name.trim()) { setErr('请填写姓名'); return; }
     if (!/^1\d{10}$/.test(form.phone.trim())) { setErr('请输入 11 位手机号'); return; }
-    if (form.password && form.password.length < 6) { setErr('密码至少 6 位'); return; }
+    if ((modal.mode === 'create' || form.password) && String(form.password||'').length < 6) { setErr('请设置至少 6 位的密码；正式环境至少 10 位且不能使用演示口令'); return; }
     setSaving(true);
     try {
-      if (modal.mode === 'create') await api('/admin/users', { method: 'POST', body: { name: form.name.trim(), phone: form.phone.trim(), role: 'platform_admin', org_id: null, status: 'active', password: form.password || '123456' } });
+      if (modal.mode === 'create') await api('/admin/users', { method: 'POST', body: { name: form.name.trim(), phone: form.phone.trim(), role: 'platform_admin', org_id: null, status: 'active', password: form.password } });
       else { const body = { name: form.name.trim(), phone: form.phone.trim() }; if (form.password) body.password = form.password; await api(`/admin/users/${modal.user.id}`, { method: 'PUT', body }); }
       toast.success(modal.mode === 'create' ? '平台管理员已创建' : '资料已更新'); close(); await q.reload(true);
     } catch (e) { setErr(e.message); } finally { setSaving(false); }
@@ -481,7 +482,7 @@ export function SuperAdmins() {
           <div className="stack" style={{ gap: 12 }}>
             <Field label="姓名" required><Input value={form.name} onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))} /></Field>
             <Field label="手机号（登录账号）" required><Input value={form.phone} onChange={(e) => setForm((f) => ({ ...f, phone: e.target.value }))} maxLength={11} placeholder="11 位手机号" /></Field>
-            <Field label={modal?.mode === 'create' ? '初始密码' : '新密码（留空则不修改）'} hint="至少 6 位"><Input value={form.password} onChange={(e) => setForm((f) => ({ ...f, password: e.target.value }))} placeholder={modal?.mode === 'create' ? '默认 123456' : '留空保持原密码'} autoComplete="new-password" /></Field>
+            <Field label={modal?.mode === 'create' ? '初始密码' : '新密码（留空则不修改）'} hint="至少 6 位"><Input value={form.password} onChange={(e) => setForm((f) => ({ ...f, password: e.target.value }))} placeholder={modal?.mode === 'create' ? '请输入初始密码' : '留空保持原密码'} autoComplete="new-password" /></Field>
           </div>
         )}
       </Modal>

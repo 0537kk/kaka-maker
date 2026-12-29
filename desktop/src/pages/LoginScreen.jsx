@@ -8,7 +8,7 @@ const DEMO_ACCOUNTS = [
   { label: '机构管理员 · 林晓', account: '13800000001', password: 'org123456', tint: 'peach' },
 ];
 
-export default function LoginScreen({ info, onLogged }) {
+export default function LoginScreen({ info, onLogged, notice }) {
   const [account, setAccount] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
@@ -100,7 +100,7 @@ export default function LoginScreen({ info, onLogged }) {
               <input id="login-password" name="password" type={show ? 'text' : 'password'} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="请输入密码" />
               <button type="button" className="link-btn" onClick={() => setShow((v) => !v)}>{show ? '隐藏' : '显示'}</button>
             </div>
-            {error && <div className="form-error" role="alert"><Icon name="alert" size={15} /> {error}</div>}
+            {(error||notice) && <div className="form-error" role="alert"><Icon name="alert" size={15} /> {error||notice}</div>}
             <button type="submit" className="primary-btn login-submit" disabled={busy}>
               {busy ? <><span className="spinner" /> 正在登录…</> : <>进入我的创意工作台 <Icon name="arrowRight" size={17} /></>}
             </button>

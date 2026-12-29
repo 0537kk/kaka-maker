@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
 import { Navigate, useNavigate } from 'react-router-dom';
 import { Sparkles, ShieldCheck, Layers, Wand2, ArrowRight, KeyRound, UserRound } from 'lucide-react';
-import { useAuth } from '../api.js';
+import { useAuth, auth } from '../api.js';
+import { firstAllowedRoute, homeForRole } from '../permissions.js';
 import { Button, Input, Field, Loading } from '../components.jsx';
 
 const DEMOS = [
@@ -15,14 +16,12 @@ export default function LoginPage() {
   const nav = useNavigate();
   const [account, setAccount] = useState('');
   const [password, setPassword] = useState('');
-  const [err, setErr] = useState('');
+  const [err, setErr] = useState(() => auth.notice || '');
   const [busy, setBusy] = useState(false);
 
   if (!ready) return <div className="center-screen"><Loading text="正在加载…" /></div>;
   if (user) {
-    if (user.role === 'platform_admin') return <Navigate to="/admin" replace />;
-    if (user.role === 'org_admin') return <Navigate to="/org" replace />;
-    return <div className="center-screen"><h2>请使用桌面端</h2><p className="muted">管理后台面向机构管理员与平台管理员。</p></div>;
+    return <Navigate to={firstAllowedRoute(user) || homeForRole(user.role)} replace />;
   }
 
   const submit = async (e) => {
@@ -32,9 +31,7 @@ export default function LoginPage() {
     setBusy(true);
     try {
       const u = await login(account.trim(), password);
-      if (u.role === 'platform_admin') nav('/admin', { replace: true });
-      else if (u.role === 'org_admin') nav('/org', { replace: true });
-      else setErr('老师与学员请使用咔咔创客桌面端登录');
+      nav(firstAllowedRoute(u) || homeForRole(u?.role), { replace: true });
     } catch (ex) { setErr(ex.message || '登录失败'); } finally { setBusy(false); }
   };
 

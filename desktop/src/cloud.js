@@ -1,5 +1,5 @@
 // 渲染层只通过预加载桥调用主进程；token 永远留在主进程里。
-export const k = window.kaka;
+export const k = globalThis.window?.kaka;
 
 export async function cloudRequest(path, { method = 'GET', body } = {}) {
   const r = await k.cloud.request({ method, path, body });
@@ -12,7 +12,7 @@ export async function cloudRequest(path, { method = 'GET', body } = {}) {
   return r.data;
 }
 
-export const ROLE_LABEL = { student: '小小创客', teacher: '创客老师', org_admin: '机构管理员', platform_admin: '平台管理员' };
+export const ROLE_LABEL = { student: '小小创客', teacher: '创客老师', org_admin: '机构管理员', platform_admin: '平台总管理员' };
 export const KIND_LABEL = { web: '网页', game: '游戏', python: 'Python', cpp: 'C++', arduino: '硬件', image: '图像', video: '视频', audio: '音频', doc: '文档', scratch: '图形化' };
 
 export function timeAgo(iso) {
