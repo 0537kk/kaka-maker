@@ -147,7 +147,7 @@ test('v10 additive migration preserves original paid receipts/points without gue
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'refund-migrate-')),file=path.join(dir,'db.sqlite');t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
  let db=openDb(file),o=insertRow(db,'orgs',{name:'Preserve',code:'M',balance_points:42});
  db.exec('PRAGMA user_version=9');db.close();db=openDb(file);
- assert.equal(row(db,'PRAGMA user_version').user_version,12);assert.equal(row(db,'SELECT balance_points FROM orgs WHERE id=?',[o]).balance_points,42);
+ assert.equal(row(db,'PRAGMA user_version').user_version,13);assert.equal(row(db,'SELECT balance_points FROM orgs WHERE id=?',[o]).balance_points,42);
  assert.equal(row(db,'SELECT COUNT(*) n FROM recharge_refunds').n,0);db.close();
 });
 

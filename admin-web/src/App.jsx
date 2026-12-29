@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { AuthContext, api, auth } from './api.js';
 import { canAccessRoute, filteredNav, firstAllowedRoute, normalizeSessionUser } from './permissions.js';
+import {OrgGuardianLinks,GuardianPortal,AdminGuardianSummary} from './pages/GuardianPages.jsx';
 import {OrgContracts,AdminContracts} from './pages/ContractPages.jsx';
 import {OrgInvoices,AdminInvoices} from './pages/InvoicePages.jsx';
 import PermissionAuditPage from './pages/PermissionAuditPage.jsx';
@@ -39,6 +40,7 @@ const NAV_ORG = [
     items: [
       { to: '/org/classes', label: '班级管理', icon: Users, end: false },
       { to: '/org/accounts', label: '账号管理', icon: UserCog },
+      { to: '/org/guardian-links', label: '家长学习摘要授权', icon: ShieldCheck },
       { to: '/org/courses', label: '课程中心', icon: BookOpen, end: false },
       { to: '/org/assignments', label: '作业监督', icon: ClipboardCheck },
       { to: '/org/knowledge-bases', label: '知识库', icon: Library },
@@ -77,6 +79,7 @@ const NAV_ADMIN = [
     title: '机构与用户',
     items: [
       { to: '/admin/orgs', label: '机构管理', icon: Building2, matchPrefix: '/admin/orgs' },
+      { to: '/admin/guardian-links', label: '家长授权机构汇总', icon: ShieldCheck },
       { to: '/admin/contracts', label: '合同管理', icon: FileText },
       { to: '/admin/org-region-accounts', label: '区域账号分布', icon: MapPinned },
       { to: '/admin/users', label: '平台用户', icon: Users },
@@ -210,6 +213,9 @@ function DesktopGate() {
 import { Outlet } from 'react-router-dom';
 
 export default function App() {
+  const location=useLocation();
+  // Parent/guardian entry never mounts the administrator authentication provider.
+  if(location.pathname.replace(/\/+$/,'')==='/guardian')return <GuardianPortal/>;
   return (
     <ToastProvider>
       <ConfirmProvider>
@@ -220,6 +226,7 @@ export default function App() {
             <Route path="/org" element={<Guard role="org_admin"><OrgLayout /></Guard>}>
               <Route index element={<OrgHome />} />
               <Route path="accounts" element={<OrgAccounts />} />
+              <Route path="guardian-links" element={<OrgGuardianLinks />} />
               <Route path="assignments" element={<OrgAssignmentOverview />} />
               <Route path="knowledge-bases" element={<OrgKnowledge />} />
               <Route path="teaching-tools" element={<OrgTeachingTools />} />
@@ -248,6 +255,7 @@ export default function App() {
             <Route path="/admin" element={<Guard role="platform_admin"><AdminLayout /></Guard>}>
               <Route index element={<SuperDashboard />} />
               <Route path="orgs" element={<SuperOrgs />} />
+              <Route path="guardian-links" element={<AdminGuardianSummary />} />
               <Route path="orgs/:id" element={<SuperOrgDetail />} />
               <Route path="org-region-accounts" element={<SuperOrgRegionAccounts />} />
               <Route path="users" element={<SuperUsers />} />

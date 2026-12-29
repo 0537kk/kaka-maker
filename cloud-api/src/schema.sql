@@ -389,3 +389,55 @@ BEGIN SELECT RAISE(ABORT,'contract history conflict'); END;
 CREATE TRIGGER IF NOT EXISTS contract_record_no_replace BEFORE INSERT ON org_contract_offline_records
 WHEN EXISTS(SELECT 1 FROM org_contract_offline_records WHERE id=NEW.id OR contract_id=NEW.contract_id OR version_id=NEW.version_id OR review_id=NEW.review_id OR actual_contract_no=NEW.actual_contract_no COLLATE NOCASE OR sha256=NEW.sha256)
 BEGIN SELECT RAISE(ABORT,'contract history conflict'); END;
+
+-- v13 independently authenticated guardian read-only learning-summary links.
+-- No regular user role, JWT, child account credential or raw bearer is stored.
+CREATE TABLE IF NOT EXISTS guardian_links (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,org_id INTEGER NOT NULL,student_id INTEGER NOT NULL,issued_by INTEGER NOT NULL,
+ relationship TEXT NOT NULL CHECK(relationship IN ('parent','guardian')),scope TEXT NOT NULL CHECK(scope='learning_summary'),
+ consent_verified INTEGER NOT NULL CHECK(consent_verified=1),status TEXT NOT NULL CHECK(status IN ('pending','active','revoked')),
+ invite_digest TEXT UNIQUE,created_ms INTEGER NOT NULL,invite_expires_ms INTEGER NOT NULL,
+ claimed_ms INTEGER,revoked_ms INTEGER,revoked_by INTEGER,
+ CHECK((status='pending' AND invite_digest IS NOT NULL AND claimed_ms IS NULL AND revoked_ms IS NULL)
+ OR (status='active' AND invite_digest IS NULL AND claimed_ms IS NOT NULL AND revoked_ms IS NULL)
+ OR (status='revoked' AND invite_digest IS NULL AND revoked_ms IS NOT NULL))
+);
+CREATE INDEX IF NOT EXISTS idx_guardian_link_student ON guardian_links(org_id,student_id,status,created_ms);
+CREATE INDEX IF NOT EXISTS idx_guardian_link_issuer ON guardian_links(issued_by,created_ms);
+CREATE INDEX IF NOT EXISTS idx_guardian_link_time ON guardian_links(created_ms);
+CREATE TABLE IF NOT EXISTS guardian_accounts (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,link_id INTEGER NOT NULL UNIQUE,login_digest TEXT NOT NULL UNIQUE,password_hash TEXT NOT NULL,created_ms INTEGER NOT NULL,
+ consent_scope TEXT NOT NULL CHECK(consent_scope='learning_summary')
+);
+CREATE TABLE IF NOT EXISTS guardian_sessions (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,account_id INTEGER NOT NULL,link_id INTEGER NOT NULL,token_digest TEXT NOT NULL UNIQUE,
+ issued_ms INTEGER NOT NULL,expires_ms INTEGER NOT NULL,revoked_ms INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_guardian_sessions_link ON guardian_sessions(link_id,revoked_ms,expires_ms);
+CREATE INDEX IF NOT EXISTS idx_guardian_sessions_account ON guardian_sessions(account_id,revoked_ms,expires_ms);
+CREATE TABLE IF NOT EXISTS guardian_rate_events (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,action TEXT NOT NULL CHECK(action IN ('login','claim')),
+ identity_digest TEXT NOT NULL,ip_digest TEXT NOT NULL,created_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_guardian_rate_identity ON guardian_rate_events(action,identity_digest,created_ms);
+CREATE INDEX IF NOT EXISTS idx_guardian_rate_ip ON guardian_rate_events(ip_digest,created_ms);
+CREATE INDEX IF NOT EXISTS idx_guardian_rate_global ON guardian_rate_events(created_ms);
+-- An account's role/tenant/status change invalidates the guardian authorization
+-- permanently. Re-enabling a user or institution never reactivates old links.
+CREATE TRIGGER IF NOT EXISTS guardian_link_revoke_sessions AFTER UPDATE OF status ON guardian_links
+WHEN NEW.status='revoked' AND OLD.status<>'revoked'
+BEGIN UPDATE guardian_sessions SET revoked_ms=COALESCE(revoked_ms,NEW.revoked_ms) WHERE link_id=NEW.id AND revoked_ms IS NULL; END;
+CREATE TRIGGER IF NOT EXISTS guardian_link_identity_immutable BEFORE UPDATE ON guardian_links
+WHEN NEW.id IS NOT OLD.id OR NEW.org_id IS NOT OLD.org_id OR NEW.student_id IS NOT OLD.student_id OR NEW.issued_by IS NOT OLD.issued_by
+ OR NEW.relationship IS NOT OLD.relationship OR NEW.scope IS NOT OLD.scope OR NEW.consent_verified IS NOT OLD.consent_verified OR NEW.created_ms IS NOT OLD.created_ms
+ OR (OLD.status='revoked' AND NEW.status<>'revoked') OR (OLD.status='active' AND NEW.status='pending')
+BEGIN SELECT RAISE(ABORT,'immutable guardian link identity'); END;
+CREATE TRIGGER IF NOT EXISTS guardian_revoke_on_student_change AFTER UPDATE OF status,role,org_id ON users
+WHEN NEW.status IS NOT OLD.status OR NEW.role IS NOT OLD.role OR NEW.org_id IS NOT OLD.org_id
+BEGIN UPDATE guardian_links SET status='revoked',invite_digest=NULL,revoked_ms=MAX(created_ms,CAST(strftime('%s','now') AS INTEGER)*1000) WHERE student_id=OLD.id AND status IN ('pending','active'); END;
+CREATE TRIGGER IF NOT EXISTS guardian_revoke_on_student_delete AFTER DELETE ON users
+BEGIN UPDATE guardian_links SET status='revoked',invite_digest=NULL,revoked_ms=MAX(created_ms,CAST(strftime('%s','now') AS INTEGER)*1000) WHERE student_id=OLD.id AND status IN ('pending','active'); END;
+CREATE TRIGGER IF NOT EXISTS guardian_revoke_on_org_change AFTER UPDATE OF status ON orgs WHEN NEW.status IS NOT OLD.status
+BEGIN UPDATE guardian_links SET status='revoked',invite_digest=NULL,revoked_ms=MAX(created_ms,CAST(strftime('%s','now') AS INTEGER)*1000) WHERE org_id=OLD.id AND status IN ('pending','active'); END;
+CREATE TRIGGER IF NOT EXISTS guardian_revoke_on_org_delete AFTER DELETE ON orgs
+BEGIN UPDATE guardian_links SET status='revoked',invite_digest=NULL,revoked_ms=MAX(created_ms,CAST(strftime('%s','now') AS INTEGER)*1000) WHERE org_id=OLD.id AND status IN ('pending','active'); END;

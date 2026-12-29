@@ -1,0 +1,23 @@
+import {guard} from '../auth.js';
+import {createGuardianManager,guardianPublicStatus,guardianOrgStatus} from '../guardian-accounts.js';
+export async function registerGuardianRoutes(app,{db}){
+ const m=createGuardianManager(db),g='/api/guardian',l='/api/org/guardian-links';
+ const noStore=async(req,reply)=>{reply.header('Cache-Control','private, no-store, max-age=0').header('Pragma','no-cache').header('Referrer-Policy','no-referrer');};
+ const opts={onRequest:noStore,logLevel:'silent'};
+ const writes={...opts,bodyLimit:4096};
+ const call=(method)=>(req,reply)=>{
+  try{return m[method](req,reply);}catch(e){if(e.statusCode===429&&Number.isSafeInteger(e.retryAfter))reply.header('Retry-After',String(e.retryAfter));throw e;}
+ };
+ const read=guard(db,['org_admin'],'guardian.read'),manage=guard(db,['org_admin'],'guardian.manage');
+ app.get(g+'/status',opts,async()=>({data:guardianPublicStatus()}));
+ app.get('/api/org/guardian/status',{...opts,preHandler:read},async()=>({data:guardianOrgStatus()}));
+ app.get(l,{...opts,preHandler:read},call('list'));
+ app.post(l,{...writes,preHandler:manage},call('invite'));
+ app.post(l+'/:id/revoke',{...writes,preHandler:manage},call('revoke'));
+ app.get('/api/admin/guardian-links/summary',{...opts,preHandler:guard(db,['platform_admin'],'guardian.read')},call('platformSummary'));
+ app.post(g+'/claim',writes,call('claim'));
+ app.post(g+'/login',writes,call('login'));
+ app.get(g+'/me',opts,call('me'));
+ app.get(g+'/summary',opts,call('summary'));
+ app.post(g+'/logout',writes,call('logout'));
+}

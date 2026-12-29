@@ -61,7 +61,7 @@ function migrateRbac(db) {
   db.exec('BEGIN IMMEDIATE');
   try {
     const version = Number(db.prepare('PRAGMA user_version').get().user_version);
-    if (version > 12) throw new Error('数据库版本超出当前服务端支持范围');
+    if (version > 13) throw new Error('数据库版本超出当前服务端支持范围');
     db.exec(fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8'));
     if (version === 0) {
       const columns = new Set(db.prepare('PRAGMA table_info(handoffs)').all().map(c => c.name));
@@ -195,6 +195,13 @@ function migrateRbac(db) {
         if(Number(db.prepare("SELECT COUNT(*) AS n FROM "+t).get().n)>0)throw new Error('合同迁移发现未验证历史记录，请先人工核对备份：'+t);
       }
       db.exec('PRAGMA user_version = 12');
+    }
+    if(version<13){
+      // No guardian consent or credentials can be inferred from existing students.
+      for(const t of ['guardian_links','guardian_accounts','guardian_sessions','guardian_rate_events']){
+        if(Number(db.prepare("SELECT COUNT(*) AS n FROM "+t).get().n)>0)throw new Error('家长授权迁移发现未验证历史记录，请先人工核对备份：'+t);
+      }
+      db.exec('PRAGMA user_version = 13');
     }
     db.exec('COMMIT');
   } catch (err) {

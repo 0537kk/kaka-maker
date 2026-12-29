@@ -120,7 +120,7 @@ test('mutually exclusive invoice pending/approved and refunds; issued needs expl
 test('v11 migration additive, historical paid/ledger evidence remains untouched',t=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'invoice-migrate-')),file=path.join(dir,'db.sqlite');t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
  let db=openDb(file),org=insertRow(db,'orgs',{name:'Legacy',code:'M',balance_points:42});
- db.exec('PRAGMA user_version=10');db.close();db=openDb(file);assert.equal(row(db,'PRAGMA user_version').user_version,12);
+ db.exec('PRAGMA user_version=10');db.close();db=openDb(file);assert.equal(row(db,'PRAGMA user_version').user_version,13);
  assert.equal(row(db,'SELECT balance_points FROM orgs WHERE id=?',[org]).balance_points,42);assert.equal(row(db,'SELECT COUNT(*) n FROM invoice_requests').n,0);db.close();
 });
 
