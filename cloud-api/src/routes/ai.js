@@ -8,7 +8,7 @@ import { rows, row, run, tx, now, insertRow, addPoints, parseJson } from '../db.
 import { guard } from '../auth.js';
 import { HttpError } from '../crud.js';
 import {
-  LOCAL_MODEL_ID, ensureProvider, runtimeConfigForClient, getActiveRuntime, getProviderState,
+  LOCAL_MODEL_ID, ensureProvider, runtimeConfigForClient, getActiveRuntime, getNamedRuntime, getProviderState,
   upstreamUrl, upstreamErrorMessage, chargeChatUsage, normalizeThinkingOptions, estimateTokens as roughTokens,
 } from '../ai-provider.js';
 import { generateImage, submitVideo, pollVideo, generateAudio } from '../ai-media.js';
@@ -137,7 +137,7 @@ export default async function aiRoutes(app, { db }) {
     orgOf(req);
     const list = rows(db, 'SELECT name, provider, modality, upstream_model, input_price, output_price, price_per_call, currency, enabled, is_default FROM ai_models WHERE enabled = 1 ORDER BY id');
     const cfg = runtimeConfigForClient(db);
-    return { data: list, mode: cfg.mode, default_model: cfg.default_model, models: cfg.models };
+    return { data: list.filter(m=>m.name!=='kaka-code'||cfg.named_models.some(x=>x.id===m.name)), mode: cfg.mode, default_model: cfg.default_model, models: cfg.models, named_models:cfg.named_models };
   });
 
   // 桌面端拿到的是“能用哪些模型”和本地代理路径，得到的不是 API Key，也不暴露上游 Base URL。
@@ -146,17 +146,23 @@ export default async function aiRoutes(app, { db }) {
     return { data: runtimeConfigForClient(db) };
   });
 
-  const hermesModels=async req=>{
+  const codeGateway='/api/org/ai/hermes/models/kaka-code';
+  const hermesModels=async (req,named=false)=>{
     orgOf(req);
     if(req.params?.meetingId!==undefined)contextMeeting(req,classroomRouteBody(req));
     const cfg=runtimeConfigForClient(db);
-    return {object:'list',data:cfg.models.map(m=>({id:m.id,object:'model',owned_by:m.demo?'kaka-local':m.provider}))};
+    const options=named?cfg.named_models:cfg.models;
+    if(named&&!options.length)throw new HttpError(503,'编程创作入口尚未配置或已停用，请联系平台管理员','model_not_configured');
+    return {object:'list',data:options.map(m=>({id:m.id,object:'model',owned_by:m.demo?'kaka-local':m.provider}))};
   };
-  app.get('/api/org/ai/hermes/v1/models',{preHandler:orgAny},hermesModels);
-  app.get('/api/org/ai/hermes/meetings/:meetingId/v1/models',{preHandler:orgAny},hermesModels);
+  app.get('/api/org/ai/hermes/v1/models',{preHandler:orgAny},req=>hermesModels(req));
+  app.get('/api/org/ai/hermes/meetings/:meetingId/v1/models',{preHandler:orgAny},req=>hermesModels(req));
+  app.get(codeGateway+'/v1/models',{preHandler:orgAny},req=>hermesModels(req,true));
+  app.get(codeGateway+'/meetings/:meetingId/v1/models',{preHandler:orgAny},req=>hermesModels(req,true));
 
   app.post('/api/org/ai/chat', { preHandler: orgAny }, async (req) => {
     const orgId = orgOf(req); const b = req.body || {};
+    if(b.model==='kaka-code')throw new HttpError(400,'编程创作必须使用独立模型网关','named_gateway_required');
     const messages = Array.isArray(b.messages) ? b.messages.filter(m => m && typeof m.content === 'string') : [];
     if (!messages.length) throw new HttpError(400, 'messages 不能为空', 'invalid_messages');
     if (messages.length > 60) throw new HttpError(400, '对话消息过多', 'too_many_messages');
@@ -237,12 +243,14 @@ export default async function aiRoutes(app, { db }) {
   // ---------- Hermes Agent 的真实模型代理（OpenAI Chat Completions 兼容） ----------
   // Hermes 的 model provider=custom/base_url 指向这里，Authorization 是它登录时拿到的云端令牌。
   // 上游地址、API Key 和真实供应商的响应细节不离开云端；返回的只包括模型输出与用量。
-  const hermesChat=async (req,reply)=>{
+  const hermesChat=async (req,reply,named=false)=>{
     const orgId=orgOf(req);
     const body=classroomRouteBody(req,(req.body&&typeof req.body==='object')?req.body:{});
     // 在查供应商或请求上游之前就确认严格课堂；旧接口保持兼容。
     const boundMeeting=req.params?.meetingId!==undefined?contextMeeting(req,body):null;
-    const rt=getActiveRuntime(db);
+    if(!named&&body.model==='kaka-code')throw new HttpError(400,'编程创作必须使用独立模型网关','named_gateway_required');
+    const rt=named?getNamedRuntime(db,'kaka-code'):getActiveRuntime(db);
+    if(named&&!rt.active)throw new HttpError(503,'编程创作入口尚未配置或已停用，请联系平台管理员','model_not_configured');
     if (!rt.active) {
       return reply.code(503).send({ error: { message: rt.reason === 'not_configured' ? '真实模型尚未配置：请平台管理员在管理后台填写供应商 API Key 并启用。' : '真实模型当前不可用，请联系平台管理员检查供应商配置。', type: 'provider_unavailable', code: 'provider_not_configured' } });
     }
@@ -348,8 +356,10 @@ export default async function aiRoutes(app, { db }) {
     return reply;
     } finally { release(); }
   };
-  app.post('/api/org/ai/hermes/v1/chat/completions',{preHandler:orgAny},hermesChat);
-  app.post('/api/org/ai/hermes/meetings/:meetingId/v1/chat/completions',{preHandler:orgAny},hermesChat);
+  app.post('/api/org/ai/hermes/v1/chat/completions',{preHandler:orgAny},(req,reply)=>hermesChat(req,reply));
+  app.post('/api/org/ai/hermes/meetings/:meetingId/v1/chat/completions',{preHandler:orgAny},(req,reply)=>hermesChat(req,reply));
+  app.post(codeGateway+'/v1/chat/completions',{preHandler:orgAny},(req,reply)=>hermesChat(req,reply,true));
+  app.post(codeGateway+'/meetings/:meetingId/v1/chat/completions',{preHandler:orgAny},(req,reply)=>hermesChat(req,reply,true));
 
   app.post('/api/org/ai/image-generate', { preHandler: orgAny }, async (req) => {
     const orgId = orgOf(req); const b = req.body || {};

@@ -14,6 +14,7 @@ const net = require('node:net');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
 const WebSocket = require('ws');
+const {CODE_MODEL_ID,validUpstreamModelId,validNamedGateway}=require('./named-model.cjs');
 
 const MODEL_ID = 'kaka-local';
 const REASONING_EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh'];
@@ -101,8 +102,10 @@ class HermesRuntime {
     let gatewayOk = false;
     try { const u = new URL(gateway); gatewayOk = ['http:', 'https:'].includes(u.protocol); } catch { /* 非 URL 配置拒绝启用 */ }
     const provider = typeof c.provider === 'string' && Object.prototype.hasOwnProperty.call(REAL_PROVIDER_LABELS, c.provider) ? c.provider : null;
-    const upstreamModel = typeof c.upstreamModel === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$/.test(c.upstreamModel) ? c.upstreamModel : null;
-    if (provider && c.mode === provider && upstreamModel && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$/.test(id) && gatewayOk && typeof c.token === 'string' && c.token.length > 20) {
+    const upstreamModel=validUpstreamModelId(c.upstreamModel)?c.upstreamModel:null;
+    const named=id===CODE_MODEL_ID||c.named===true;
+    if(named)gatewayOk=gatewayOk&&id===CODE_MODEL_ID&&validNamedGateway(gateway);
+    if (!c.unavailable&&provider && c.mode === provider && upstreamModel && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$/.test(id) && gatewayOk && typeof c.token === 'string' && c.token.length > 20) {
       // 目前只有 DeepSeek 提供思考档位；即使旧配置误标，豆包也不得向引擎下发思考参数。
       const supportsReasoning = provider === 'deepseek' && c.supportsReasoning === true;
       const wanted = c.reasoning && typeof c.reasoning === 'object' ? c.reasoning : {};
@@ -117,6 +120,9 @@ class HermesRuntime {
         supportsReasoning, reasoning, gatewayBaseUrl: gateway, token: c.token,
       };
     }
+    // A malformed named selection is never an authorization to start the
+    // legacy local model or another paid provider.
+    if(named||c.unavailable)return {model:CODE_MODEL_ID,modelLabel:'kaka-code · 编程模型（不可用）',upstreamModel:null,mode:'model-unavailable',modeLabel:'编程模型暂不可用',provider:null,demo:false,unavailable:true,supportsReasoning:false,reasoning:null,gatewayBaseUrl:null,token:null};
     return {
       model: MODEL_ID, modelLabel: 'kaka-local 本地演示模型', upstreamModel: null, mode: 'hermes-local-demo',
       modeLabel: 'Hermes Agent · kaka-local 本地演示模型', provider: 'local', demo: true,
@@ -125,12 +131,13 @@ class HermesRuntime {
   }
 
   _modelMeta() {
-    const { model, modelLabel, upstreamModel, mode, modeLabel, provider, demo, supportsReasoning, reasoning } = this._modelProfile();
-    return { model, modelLabel, upstreamModel, mode, modeLabel, provider, demo, supportsReasoning, reasoning: reasoning ? { ...reasoning } : null };
+    const { model, modelLabel, upstreamModel, mode, modeLabel, provider, demo, supportsReasoning, reasoning,unavailable } = this._modelProfile();
+    return { model, modelLabel, upstreamModel, mode, modeLabel, provider, demo, supportsReasoning, reasoning: reasoning ? { ...reasoning } : null,modelUnavailable:unavailable===true };
   }
 
   // 仅由进程内的已验证模型配置生成，不接收渲染层传入的 YAML。
   _renderConfig(model) {
+    if(model.unavailable)throw Error('编程模型不可用，请主动重新选择。');
     const modelYaml = model.demo ? [
       `  default: "${MODEL_ID}"`,
       '  provider: "custom"',
@@ -214,6 +221,7 @@ class HermesRuntime {
       this.wsOpen = false;
       const py = this._python();
       const model = this._modelProfile();
+      if(model.unavailable)throw Error('编程模型不可用，请主动重新选择。');
       const modelScript = path.join(this.overlayDir, 'hermes_local_model.py');
       const engineEntry = path.join(this.engineRoot, 'hermes_cli', 'web_server.py');
       if (model.demo && !fs.existsSync(modelScript)) throw new Error(`缺少 Hermes 本地模型入口：${modelScript}`);

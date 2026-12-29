@@ -4,7 +4,7 @@ import { guard, hashPassword, publicUser, validNewPassword } from '../auth.js';
 import { ROLE_PERMISSIONS, ACCOUNT_STATUSES, ORG_STATUSES, auditAction } from '../permissions.js';
 import { HttpError, registerCrud, boolInt } from '../crud.js';
 import { payRechargeOrder } from '../billing.js';
-import { publicProviderConfig, saveProviderConfig, saveModelBinding, testProviderConnection, discoverProviderModels, ensureProvider } from '../ai-provider.js';
+import { publicProviderConfig, saveProviderConfig, saveModelBinding, testProviderConnection, discoverProviderModels, ensureProvider, validateCodePrice } from '../ai-provider.js';
 
 export default async function adminRoutes(app, { db }) {
   const admin = guard(db, ['platform_admin'], 'platform.manage');
@@ -198,6 +198,24 @@ export default async function adminRoutes(app, { db }) {
     allowed: ['name', 'provider', 'base_url', 'modality', 'input_price', 'output_price', 'price_per_call', 'currency', 'enabled', 'is_default'],
     filters: ['modality', 'enabled', 'provider'], searchFields: ['name', 'provider'], order: 'id ASC',
     hooks: {
+      beforeCreate(data){
+        if(data.name==='kaka-code')throw new HttpError(400,'编程创作槽由系统管理，请使用独立配置入口','reserved_model');
+      },
+      beforeUpdate(data,req,existing){
+        if(existing.name!=='kaka-code'){
+          if(data.name==='kaka-code')throw new HttpError(400,'编程创作槽名称不可占用','reserved_model');
+          return;
+        }
+        for(const field of ['name','modality','provider','base_url'])if(data[field]!==undefined&&data[field]!==existing[field])throw new HttpError(400,'编程创作槽的真实模型绑定必须通过独立配置入口','reserved_model');
+        if(data.enabled!==undefined){
+          if(![true,false,0,1].includes(data.enabled))throw new HttpError(400,'启用状态不合法','invalid_enabled');
+          if(Boolean(data.enabled)&&!existing.enabled)throw new HttpError(400,'请通过独立配置入口启用编程创作槽','reserved_model');
+        }
+        if(data.is_default!==undefined&&Boolean(data.is_default))throw new HttpError(400,'编程创作槽不能替代旧对话默认模型','reserved_model');
+        if(data.price_per_call!==undefined&&Number(data.price_per_call)!==0)throw new HttpError(400,'编程创作槽按Token积分价格计费','invalid_price');
+        for(const field of ['input_price','output_price'])if(data[field]!==undefined)validateCodePrice(data[field]);
+      },
+      beforeDelete(existing){if(existing.name==='kaka-code')throw new HttpError(409,'编程创作槽不能删除，可在独立配置入口停用','reserved_model');},
       afterUpdate(updated,req) {
         if (updated.is_default) run(db, "UPDATE ai_models SET is_default = 0 WHERE id <> ? AND modality = ?", [updated.id, updated.modality]);
         auditAction(db,req,{action:'ai.model.update',target_type:'model',target_id:updated.id,detail:{enabled:Boolean(updated.enabled),is_default:Boolean(updated.is_default)}});

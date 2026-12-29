@@ -1,0 +1,55 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {codeModelStatus,initialCodeForm,changeCodeProvider,codeCandidateKind,codeCandidateOptions,sharedProviderChange,buildCodeBinding,codeModelRow} from '../src/pages/code-model.js';
+const model={id:5,name:'kaka-code',modality:'code',provider:'deepseek',base_url:'https://api.deepseek.com',upstream_model:null,enabled:0,input_price:2,output_price:3,currency:'CNY'};
+const config={selected_provider:'deepseek',default_model:'kaka-chat',providers:[{provider:'deepseek',label:'DeepSeek',base_url:'https://api.deepseek.com',key_configured:true,enabled:true,model_catalog:[{id:'deepseek-chat',capability:'chat'},{id:'seedream',capability:'image'},{id:'embed-v2',capability:'other'},{id:'ep-known',capability:'chat'}]},{provider:'doubao',label:'豆包',base_url:'https://ark.cn-beijing.volces.com/api/v3',key_configured:false,enabled:false,model_catalog:[{id:'seed-chat',capability:'chat'}]}],independent_models:[{...model,enabled:false,ready:false,key_configured:true,provider_enabled:true}]};
+const chat={id:1,name:'kaka-chat',provider:'deepseek',upstream_model:'deepseek-chat',enabled:1};
+test('separate code status uses authoritative ready and never inherits chat live/default',()=>{
+ assert.equal(codeModelStatus(model,config).label,'未配置 · 已停用');
+ const enabled={...model,upstream_model:'ep-known',enabled:1};
+ assert.notEqual(codeModelStatus(enabled,config).tone,'green');
+ const ready={...config,independent_models:[{...enabled,enabled:true,ready:true,key_configured:true,provider_enabled:false}]};
+ assert.equal(codeModelStatus(enabled,ready).tone,'green');
+ assert.equal(codeModelStatus({...enabled,enabled:0},ready).tone,'gray');
+ assert.equal(codeModelRow([chat],config).name,'kaka-code');
+ assert.equal(codeModelRow([chat],{...config,independent_models:[]}),null);
+});
+test('code candidates only chat and explicit manual confirmation; media, asr and embeddings blocked',()=>{
+ const catalog=config.providers[0].model_catalog;
+ assert.deepEqual(codeCandidateOptions(catalog).map(x=>x.value),['deepseek-chat','ep-known']);
+ assert.equal(codeCandidateKind('ep-known',catalog),'chat');
+ assert.equal(codeCandidateKind('seedream',catalog),'blocked');
+ assert.equal(codeCandidateKind('embed-v2',catalog),'blocked');
+ assert.equal(codeCandidateKind('vendor-asr-v1',[]),'blocked');
+ assert.equal(codeCandidateKind('custom-endpoint',[]),'unknown');
+ const f=initialCodeForm(model,config);
+ assert.equal(f.upstream_model,'');assert.equal(f.enabled,false);assert.equal(f.api_key,'');
+ const next=changeCodeProvider({...f,upstream_model:'ep-known',enabled:true,api_key:'not-kept'},'doubao',config);
+ assert.equal(next.upstream_model,'');assert.equal(next.enabled,false);assert.equal(next.api_key,'');
+});
+test('independent integration sends only code route and atomic pricing, disabled until explicit opt-in',()=>{
+ const f={...initialCodeForm(model,config),upstream_model:'ep-known',input_price:'2.5',output_price:'3.25'};
+ const body=buildCodeBinding({model,config,models:[chat,model],form:f});
+ assert.deepEqual(body,{provider:'deepseek',base_url:'https://api.deepseek.com',upstream_model:'ep-known',enabled:false,input_price:2.5,output_price:3.25,auto_fill:false});
+ assert.equal(buildCodeBinding({model,config,models:[chat],form:{...f,enabled:true}}).enabled,true);
+ assert.throws(()=>buildCodeBinding({model,config,models:[chat],form:{...f,enabled:true,upstream_model:''}}),/模型/);
+ assert.throws(()=>buildCodeBinding({model,config,models:[chat],form:{...f,input_price:-1}}),/单价/);
+ assert.throws(()=>buildCodeBinding({model,config,models:[chat],form:{...f,upstream_model:'seedream',confirmCompatible:true}}),/媒体|对话/);
+ const unknown={...f,upstream_model:'custom-endpoint'};
+ assert.throws(()=>buildCodeBinding({model,config,models:[chat],form:unknown}),/Chat-compatible/);
+ assert.equal(buildCodeBinding({model,config,models:[chat],form:{...unknown,confirmCompatible:true}}).confirm_chat_compatible,true);
+ const bound={...model,upstream_model:'custom-endpoint'};
+ assert.equal(buildCodeBinding({model:bound,config,models:[chat],form:{...unknown,confirmCompatible:false}}).confirm_chat_compatible,undefined);
+});
+test('shared provider edits require explicit acknowledgment, never change legacy bindings or send clear key',()=>{
+ const f={...initialCodeForm(model,config),upstream_model:'ep-known',api_key:'synthetic-only-key'};
+ assert.deepEqual(sharedProviderChange(f,config,[chat,model]).affected,['kaka-chat']);
+ assert.throws(()=>buildCodeBinding({model,config,models:[chat,model],form:f}),/共用连接/);
+ const body=buildCodeBinding({model,config,models:[chat,model],form:{...f,confirmShared:true}});
+ assert.equal(body.confirm_shared_provider_change,true);assert.equal(body.api_key,'synthetic-only-key');
+ for(const field of ['clear_key','is_default','default_model','model_mapping','name','modality'])assert.equal(Object.hasOwn(body,field),false);
+ assert.equal(body.auto_fill,false);
+ assert.throws(()=>buildCodeBinding({model,config,models:[chat],form:{...f,api_key:'',base_url:'https://another.example',confirmShared:true}}),/重新明确填写 API Key/);
+ const stale={...f,api_key:'',confirmShared:false};
+ assert.throws(()=>buildCodeBinding({model,config,models:[],form:stale,serverConflict:true}),/共用连接/);
+});

@@ -161,3 +161,17 @@ export function normalizeModelMapping(value) {
   }
   return out;
 }
+
+/** Code is an application slot using Chat Completions, not an inferred coding-specialist capability. */
+export function chatModelCompatibility(raw) {
+  if(typeof raw==='string')raw={id:raw};
+  const id=String(raw?.id||'').toLowerCase();
+  const task=[raw?.domain,raw?.task_type,raw?.type].map(x=>String(x||'').toLowerCase()).join(' ');
+  const out=outModalities(raw);
+  const classified=classifyModel(raw||{});
+  if(['image','video','audio'].includes(classified)||['image','video','audio'].includes(raw?.capability)
+      ||/(embedding|embed|rerank|moderation|(^|[-_ /])asr([-_ /]|$))/i.test(id+' '+task)
+      ||(out.length&&!out.some(x=>x==='text'||x==='string')))return 'incompatible';
+  if(classified==='chat'||raw?.capability==='chat'||out.includes('text')||out.includes('string'))return 'compatible';
+  return 'unknown';
+}

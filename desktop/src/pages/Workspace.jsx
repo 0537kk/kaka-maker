@@ -100,14 +100,17 @@ export default function Workspace({ user, session, access, notify, engine, onMod
   const projectFiles = project?.files || [];
   const modelOptions = Array.isArray(engine?.models) && engine.models.length ? engine.models : [{ id: 'kaka-local', label: 'kaka-local · 本地离线演示', provider: 'local', demo: true, description: '本地离线规则演示模型：不联网、不调用 DeepSeek、不消耗外部 API' }];
   const activeModelId = engine?.model || 'kaka-local';
-  const activeModel = modelOptions.find((m) => m.id === activeModelId) || modelOptions[0];
-  const activeIsDemo = activeModel.demo || activeModel.provider === 'local';
-  const modelShort = activeIsDemo ? 'kaka-local' : (activeModel.upstream_model || activeModelId);
+  const matchedActive=modelOptions.find(m=>m.id===activeModelId);
+  const activeModelUnavailable=engine?.modelUnavailable===true||activeModelId==='kaka-code'&&!matchedActive;
+  const unavailableMessage=engine?.modelError||'编程模型 kaka-code 当前不可用，请刷新或主动重新选择模型。';
+  const activeModel=matchedActive||(activeModelUnavailable?{id:activeModelId,provider:engine?.provider,upstream_model:engine?.upstreamModel,named:true}:modelOptions[0]);
+  const activeIsDemo = !activeModelUnavailable&&(activeModel.demo || activeModel.provider === 'local');
+  const modelShort = activeModelUnavailable?'kaka-code（不可用）':activeIsDemo?'kaka-local':activeModelId==='kaka-code'?`kaka-code · ${activeModel.upstream_model||'编程模型'}`:(activeModel.upstream_model||activeModelId);
   const activeProviderLabel = activeIsDemo ? '本地演示' : (PROVIDER_LABELS[activeModel.provider || engine?.provider] || '云端');
-  const modelFooter = activeIsDemo ? 'kaka-local 本地演示模型 · 不联网，不调用外部 API' : `${modelShort} · 经咔咔云端网关调用，按${activeModel.provider === 'doubao' ? '用量' : 'token'}结算机构积分`;
+  const modelFooter = activeModelUnavailable?`${unavailableMessage} 不会自动切换模型。`:activeIsDemo ? 'kaka-local 本地演示模型 · 不联网，不调用外部 API' : `${modelShort} · 经咔咔云端网关调用 ${activeProviderLabel}，按${activeModel.provider === 'doubao' ? '用量' : 'token'}结算机构积分`;
   const mediaReady = Boolean(access.ai && mediaModel && Number(mediaModel.enabled)===1 && mediaModel.provider === 'doubao' && mediaModel.upstream_model);
   // 只有 DeepSeek 的思考控制会下发到模型；豆包等其他供应商固定关闭思考选项。
-  const activeSupportsReasoning = !activeIsDemo && activeModel.provider === 'deepseek' && activeModel.supportsReasoning === true;
+  const activeSupportsReasoning = !activeModelUnavailable&&!activeIsDemo && activeModel.provider === 'deepseek' && activeModel.supportsReasoning === true;
   const offeredEfforts = activeSupportsReasoning
     ? REASONING_EFFORTS.filter((e) => (activeModel.reasoningEfforts || []).includes(e.id))
     : [];
@@ -118,7 +121,8 @@ export default function Workspace({ user, session, access, notify, engine, onMod
   const modelBusy = switchingModel || reasoningSaving || refreshingModels;
   const catalogQuery = modelQuery.trim().toLowerCase();
   const matchedModels = modelOptions.filter((m) => !catalogQuery || [m.id, m.label, m.upstream_model, m.description].some((v) => String(v || '').toLowerCase().includes(catalogQuery)));
-  const deepSeekModels = matchedModels.filter((m) => !(m.demo || m.provider === 'local'));
+  const cloudModels=matchedModels.filter(m=>!(m.demo||m.provider==='local'));
+  const cloudProviders=[...new Set(cloudModels.map(m=>m.provider))];
   const localModels = matchedModels.filter((m) => m.demo || m.provider === 'local');
   const activeEditorPath = selectedFile && isTextFilePath(selectedFile) && projectFiles.some((f) => f.path === selectedFile)
     ? selectedFile
@@ -428,12 +432,12 @@ export default function Workspace({ user, session, access, notify, engine, onMod
 
   async function switchModel(modelId) {
     if(!access.ai){notify('当前账号没有 AI 创作权限，请联系机构管理员。','error');return;}
-    if (modelId === activeModelId || switchingModel) { setModelOpen(false); return; }
+    if ((modelId === activeModelId&&!activeModelUnavailable) || switchingModel) { setModelOpen(false); return; }
     if (runningRef.current) { notify('阿飞正在创作作品，请等它完成或先停止，再切换模型。', 'info'); return; }
     setSwitchingModel(true);
     try {
       const res = await k.engine.setModel({ modelId });
-      if (!res?.ok) { notify(res?.error || '切换模型失败，请稍后重试。', 'error'); return; }
+      if (!res?.ok) { if(res?.status?.models)onModelChange?.(res.status);notify(res?.error || '切换模型失败，请稍后重试。', 'error'); return; }
       setModelOpen(false);
       notify(`已切换到 ${res.modelLabel || modelId}，Hermes 正在重新连接…`, 'success');
       try { const s = await k.engine.status(); if (s) onModelChange?.(s); } catch { /* 状态轮询会继续更新 */ }
@@ -449,7 +453,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
     setReasoningSaving(true);
     try {
       const res = await k.engine.setReasoning(next);
-      if (!res?.ok) { notify(res?.error || '思考设置保存失败，请稍后重试。', 'error'); return; }
+      if (!res?.ok) {if(res?.status?.models)onModelChange?.(res.status);notify(res?.error || '思考设置保存失败，请稍后重试。', 'error');return;}
       onModelChange?.((prev) => ({ ...(prev || {}), supportsReasoning: true, reasoning: res.reasoning || next }));
       try { const s = await k.engine.status(); if (s) onModelChange?.(s); } catch { /* 状态轮询会继续更新 */ }
       notify(next.thinking ? `思考已开启 · 推理强度：${REASONING_LABEL[next.effort]}` : '思考已关闭，模型将直接回答', 'success');
@@ -465,7 +469,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
       const res = await k.engine.refreshModels();
       if (!res?.ok) { notify(res?.error || '刷新模型失败，请稍后重试。', 'error'); return; }
       if (res.status) onModelChange?.(res.status);
-      notify(`已刷新模型列表，共 ${res.status?.models?.length || 0} 个可用模型`, 'success');
+      notify(res.status?.modelUnavailable?(res.status.modelError||'所选模型不可用，请主动重新选择。'):`已刷新模型列表，共 ${res.status?.models?.length || 0} 个可用模型`,res.status?.modelUnavailable?'info':'success');
     } catch (e) { notify('刷新模型失败：' + (e.message || '本机引擎没有响应'), 'error'); }
     finally { setRefreshingModels(false); }
   }
@@ -686,6 +690,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
 
   async function send(instructionArg) {
     if(!access.ai){notify('当前账号没有 AI 创作权限，请联系机构管理员。','error');return;}
+    if(activeModelUnavailable){notify(unavailableMessage,'error');setModelOpen(true);return;}
     const text = (typeof instructionArg === 'string' ? instructionArg : draft).trim();
     if (!text) return;
     if (runningRef.current) { notify('阿飞正在认真创作中，可以点「停止」或者等一等哦', 'info'); return; }
@@ -707,6 +712,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
       const msg = res?.error || 'Hermes 引擎暂时不可用，请稍后再试。';
       runningRef.current = null; setRunning(null); setStatusText(''); setToolInfo(null);
       commitAssistant(pid, `⚠️ 哎呀，阿飞现在开不了工：${msg}`, { error: true, modelLabel: run.modelLabel || modelShort });
+      if(res?.code==='model_unavailable'){if(res.status?.models)onModelChange?.(res.status);setDraft(text);setModelOpen(true);}
       if(cur.meta.classroom&&['meeting_unavailable','meeting_ended','meeting_cap_reached','meeting_usage_unknown','not_in_class','not_joined','invalid_classroom'].includes(res?.code))setDraft(text);
       notify(msg, 'error'); return;
     }
@@ -914,7 +920,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
                   <Mascot size={168} mood="happy" />
                   <h1>准备好创作了吗？</h1>
                   <p className="km-welcome-tip">可以试试：{GREETING_PROMPTS.map((it, i) => (
-                    <React.Fragment key={it.text}><button type="button" className="km-inline-suggest" disabled={!access.ai} onClick={() => send(it.prompt)}>{`「${it.text}」`}</button>{i < GREETING_PROMPTS.length - 1 ? '、' : '。'}</React.Fragment>
+                    <React.Fragment key={it.text}><button type="button" className="km-inline-suggest" disabled={!access.ai||activeModelUnavailable} onClick={() => send(it.prompt)}>{`「${it.text}」`}</button>{i < GREETING_PROMPTS.length - 1 ? '、' : '。'}</React.Fragment>
                   ))}</p>
                   <div className="km-welcome-badges"><span><i className="km-dot green" />Hermes Agent 已就绪</span><span>·</span><span>作品只保存在这台电脑</span></div>
                 </div>
@@ -965,16 +971,19 @@ export default function Workspace({ user, session, access, notify, engine, onMod
                             <input type="search" value={modelQuery} onChange={(e) => setModelQuery(e.target.value)} placeholder="搜索模型" aria-label="搜索模型" autoFocus />
                           </div>
                           <div className="km-model-list" role="listbox" aria-label="可用模型">
-                            {deepSeekModels.length > 0 && <div className="km-model-provider">{PROVIDER_LABELS[deepSeekModels[0]?.provider] || '云端'}</div>}
-                            {deepSeekModels.map((m) => {
-                              const selected = m.id === activeModelId;
-                              const rowName = m.upstream_model || m.id;
-                              return <button type="button" key={m.id} role="option" aria-selected={selected} title={m.description || m.label}
-                                className={`km-model-option ${selected ? 'active' : ''}`} disabled={runningHere || modelBusy} onClick={() => switchModel(m.id)}>
-                                <b>{rowName}</b>
-                                {selected && thinkingEnabled && <span className="km-model-effort">· {REASONING_LABEL[currentEffort]}</span>}
-                              </button>;
-                            })}
+                            {activeModelUnavailable&&<div className="km-model-empty" role="alert">{unavailableMessage}</div>}
+                            {cloudProviders.map(provider=><React.Fragment key={provider}>
+                              <div className="km-model-provider">{PROVIDER_LABELS[provider]||'云端'}</div>
+                              {cloudModels.filter(m=>m.provider===provider).map(m=>{
+                                const selected=m.id===activeModelId&&!activeModelUnavailable;
+                                const rowName=m.id==='kaka-code'?`kaka-code · ${m.upstream_model||'编程模型'}`:(m.upstream_model||m.id);
+                                return <button type="button" key={m.id} role="option" aria-selected={selected} title={m.description||m.label}
+                                  className={`km-model-option ${selected?'active':''}`} disabled={runningHere||modelBusy} onClick={()=>switchModel(m.id)}>
+                                  <b>{rowName}</b>
+                                  {selected&&thinkingEnabled&&<span className="km-model-effort">· {REASONING_LABEL[currentEffort]}</span>}
+                                </button>;
+                              })}
+                            </React.Fragment>)}
                             {localModels.length > 0 && <div className="km-model-provider">LOCAL</div>}
                             {localModels.map((m) => {
                               const selected = m.id === activeModelId;
@@ -1009,12 +1018,12 @@ export default function Workspace({ user, session, access, notify, engine, onMod
                               </button>;
                             })}
                           </div>
-                          {!activeSupportsReasoning && <div className="km-reasoning-unavailable">{activeIsDemo ? '本地演示模型不提供思考设置' : '当前模型不提供思考设置'}</div>}
+                          {!activeSupportsReasoning && <div className="km-reasoning-unavailable">{activeModelUnavailable?'编程模型不可用，请重新选择':activeIsDemo ? '本地演示模型不提供思考设置' : '当前模型不提供思考设置'}</div>}
                           {activeSupportsReasoning && !thinkingEnabled && <div className="km-reasoning-unavailable">开启思考后，可选择推理强度</div>}
                         </div>
                       </div>
                       <div className="km-model-source">
-                        {activeIsDemo ? '本地离线演示：kaka-local 不联网、不调用外部 API。' : `由咔咔云端网关调用 ${activeProviderLabel}；API Key 仅保存在云端。${activeSupportsReasoning ? '修改模型或思考设置会重启本地网关。' : '切换模型会重启本地网关，当前模型不提供思考设置。'}`}{engine?.modelCatalogError ? ` ${engine.modelCatalogError}` : ''}
+                        {activeModelUnavailable?unavailableMessage:activeIsDemo ? '本地离线演示：kaka-local 不联网、不调用外部 API。' : `由咔咔云端网关调用 ${activeProviderLabel}；API Key 仅保存在云端。${activeSupportsReasoning ? '修改模型或思考设置会重启本地网关。' : '切换模型会重启本地网关，当前模型不提供思考设置。'}`}{engine?.modelCatalogError ? ` ${engine.modelCatalogError}` : ''}
                       </div>
                     </div>
                   )}
@@ -1026,17 +1035,17 @@ export default function Workspace({ user, session, access, notify, engine, onMod
                     <button type="button" className="km-plus-btn" title="灵感模板" aria-label="灵感模板" onClick={() => { setPlusOpen((v) => !v); setModelOpen(false); }}><Icon name="plus" size={17} /></button>
                     <span className="km-input-hint">{runningHere ? '阿飞正在用 Hermes 处理…' : 'Enter 发送 · Shift + Enter 换行'}</span>
                     <div className="km-composer-right">
-                      <button type="button" className="km-model-btn" aria-label="选择模型" aria-haspopup="dialog" aria-expanded={modelOpen} disabled={runningHere || modelBusy} title={runningHere ? '创作进行中，暂时不能切换模型' : '选择模型与思考设置'} onClick={() => { setModelOpen((v) => !v); setModelQuery(''); setPlusOpen(false); }}><span className={`km-model-dot ${activeIsDemo ? '' : 'is-real'}`} />{switchingModel ? '正在切换…' : modelShort}<Icon name="chevronDown" size={13} /></button>
+                      <button type="button" className="km-model-btn" aria-label="选择模型" aria-haspopup="dialog" aria-expanded={modelOpen} disabled={runningHere || modelBusy} title={runningHere ? '创作进行中，暂时不能切换模型' : '选择模型与思考设置'} onClick={() => { setModelOpen((v) => !v); setModelQuery(''); setPlusOpen(false); }}><span className={`km-model-dot ${activeIsDemo||activeModelUnavailable ? '' : 'is-real'}`} />{switchingModel ? '正在切换…' : modelShort}<Icon name="chevronDown" size={13} /></button>
                       <button type="button" className="km-tool-icon" title="语音输入（演示环境未接入）" aria-label="语音输入" onClick={() => notify('本地演示环境还没有接入语音识别，先用文字告诉我吧。', 'info')}><Icon name="mic" size={16} /></button>
                       {runningHere ? (
                         <button type="button" className="km-send-btn stop" title="停止生成" aria-label="停止生成" onClick={() => stopActive(false)}><Icon name="stop" size={12} fill="currentColor" /></button>
                       ) : (
-                        <button type="button" className="km-send-btn" title="发送" aria-label="发送" disabled={!draft.trim()} onClick={() => send()}><Icon name="send" size={16} /></button>
+                        <button type="button" className="km-send-btn" title="发送" aria-label="发送" disabled={!draft.trim()||activeModelUnavailable} onClick={() => send()}><Icon name="send" size={16} /></button>
                       )}
                     </div>
                   </div>
                 </div>
-                <div className="km-composer-foot"><span><i className="km-dot green" />由 Hermes Agent 驱动</span><span>·</span><span>{modelFooter}</span></div>
+                <div className="km-composer-foot"><span>{activeModelUnavailable?<Icon name="alert" size={13}/>:<i className="km-dot green" />}{activeModelUnavailable?'所选模型不可用':'由 Hermes Agent 驱动'}</span><span>·</span><span>{modelFooter}</span></div>
               </div>:<div className="km-permission-note"><p className="km-input-hint">当前账号未开通 AI 创作权限。可继续编辑和预览本机作品，请联系机构管理员。</p></div>}
             </div>
           ) : stage === 'preview' ? (

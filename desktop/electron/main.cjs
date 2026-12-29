@@ -12,6 +12,7 @@ const { decodeMediaDataUrl, downloadMediaUrl, saveMediaAsset } = require('./medi
 const { capabilitiesFromMe, identityValid, desktopAllowed, sessionFailure } = require('./session-policy.cjs');
 const {accountStorage,safeAccountPath,assertCleanTree,anonymousRuntime,legacyProjectsPresent}=require('./account-storage.cjs');
 const {classroomSource,classroomFromContext,checkClassroomContext,meetingGatewayPath}=require('./classroom-project.cjs');
+const {CODE_MODEL_ID,CODE_GATEWAY,CODE_MEETING_TEMPLATE,validUpstreamModelId,namedGatewayPath}=require('./named-model.cjs');
 
 const APP_ROOT = path.join(__dirname, '..');
 const RENDERER_DIST = path.join(APP_ROOT, 'dist');
@@ -43,6 +44,9 @@ let pipelinePromise = null;
 let pipelineGeneration = 0;
 let cloudModelCatalog = { mode: 'demo', source: 'local', default_model: 'kaka-local', models: [], allow_demo_fallback: true, provider_configured: false, upstream_model: null, error: null };
 let preferredModelId = null;
+let namedSelectionRequired=false; // 已选编程模型失效后，恢复也须由本人重新选择。
+let modelSelectionOperation=null;
+let catalogRefreshSequence=0;
 let reasoningPreferences = {};
 let appliedModelSignature = null;
 let runtimeMeetingId=null; // 全部真实模型续轮使用检查过的课堂路径，下一次个人创作先恢复默认路径。
@@ -277,7 +281,7 @@ function clearSession() {
   runtimeMeetingId=null;engineStartOperation=null;
   session = { token: null, user: null, org: null };
   cloudModelCatalog = localModelCatalog('signed-out');
-  preferredModelId = null;
+  preferredModelId = null;namedSelectionRequired=false;modelSelectionOperation=null;refreshingModels=false;catalogRefreshSequence++;
   reasoningPreferences = {};
   try { fs.rmSync(sessionFile(), { force: true }); } catch { /* ignore */ }
 }
@@ -387,7 +391,7 @@ const REASONING_EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh'];
 const DEFAULT_REASONING = Object.freeze({ thinking: true, effort: 'low' });
 const REAL_PROVIDER_LABELS = Object.freeze({ deepseek: 'DeepSeek', doubao: '豆包' });
 const isRealProviderMode = (mode) => typeof mode === 'string' && Object.prototype.hasOwnProperty.call(REAL_PROVIDER_LABELS, mode);
-const realModelLabel = (cfg) => isRealProviderMode(cfg?.mode) ? `${REAL_PROVIDER_LABELS[cfg.mode]} · ${cfg.upstreamModel || cfg.id}` : 'kaka-local 本地演示模型';
+const realModelLabel = (cfg) => cfg?.unavailable?'kaka-code · 编程模型（不可用）':isRealProviderMode(cfg?.mode) ? `${REAL_PROVIDER_LABELS[cfg.mode]} · ${cfg.upstreamModel || cfg.id}` : 'kaka-local 本地演示模型';
 const LOCAL_MODEL_OPTION = Object.freeze({
   id: 'kaka-local', label: 'kaka-local · 本地离线演示', provider: 'local', demo: true,
   supportsReasoning: false, reasoningEfforts: [],
@@ -407,8 +411,24 @@ function cleanModelText(value, fallback, max = 100) {
   return text || fallback;
 }
 
+function normalizeNamedModels(raw){
+  if(!Array.isArray(raw?.named_models))return [];
+  const item=raw.named_models.find(m=>m&&m.id===CODE_MODEL_ID);
+  if(!item||item.modality!=='code'||item.demo!==false||!isRealProviderMode(item.provider)||!validUpstreamModelId(item.upstream_model)||item.gateway_path!==CODE_GATEWAY||item.meeting_gateway_path!==CODE_MEETING_TEMPLATE)return [];
+  const providerLabel=REAL_PROVIDER_LABELS[item.provider];
+  const supportsReasoning=item.provider==='deepseek'&&item.supports_thinking===true;
+  const offered=Array.isArray(item.reasoning_efforts)?item.reasoning_efforts.filter(x=>REASONING_EFFORTS.includes(x)):[];
+  return [{id:CODE_MODEL_ID,modality:'code',named:true,provider:item.provider,demo:false,upstream_model:item.upstream_model,
+    gateway_path:item.gateway_path,meeting_gateway_path:item.meeting_gateway_path,
+    label:cleanModelText(item.label,`kaka-code · ${providerLabel} ${item.upstream_model}`,100),
+    description:cleanModelText(item.description,'独立编程模型 · 云端代理按用量计费',160),supportsReasoning,
+    reasoningEfforts:supportsReasoning?(offered.length?[...new Set(offered)]:[...REASONING_EFFORTS]):[]}];
+}
 function normalizeCloudModelCatalog(raw, source = 'cloud') {
-  if (!raw || typeof raw !== 'object' || !isRealProviderMode(raw.mode)) return localModelCatalog(source);
+  if (!raw || typeof raw !== 'object')return localModelCatalog(source);
+  const named=(raw.mode==='demo'||isRealProviderMode(raw.mode))?normalizeNamedModels(raw):[];
+  const local=()=>{const c=localModelCatalog(source);return {...c,models:[...c.models,...named]};};
+  if (!isRealProviderMode(raw.mode)) return local();
   const provider = raw.mode;
   const providerLabel = REAL_PROVIDER_LABELS[provider];
   const rawModels = Array.isArray(raw.models) ? raw.models.slice(0, 16) : [];
@@ -416,9 +436,9 @@ function normalizeCloudModelCatalog(raw, source = 'cloud') {
   for (const item of rawModels) {
     if (!item || typeof item !== 'object' || item.demo === true || item.provider !== provider) continue;
     const id = String(item.id || '');
-    if (!MODEL_ID_RE.test(id) || real.some(m => m.id === id)) continue;
+    if (!MODEL_ID_RE.test(id) || id===CODE_MODEL_ID || real.some(m => m.id === id)) continue;
     const candidateUpstream = String(item.upstream_model || raw.upstream_model || '').trim();
-    const upstream = MODEL_ID_RE.test(candidateUpstream) ? candidateUpstream : (provider === 'deepseek' ? 'deepseek-chat' : '');
+    const upstream = validUpstreamModelId(candidateUpstream) ? candidateUpstream : (provider === 'deepseek' ? 'deepseek-chat' : '');
     if (!upstream) continue;
     const label = cleanModelText(item.label, `${providerLabel} · ${upstream}`, 70);
     const supportsReasoning = provider === 'deepseek' && item.supports_thinking === true;
@@ -432,9 +452,9 @@ function normalizeCloudModelCatalog(raw, source = 'cloud') {
       description: cleanModelText(item.description, `${providerLabel} 真实模型（${upstream}）· 云端代理转发 · 按指令用量结算机构积分`),
     });
   }
-  if (!real.length) return localModelCatalog(source);
+  if (!real.length) return local();
   const allowDemo = raw.allow_demo_fallback === true;
-  const models = allowDemo ? [...real, { ...LOCAL_MODEL_OPTION }] : real;
+  const models = [...real,...(allowDemo?[{...LOCAL_MODEL_OPTION}]:[]),...named];
   const requestedDefault = String(raw.default_model || '');
   const defaultModel = real.some(m => m.id === requestedDefault) ? requestedDefault : real[0].id;
   const gatewayPath = typeof raw.gateway_path === 'string' && /^\/api\/[A-Za-z0-9_\-/]{1,120}$/.test(raw.gateway_path) && !raw.gateway_path.includes('..')
@@ -448,9 +468,12 @@ function normalizeCloudModelCatalog(raw, source = 'cloud') {
 
 function modelPreferenceFile(){if(!activeAccount)throw new Error('无当前账号目录');return projectPath(path.join(activeAccount.root,'model-preference.json'));}
 function loadPreferredModel() {
+  namedSelectionRequired=false;
   try {
     const obj = JSON.parse(fs.readFileSync(modelPreferenceFile(), 'utf8'));
-    const id = obj && obj.byUser && session.user ? obj.byUser[String(session.user.id)] : null;
+    const key=session.user?String(session.user.id):null;
+    const id=key?obj?.byUser?.[key]:null;
+    namedSelectionRequired=id===CODE_MODEL_ID&&obj?.codeSelectionRequired?.[key]===true;
     return typeof id === 'string' && MODEL_ID_RE.test(id) ? id : null;
   } catch { return null; }
 }
@@ -460,8 +483,10 @@ function savePreferredModel(id) {
     let obj = {};
     try { obj = JSON.parse(fs.readFileSync(modelPreferenceFile(), 'utf8')) || {}; } catch { /* first write */ }
     const byUser = obj.byUser && typeof obj.byUser === 'object' ? { ...obj.byUser } : {};
-    byUser[String(session.user.id)] = id;
-    atomicWrite(modelPreferenceFile(), JSON.stringify({ byUser }, null, 2));
+    const key=String(session.user.id);byUser[key]=id;
+    const codeSelectionRequired=obj.codeSelectionRequired&&typeof obj.codeSelectionRequired==='object'?{...obj.codeSelectionRequired}:{};
+    codeSelectionRequired[key]=id===CODE_MODEL_ID&&namedSelectionRequired;
+    atomicWrite(modelPreferenceFile(), JSON.stringify({ byUser,codeSelectionRequired }, null, 2));
   } catch { /* 偏好保存失败不影响当前选择 */ }
 }
 
@@ -479,7 +504,7 @@ function loadReasoningPreferences() {
     const result = {};
     if (raw && typeof raw === 'object') {
       for (const [model, pref] of Object.entries(raw)) {
-        if (MODEL_ID_RE.test(model)) result[model] = normalizeReasoningPreference(pref);
+        if (validUpstreamModelId(model)) result[model] = normalizeReasoningPreference(pref);
       }
     }
     return result;
@@ -507,36 +532,57 @@ function demoModelConfig() {
   };
 }
 
+function unavailableCodeConfig(){
+  const item=cloudModelCatalog.models.find(x=>x.named&&x.id===CODE_MODEL_ID);
+  const error=cloudModelCatalog.error?'无法确认编程模型 kaka-code 的最新配置，请刷新并主动选择模型。':item?'编程模型 kaka-code 已恢复可选，请主动重新选择后使用。':'编程模型 kaka-code 未配置或已停用，请主动选择其他模型。';
+  return {mode:'model-unavailable',provider:item?.provider||null,id:CODE_MODEL_ID,label:'kaka-code · 编程模型（不可用）',upstreamModel:item?.upstream_model||null,supportsReasoning:false,reasoning:null,gatewayBaseUrl:null,token:null,named:true,unavailable:true,error};
+}
+function markCodeSelectionRequired(){
+  if(preferredModelId!==CODE_MODEL_ID||namedSelectionRequired)return;
+  namedSelectionRequired=true;savePreferredModel(CODE_MODEL_ID);
+}
 function effectiveModelConfig() {
-  if (!isRealProviderMode(cloudModelCatalog.mode) || !signedIn('ai.use')) return demoModelConfig();
-  const wanted = preferredModelId || cloudModelCatalog.default_model;
-  let opt = cloudModelCatalog.models.find(m => m.id === wanted);
-  if (!opt || (opt.demo && !cloudModelCatalog.allow_demo_fallback)) opt = cloudModelCatalog.models.find(m => !m.demo) || cloudModelCatalog.models[0];
-  if (!opt || opt.demo) return demoModelConfig();
-  const provider = cloudModelCatalog.mode;
-  const upstreamModel = opt.upstream_model || cloudModelCatalog.upstream_model;
-  if (!upstreamModel) return demoModelConfig();
-  const supportsReasoning = provider === 'deepseek' && opt.supportsReasoning === true;
-  return {
-    mode: provider, provider, id: opt.id, label: opt.label, upstreamModel,
-    supportsReasoning, reasoning: supportsReasoning ? activeReasoningPreference(upstreamModel) : null,
-    gatewayBaseUrl: `${API_BASE}${runtimeMeetingId===null?(cloudModelCatalog.gateway_path || '/api/org/ai/hermes/v1'):meetingGatewayPath(runtimeMeetingId)}`, token: session.token,
-  };
+  if(!signedIn('ai.use'))return demoModelConfig();
+  const wanted=preferredModelId||cloudModelCatalog.default_model;
+  let opt;
+  if(wanted===CODE_MODEL_ID){
+    opt=cloudModelCatalog.models.find(m=>m.named&&m.id===CODE_MODEL_ID);
+    if(!opt||namedSelectionRequired||cloudModelCatalog.source!=='cloud'||cloudModelCatalog.error)return unavailableCodeConfig();
+  }else{
+    // Legacy fallback is deliberately restricted to legacy choices; never
+    // auto-select the independently billable code slot as a global default.
+    if(!isRealProviderMode(cloudModelCatalog.mode))return demoModelConfig();
+    const legacy=cloudModelCatalog.models.filter(m=>!m.named&&m.id!==CODE_MODEL_ID);
+    opt=legacy.find(m=>m.id===wanted);
+    if(!opt||(opt.demo&&!cloudModelCatalog.allow_demo_fallback))opt=legacy.find(m=>!m.demo)||legacy[0];
+    if(!opt||opt.demo)return demoModelConfig();
+  }
+  const provider=opt.named?opt.provider:cloudModelCatalog.mode;
+  const upstreamModel=opt.upstream_model||cloudModelCatalog.upstream_model;
+  if(!upstreamModel)return opt.named?unavailableCodeConfig():demoModelConfig();
+  const supportsReasoning=provider==='deepseek'&&opt.supportsReasoning===true;
+  let gateway;
+  if(opt.named)gateway=runtimeMeetingId===null?opt.gateway_path:namedGatewayPath(opt.id,runtimeMeetingId);
+  else gateway=runtimeMeetingId===null?(cloudModelCatalog.gateway_path||'/api/org/ai/hermes/v1'):meetingGatewayPath(runtimeMeetingId);
+  return {mode:provider,provider,id:opt.id,label:opt.label,upstreamModel,named:opt.named===true,
+    supportsReasoning,reasoning:supportsReasoning?activeReasoningPreference(upstreamModel):null,
+    gatewayBaseUrl:API_BASE+gateway,token:session.token};
 }
 
 function modelDisplayMeta(cfg) {
+  if(cfg.unavailable)return {model:cfg.id,modelLabel:cfg.label,upstreamModel:cfg.upstreamModel,mode:cfg.mode,modeLabel:'编程模型暂不可用',provider:cfg.provider,demo:false,routing:'unavailable',modelUnavailable:true,modelError:cfg.error,supportsReasoning:false,reasoning:null};
   if (isRealProviderMode(cfg.mode)) {
     const supportsReasoning = cfg.mode === 'deepseek' && cfg.supportsReasoning === true;
     const providerLabel = REAL_PROVIDER_LABELS[cfg.mode];
     return {
       model: cfg.id, modelLabel: `${providerLabel} · ${cfg.upstreamModel}`, upstreamModel: cfg.upstreamModel, mode: cfg.mode,
-      modeLabel: `Hermes Agent · ${providerLabel} ${cfg.upstreamModel}`, provider: cfg.mode, demo: false, routing: 'cloud-proxy',
+      modeLabel: `Hermes Agent · ${providerLabel} ${cfg.upstreamModel}`, provider: cfg.mode, demo: false, routing: 'cloud-proxy',modelUnavailable:false,modelError:null,
       supportsReasoning, reasoning: supportsReasoning ? normalizeReasoningPreference(cfg.reasoning) : null,
     };
   }
   return {
     model: 'kaka-local', modelLabel: 'kaka-local 本地演示模型', upstreamModel: null, mode: 'hermes-local-demo',
-    modeLabel: 'Hermes Agent · kaka-local 本地演示模型', provider: 'local', demo: true, routing: 'local-builtin',
+    modeLabel: 'Hermes Agent · kaka-local 本地演示模型', provider: 'local', demo: true, routing: 'local-builtin',modelUnavailable:false,modelError:null,
     supportsReasoning: false, reasoning: null,
   };
 }
@@ -544,8 +590,8 @@ function modelDisplayMeta(cfg) {
 function publicModelCatalog() {
   const c = cloudModelCatalog;
   return {
-    models: c.models.map(m => ({
-      id: m.id, label: m.label, provider: m.provider, demo: !!m.demo, upstream_model: m.upstream_model || null,
+    models: c.models.filter(m=>!m.named||!c.error).map(m => ({
+      id: m.id, label: m.label, provider: m.provider, demo: !!m.demo, upstream_model: m.upstream_model || null,named:m.named===true,modality:m.modality||'chat',
       supportsReasoning: m.supportsReasoning === true, reasoningEfforts: m.supportsReasoning ? [...(m.reasoningEfforts || [])] : [],
       description: m.description,
     })),
@@ -563,14 +609,14 @@ function decorateEngineStatus(s) {
 
 function runtimeSignature(cfg) {
   const tokenFingerprint = cfg.token ? crypto.createHash('sha256').update(String(cfg.token)).digest('hex').slice(0, 16) : null;
-  return JSON.stringify({ mode: cfg.mode, provider: cfg.provider, id: cfg.id, upstreamModel: cfg.upstreamModel, supportsReasoning: cfg.supportsReasoning === true, reasoning: cfg.reasoning || null, gatewayBaseUrl: cfg.gatewayBaseUrl, tokenFingerprint });
+  return JSON.stringify({ mode: cfg.mode, provider: cfg.provider, id: cfg.id, unavailable:cfg.unavailable===true,upstreamModel: cfg.upstreamModel, supportsReasoning: cfg.supportsReasoning === true, reasoning: cfg.reasoning || null, gatewayBaseUrl: cfg.gatewayBaseUrl, tokenFingerprint });
 }
 
 async function refreshCloudModelCatalog() {
   if (!signedIn('ai.use')) { cloudModelCatalog = localModelCatalog('signed-out'); return cloudModelCatalog; }
-  const requestedToken=session.token,epoch=sessionEpoch;
+  const requestedToken=session.token,epoch=sessionEpoch,seq=++catalogRefreshSequence;
   const r = await cloudFetch('GET', '/api/org/ai/runtime-config', undefined, 3500);
-  if (epoch!==sessionEpoch || requestedToken!==session.token || !signedIn('ai.use')) return cloudModelCatalog;
+  if (epoch!==sessionEpoch || requestedToken!==session.token || seq!==catalogRefreshSequence || !signedIn('ai.use')) return cloudModelCatalog;
   if (r.ok && r.data && r.data.data) {
     cloudModelCatalog = normalizeCloudModelCatalog(r.data.data, 'cloud');
   } else {
@@ -579,6 +625,7 @@ async function refreshCloudModelCatalog() {
     if (cloudModelCatalog.source==='cloud') cloudModelCatalog={...cloudModelCatalog,error:message};
     else cloudModelCatalog=localModelCatalog('unavailable',message);
   }
+  if(preferredModelId===CODE_MODEL_ID&&(cloudModelCatalog.error||!cloudModelCatalog.models.some(m=>m.named&&m.id===CODE_MODEL_ID)))markCodeSelectionRequired();
   return cloudModelCatalog;
 }
 
@@ -619,6 +666,8 @@ function bootstrapForPackage() {
 }
 
 function currentEngineStatus() {
+  const cfg=effectiveModelConfig();
+  if(cfg.unavailable)return {...modelDisplayMeta(cfg),...publicModelCatalog(),state:'idle',stage:cfg.error,error:cfg.error,ready:false,version:'0.18.21',active:null,bootstrap:null};
   const bootstrap = bootstrapRuntime ? bootstrapRuntime.status() : null;
   if (hermesRuntime) {
     const s = hermesRuntime.status();
@@ -647,6 +696,13 @@ function initRuntimePipeline() {
   const emitCurrent=evt=>{if(generation===pipelineGeneration&&epoch===sessionEpoch&&!shuttingDown)emitEngine(evt);};
   pipelinePromise = (async () => {
     try {
+      const initialConfig=effectiveModelConfig();
+      if(initialConfig.unavailable){
+        appliedModelSignature=runtimeSignature(initialConfig);
+        emitCurrent({type:'gateway',state:'idle',stage:initialConfig.error,error:initialConfig.error,version:'0.18.21',...modelDisplayMeta(initialConfig)});
+        await Promise.resolve(); // allow pipelinePromise to be assigned before finally clears it
+        return;
+      }
       const devDirect = !app.isPackaged && process.env.KAKA_FORCE_BOOTSTRAP !== '1';
       const runtimeHome=runtimeUserData();
       if (devDirect) {
@@ -668,6 +724,7 @@ function initRuntimePipeline() {
       activeRuntimeEnv = result.env;
       const modelConfig = effectiveModelConfig();
       appliedModelSignature = runtimeSignature(modelConfig);
+      if(modelConfig.unavailable){emitCurrent({type:'gateway',state:'idle',stage:modelConfig.error,error:modelConfig.error,version:'0.18.21',...modelDisplayMeta(modelConfig)});return;}
       hermesRuntime = new HermesRuntime({
         app, engineRoot: result.env.engineRoot, overlayDir: path.join(result.env.engineRoot, 'kaka'),
         pythonPath: result.env.python, sitePackages: result.env.sitePackages, runtimeRoot: result.env.root,
@@ -787,6 +844,13 @@ function registerIpc() {
     if(first){preferredModelId=loadPreferredModel();reasoningPreferences=loadReasoningPreferences();}
     if(first||beforeAI!==signedIn('ai.use')){
       try{await applyModelRouting({forceRestart:true});}catch{/* 模型服务异常不阻止其他功能 */}
+    }else if(preferredModelId===CODE_MODEL_ID&&signedIn('ai.use')&&!engineStartOperation&&!modelSelectionOperation&&!hermesRuntime?.active&&!refreshingModels){
+      refreshingModels=true;
+      try{
+        await refreshCloudModelCatalog();
+        if(current()&&!engineStartOperation&&!modelSelectionOperation&&!hermesRuntime?.active&&runtimeSignature(effectiveModelConfig())!==appliedModelSignature){runtimeMeetingId=null;await restartRuntimePipeline();}
+      }catch{/* 非AI功能仍可使用 */}
+      finally{if(epoch===sessionEpoch)refreshingModels=false;}
     }
     if(!current()||!sessionVerified)return changedSession();
     return {ok:true,user:session.user,org:session.org,capabilities:session.user.capabilities,session_epoch:epoch,storage:storageSummary()};
@@ -1051,8 +1115,8 @@ function registerIpc() {
   ipcMain.handle('engine:start', async (_e, { projectId, instruction, requestId,expectedEpoch } = {}) => {
     if(expectedEpoch!=null&&expectedEpoch!==sessionEpoch)return {ok:false,code:'session_changed',error:'登录会话已变更，已停止操作。'};
     if(!signedIn('ai.use')||!signedIn('work.manage'))return aiDenied();
-    if(cloudModelCatalog.source==='unavailable')return {ok:false,code:'models_unavailable',error:'尚未取得云端模型权限配置，刷新模型后重试。'};
-    if(engineStartOperation||refreshingModels||hermesRuntime?.active)return {ok:false,code:'engine_busy',error:'阿飞正在处理上一个创作任务，请稍等。'};
+    if(cloudModelCatalog.source==='unavailable'&&preferredModelId!==CODE_MODEL_ID)return {ok:false,code:'models_unavailable',error:'尚未取得云端模型权限配置，刷新模型后重试。'};
+    if(engineStartOperation||refreshingModels||modelSelectionOperation||hermesRuntime?.active)return {ok:false,code:'engine_busy',error:'阿飞正在处理上一个创作任务，请稍等。'};
     const op={epoch:sessionEpoch,projectId,requestId:typeof requestId==='string'&&requestId.length<=120?requestId:null,cancelled:false};
     engineStartOperation=op;
     const current=()=>engineStartOperation===op&&!op.cancelled&&op.epoch===sessionEpoch&&signedIn('ai.use')&&signedIn('work.manage');
@@ -1060,13 +1124,23 @@ function registerIpc() {
     try {
       const rid=safeProjectId(projectId),meta=requireExistingProject(rid),source=classroomSource(meta);
       const desired=source?.meetingId??null;
+      if(preferredModelId===CODE_MODEL_ID){
+        await refreshCloudModelCatalog();
+        if(!current())return stopped();
+        const cfg=effectiveModelConfig();
+        if(cfg.unavailable){
+          if(runtimeSignature(cfg)!==appliedModelSignature)await restartRuntimePipeline();
+          if(!current())return stopped();
+          return {ok:false,code:'model_unavailable',error:cfg.error,status:currentEngineStatus()};
+        }
+      }
       const real=isRealProviderMode(effectiveModelConfig().mode);
       if(source)await validateProjectClassroom(source,op.epoch,{needsQuota:real});
       if(!current())return stopped();
       const changed=runtimeMeetingId!==desired;runtimeMeetingId=desired;
       // 模型的 URL 在启动时写入配置，因此课堂切换必须结束旧网关；
       // 每个真实模型工具续轮自然走同一条严格服务端课堂路径。
-      if(changed&&real){
+      if(real&&(changed||preferredModelId===CODE_MODEL_ID&&runtimeSignature(effectiveModelConfig())!==appliedModelSignature)){
         const r=await restartRuntimePipeline();
         if(!r.ok||!current())return stopped();
         if(pipelinePromise)await pipelinePromise;
@@ -1105,18 +1179,22 @@ function registerIpc() {
     return hermesRuntime.interrupt(taskId);
   });
   ipcMain.handle('engine:restart', async () => {
-    if(engineStartOperation||hermesRuntime?.active)return {ok:false,code:'engine_busy',error:'请先停止正在进行的创作。'};
+    if(engineStartOperation||modelSelectionOperation||refreshingModels||hermesRuntime?.active)return {ok:false,code:'engine_busy',error:'请先停止正在进行的创作或模型切换。'};
+    const epoch=sessionEpoch,selection={epoch};modelSelectionOperation=selection;
     try {
-      const epoch=sessionEpoch;await refreshCloudModelCatalog();
+      await refreshCloudModelCatalog();
       if(epoch!==sessionEpoch)return changedSession();
       if(engineStartOperation||hermesRuntime?.active)return {ok:false,code:'engine_busy',error:'请先停止正在进行的创作。'};
       // 恢复网关不启动创作。即使之前的严格课堂路由已经结束，也可以恢复个人空闲网关。
       runtimeMeetingId=null;return await restartRuntimePipeline();
     } catch (e) { return { ok: false, error: String(e?.message || e) }; }
+    finally{if(modelSelectionOperation===selection)modelSelectionOperation=null;}
   });
   ipcMain.handle('engine:set-model', async (_e, { modelId } = {}) => {
     if(!signedIn('ai.use'))return aiDenied();
     const epoch=sessionEpoch;
+    if(modelSelectionOperation||refreshingModels)return {ok:false,code:'models_busy',error:'正在更新模型，请稍候。'};
+    const selection={epoch};modelSelectionOperation=selection;
     try {
       if (typeof modelId !== 'string' || !MODEL_ID_RE.test(modelId)) return { ok: false, code: 'invalid_model', error: '模型标识不正确。' };
       if (engineStartOperation||hermesRuntime?.active) return { ok: false, code: 'engine_busy', error: '阿飞正在创作作品，请等它完成或先停止，再切换模型。' };
@@ -1126,22 +1204,30 @@ function registerIpc() {
       if(engineStartOperation||hermesRuntime?.active)return {ok:false,code:'engine_busy',error:'请先停止正在进行的创作。'};
       if(cloudModelCatalog.source==='unavailable')return {ok:false,code:'models_unavailable',error:'无法确认云端模型权限配置，请稍后重试。'};
       const option = cloudModelCatalog.models.find(m => m.id === modelId);
-      if (!option) return { ok: false, code: 'model_unavailable', error: '这个模型当前不可用，请刷新模型列表或检查管理后台配置。' };
+      if (!option||modelId===CODE_MODEL_ID&&cloudModelCatalog.error) {
+        if(preferredModelId===CODE_MODEL_ID&&effectiveModelConfig().unavailable&&runtimeSignature(effectiveModelConfig())!==appliedModelSignature)await restartRuntimePipeline();
+        if(epoch!==sessionEpoch)return changedSession();
+        return {ok:false,code:'model_unavailable',error:'这个模型当前不可用，请刷新模型列表或检查管理后台配置。',status:currentEngineStatus()};
+      }
       if (option.demo && isRealProviderMode(cloudModelCatalog.mode) && !cloudModelCatalog.allow_demo_fallback) return { ok: false, code: 'demo_disabled', error: `平台管理员未开放离线演示模型，请选择 ${REAL_PROVIDER_LABELS[cloudModelCatalog.mode]} 模型。` };
-      const previous = preferredModelId;
+      const previous=preferredModelId,previousRequired=namedSelectionRequired;
       runtimeMeetingId=null;
-      preferredModelId = modelId;
+      preferredModelId=modelId;namedSelectionRequired=false;
       savePreferredModel(modelId);
       try { await applyModelRouting({ forceRestart: true }); }
-      catch (e) { if(epoch!==sessionEpoch)return changedSession(); preferredModelId = previous; savePreferredModel(previous); return { ok: false, error: String(e?.message || e) }; }
+      catch (e) { if(epoch!==sessionEpoch)return changedSession(); preferredModelId=previous;namedSelectionRequired=previousRequired;savePreferredModel(previous); return { ok: false, error: String(e?.message || e) }; }
       if(epoch!==sessionEpoch)return changedSession();
       const cfg = effectiveModelConfig();
+      if(cfg.unavailable)return {ok:false,code:'model_unavailable',error:cfg.error,status:currentEngineStatus()};
       return { ok: true, model: cfg.id, mode: cfg.mode, modelLabel: realModelLabel(cfg) };
     } catch (e) { return { ok: false, error: String(e?.message || e) }; }
+    finally{if(modelSelectionOperation===selection)modelSelectionOperation=null;}
   });
   ipcMain.handle('engine:set-reasoning', async (_e, { thinking, effort } = {}) => {
     if(!signedIn('ai.use'))return aiDenied();
     const epoch=sessionEpoch;
+    if(modelSelectionOperation||refreshingModels)return {ok:false,code:'models_busy',error:'正在更新模型，请稍候。'};
+    const selection={epoch};modelSelectionOperation=selection;
     try {
       if (typeof thinking !== 'boolean') return { ok: false, code: 'invalid_reasoning', error: '思考开关参数不正确。' };
       const selectedEffort = typeof effort === 'string' ? effort.trim().toLowerCase() : '';
@@ -1152,6 +1238,11 @@ function registerIpc() {
       if(!signedIn('ai.use'))return aiDenied();
       if(engineStartOperation||hermesRuntime?.active)return {ok:false,code:'engine_busy',error:'请先停止正在进行的创作。'};
       const current = effectiveModelConfig();
+      if(current.unavailable){
+        if(runtimeSignature(current)!==appliedModelSignature)await restartRuntimePipeline();
+        if(epoch!==sessionEpoch)return changedSession();
+        return {ok:false,code:'model_unavailable',error:current.error,status:currentEngineStatus()};
+      }
       if (current.mode !== 'deepseek' || !current.supportsReasoning) return { ok: false, code: 'reasoning_unavailable', error: '当前模型不支持思考设置。' };
       const upstream = current.upstreamModel;
       const previousMap = reasoningPreferences;
@@ -1170,15 +1261,18 @@ function registerIpc() {
         return { ok: false, error: String(e?.message || e) };
       }
       if(epoch!==sessionEpoch)return changedSession();
+      const cfg=effectiveModelConfig();
+      if(cfg.unavailable)return {ok:false,code:'model_unavailable',error:cfg.error,status:currentEngineStatus()};
       return { ok: true, reasoning: activeReasoningPreference(upstream), supportsReasoning: true, restarted: true };
     } catch (e) { return { ok: false, error: String(e?.message || e) }; }
+    finally{if(modelSelectionOperation===selection)modelSelectionOperation=null;}
   });
   ipcMain.handle('engine:refresh-models', async () => {
     if(!signedIn('ai.use'))return aiDenied();
     const epoch=sessionEpoch;
     try {
       if (engineStartOperation||hermesRuntime?.active) return { ok: false, code: 'engine_busy', error: '阿飞正在创作作品，请等它完成或先停止，再刷新模型。' };
-      if (refreshingModels) return { ok: false, code: 'models_busy', error: '正在更新模型配置，请稍候。' };
+      if (refreshingModels||modelSelectionOperation) return { ok: false, code: 'models_busy', error: '正在更新模型配置，请稍候。' };
       refreshingModels = true;
       await refreshCloudModelCatalog();
       if(epoch!==sessionEpoch)return changedSession();
@@ -1193,7 +1287,7 @@ function registerIpc() {
       if(epoch!==sessionEpoch)return changedSession();
       return { ok: true, restarted: nextSig !== beforeSig, status: currentEngineStatus() };
     } catch (e) { return { ok: false, error: String(e?.message || '刷新模型失败，请稍后重试。') }; }
-    finally { refreshingModels = false; }
+    finally { if(epoch===sessionEpoch)refreshingModels=false; }
   });
   ipcMain.handle('runtime:status', () => bootstrapRuntime ? bootstrapRuntime.status() : null);
 }

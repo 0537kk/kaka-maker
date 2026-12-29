@@ -37,7 +37,7 @@ function formatMb(bytes) {
 // 首次启动与运行环境损坏时，主进程会从咔咔镜像自动下载/补全 Hermes 运行时。
 // 这里显示真实的检查、下载、校验、解压与网关启动进度；准备完成前不进入工坊。
 function RuntimeSplash({ engine, onRetry }) {
-  if (!engine || engine.ready) return null;
+  if (!engine || engine.ready || engine.modelUnavailable) return null;
   const state = engine.state || 'starting';
   if (state === 'idle' || state === 'stopping') return null;
   const b = engine.bootstrap || null;
@@ -255,10 +255,11 @@ export default function App() {
   if(access.platform || firstPage(access)==='unavailable') return <div className="boot-screen"><div className="boot-glow"/><BrandMark size={64}/><h1>{access.platform?'请使用平台管理后台':'当前账号暂未开通桌面功能'}</h1><p>{access.platform?'平台管理员负责机构及平台管理，不使用机构账号的创作空间。请在浏览器打开管理后台。':'请联系机构管理员确认账号权限。'}</p>{access.platform&&<p className="mono">{(info?.apiBase||'').replace(/\/$/,'')}/admin/</p>}<button type="button" className="km-btn primary" onClick={logout}>退出登录</button></div>;
   const roleLabel = ROLE_LABEL[user.role] || '创客';
   const engineState = engine?.state || (info?.engineOnline ? 'ready' : 'starting');
-  const engineText = engineState === 'ready' ? '网关就绪' : engineState === 'error' ? '网关未就绪' : engineState === 'stopping' ? '网关停止中' : '网关启动中…';
+  const modelUnavailable=engine?.modelUnavailable===true;
+  const engineText = modelUnavailable?'所选编程模型不可用':engineState === 'ready' ? '网关就绪' : engineState === 'error' ? '网关未就绪' : engineState === 'stopping' ? '网关停止中' : '网关启动中…';
   const engineVersion = engine?.version || '—';
-  const modelLabel = isCloudModel(engine) ? `${providerLabel(engine)} · ${engine.upstreamModel || engine.model || ''}` : 'kaka-local（本地演示模型）';
-  const modeLabel = isCloudModel(engine) ? `本机 Hermes Agent · ${providerLabel(engine)} 云端网关` : '本机 Hermes Agent · 离线演示';
+  const modelLabel = modelUnavailable?'kaka-code（不可用）':isCloudModel(engine) ? `${providerLabel(engine)} · ${engine.upstreamModel || engine.model || ''}` : 'kaka-local（本地演示模型）';
+  const modeLabel = modelUnavailable?'未启动替代模型，需主动重新选择':isCloudModel(engine) ? `本机 Hermes Agent · ${providerLabel(engine)} 云端网关` : '本机 Hermes Agent · 离线演示';
   const recent = access.workspace && Array.isArray(projects) ? projects.slice(0, 6) : [];
   const activePage=access[page]===true?page:firstPage(access);
 
@@ -335,9 +336,9 @@ export default function App() {
       <footer className="km-statusbar">
         <div className="km-status-left">
           {access.ai?<button type="button" className={`km-gateway ${engineState}`} onClick={() => { if (engineState === 'error') restartEngine(); }} title={engine?.error || engine?.stage || 'Hermes Agent 网关状态'}>
-            {engineState === 'ready' ? <span className="km-pulse-ready" /> : engineState === 'error' ? <Icon name="alert" size={12} /> : <span className="km-spin tiny" />}
+            {modelUnavailable?<Icon name="alert" size={12}/>:engineState === 'ready' ? <span className="km-pulse-ready" /> : engineState === 'error' ? <Icon name="alert" size={12} /> : <span className="km-spin tiny" />}
             <span>{engineText}</span>
-            {engineState === 'error' && <small>点此重试</small>}
+            {!modelUnavailable&&engineState === 'error' && <small>点此重试</small>}
           </button>:<span className="km-status-item"><Icon name="lock" size={13}/>AI 创作未开通</span>}
           <span className="km-status-item"><Icon name="shield" size={13} />代理</span>
           <span className="km-status-item"><Icon name="clock" size={13} />排程</span>
@@ -369,7 +370,7 @@ export default function App() {
             <div className="about-grid">
               <div><small>桌面应用版本</small><b>v{info?.version || '1.0.0'}</b></div>
               <div><small>AI 引擎</small><b>Hermes Agent v{engineVersion} <span className="mono">({info?.engineCommit || '73ebbb3'})</span></b></div>
-              <div><small>智能体运行时</small><b>上游 hermes-agent · {engineState === 'ready' ? '网关就绪' : engineState === 'error' ? '未就绪' : '启动中'}</b></div>
+              <div><small>智能体运行时</small><b>上游 hermes-agent · {modelUnavailable?'编程模型不可用':engineState === 'ready' ? '网关就绪' : engineState === 'error' ? '未就绪' : '启动中'}</b></div>
               <div><small>当前模型</small><b>{modelLabel}</b></div>
               <div><small>运行模式</small><b>{modeLabel}</b></div>
               <div><small>云端服务地址</small><b className="mono">{info?.apiBase}</b></div>
@@ -378,7 +379,7 @@ export default function App() {
             </div>
             <div className="about-engine-note">
               <b><Icon name="cpu" size={14} /> 本机引擎如何工作</b>
-              <p>每次启动时，Electron 主进程先检查本机运行环境，缺失或损坏会自动从咔咔镜像下载并校验；随后启动上游 <span className="mono">hermes-agent</span> WebSocket 网关，通过 JSON-RPC 创建会话、提交提示词、接收流式事件。模型决策与文件写入由 Hermes Agent 的运行时和工具执行。{isCloudModel(engine) ? <>当前经咔咔云端网关调用 {providerLabel(engine)} 的 <span className="mono">{engine.upstreamModel || engine.model}</span>，API Key 只保存在云端，不会下发到本机页面或写入 Hermes 配置。</> : <>当前尚未启用真实模型，接的是 <span className="mono">kaka-local</span> 本地演示模型（不是在线大模型，不联网）。平台管理员可在管理后台填写云模型 API Key 后启用。</>}</p>
+              <p>每次启动时，Electron 主进程先检查本机运行环境，缺失或损坏会自动从咔咔镜像下载并校验；随后启动上游 <span className="mono">hermes-agent</span> WebSocket 网关，通过 JSON-RPC 创建会话、提交提示词、接收流式事件。模型决策与文件写入由 Hermes Agent 的运行时和工具执行。{modelUnavailable?<>所选编程模型暂不可用。不会切换到其他模型，请在工坊主动重新选择可用模型。</>:isCloudModel(engine) ? <>当前经咔咔云端网关调用 {providerLabel(engine)} 的 <span className="mono">{engine.upstreamModel || engine.model}</span>，API Key 只保存在云端，不会下发到本机页面或写入 Hermes 配置。</> : <>当前尚未启用真实模型，接的是 <span className="mono">kaka-local</span> 本地演示模型（不是在线大模型，不联网）。平台管理员可在管理后台填写云模型 API Key 后启用。</>}</p>
             </div>
             <div className="about-update">
               <div className="about-update-head"><b><Icon name="cloud" size={15} /> 更新源</b><button type="button" className="ghost-btn" onClick={checkUpdate} disabled={updateBusy}>{updateBusy ? '检查中…' : '检查更新'}</button></div>

@@ -135,7 +135,7 @@ test('供应商模型发现、豆包接入与安全切换（纯 mock 上游）',
     const ds = row(db, "SELECT * FROM ai_providers WHERE provider='deepseek'"); assert.ok(ds.api_key_enc.startsWith('v1:')); assert.equal(ds.api_key_enc.includes(DS_KEY), false);
     for (const n of ['kaka-chat', 'kaka-image', 'kaka-video', 'kaka-voice']) { const m = row(db, 'SELECT * FROM ai_models WHERE name=?', [n]); assert.equal(m.provider, 'deepseek'); assert.equal(m.base_url, upstream.deepseekUrl); }
     assert.equal(row(db, "SELECT upstream_model FROM ai_models WHERE name='kaka-image'").upstream_model, null);
-    assert.equal(row(db, 'SELECT provider FROM ai_models WHERE name=?', ['kaka-code']).provider, 'kaka');
+    const code=row(db, "SELECT * FROM ai_models WHERE name='kaka-code'"); assert.equal(code.provider,'deepseek'); assert.equal(code.enabled,0); assert.equal(code.upstream_model,null); assert.equal(code.modality,'code'); assert.equal(code.id,2);
     const before = upstream.state.requests.length;
     const reused = await api('/api/admin/ai-provider/discover', 'POST', { provider: 'deepseek', base_url: upstream.deepseekUrl });
     assert.equal(reused.status, 200); assert.equal(reused.json.data.ok, true); assert.equal(reused.json.data.key_source, 'saved'); assert.equal(upstream.state.requests.at(-1).path, '/deepseek/models');
@@ -154,7 +154,7 @@ test('供应商模型发现、豆包接入与安全切换（纯 mock 上游）',
     const ark = row(db, "SELECT * FROM ai_providers WHERE provider='doubao'"); assert.ok(ark.api_key_enc.startsWith('v1:')); assert.equal(ark.api_key_enc.includes(ARK_KEY), false);
     for (const [name, upstreamModel] of Object.entries(mapping)) { const m = row(db, 'SELECT * FROM ai_models WHERE name=?', [name]); assert.equal(m.provider, 'doubao'); assert.equal(m.base_url, upstream.arkUrl); assert.equal(m.upstream_model, upstreamModel); }
     const chat = row(db, "SELECT * FROM ai_models WHERE name='kaka-chat'"); assert.equal(chat.enabled, 1); assert.equal(chat.input_price, 1); assert.equal(chat.output_price, 2); assert.equal(chat.modality, 'chat');
-    assert.equal(row(db, 'SELECT provider FROM ai_models WHERE name=?', ['kaka-code']).provider, 'kaka');
+    const code=row(db, "SELECT * FROM ai_models WHERE name='kaka-code'"); assert.equal(code.provider,'deepseek'); assert.equal(code.enabled,0); assert.equal(code.upstream_model,null); assert.equal(code.modality,'code'); assert.equal(code.id,2);
     assert.equal(row(db, "SELECT value_json FROM platform_settings WHERE key='ai.mode'").value_json, '"doubao"'); assert.equal(row(db, "SELECT value_json FROM platform_settings WHERE key='ai.provider'").value_json, '"doubao"');
     const cfg = runtimeConfigForClient(db); assert.equal(cfg.mode, 'doubao'); assert.equal(cfg.provider, 'doubao'); assert.equal(cfg.provider_label, '豆包'); assert.deepEqual(cfg.models.map(m => m.id), ['kaka-chat']);
     assert.equal(cfg.models[0].upstream_model, mapping['kaka-chat']); assert.equal(cfg.models[0].supports_thinking, false); assert.deepEqual(cfg.models[0].reasoning_efforts, []); assert.equal(JSON.stringify(cfg).includes(ARK_KEY), false);

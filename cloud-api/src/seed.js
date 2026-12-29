@@ -17,7 +17,7 @@ const svgCover = (title, c1, c2, sub = '咔咔创客 · 示例作品') => {
 export function seedDatabase(db, cloudDir = CLOUD_DIR) {
   if (Number(row(db, 'SELECT COUNT(*) AS n FROM users').n) > 0) return { seeded: false, message: '数据库已有用户，跳过种子数据' };
   fs.mkdirSync(cloudDir, { recursive: true });
-  ensureProvider(db);
+  ensureProvider(db,{createCode:false});
   const accounts = [];
   let out = {};
 
@@ -34,10 +34,13 @@ export function seedDatabase(db, cloudDir = CLOUD_DIR) {
     };
     for (const [k, v] of Object.entries(settings)) insertRow(db, 'platform_settings', { key: k, value_json: JSON.stringify(v), updated_at: t });
     const models = [
-      ['kaka-chat', 'kaka', 'chat', 1, 2, 0, 1, 1], ['kaka-code', 'kaka', 'code', 2, 3, 0, 1, 0], ['kaka-vision', 'kaka', 'vision', 2, 3, 0, 1, 0],
+      ['kaka-chat', 'kaka', 'chat', 1, 2, 0, 1, 1], ['kaka-code', 'deepseek', 'code', 2, 3, 0, 0, 0], ['kaka-vision', 'kaka', 'vision', 2, 3, 0, 1, 0],
       ['kaka-image', 'kaka', 'image', 0, 0, 8, 1, 0], ['kaka-video', 'kaka', 'video', 0, 0, 50, 1, 0], ['kaka-voice', 'kaka', 'audio', 0, 0, 4, 1, 0],
     ];
-    for (const [name, provider, modality, ip, op, ppc, en, def] of models) insertRow(db, 'ai_models', { name, provider, base_url: 'mock://kaka-demo', modality, input_price: ip, output_price: op, price_per_call: ppc, currency: 'CNY', enabled: en, is_default: def, created_at: t });
+    for (const [name, provider, modality, ip, op, ppc, en, def] of models) {
+      if(name==='kaka-code'&&row(db,"SELECT id FROM ai_models WHERE name='kaka-code'"))continue;
+      insertRow(db, 'ai_models', { name, provider, base_url: name==='kaka-code'?DEFAULT_BASE_URL:'mock://kaka-demo', modality, input_price: ip, output_price: op, price_per_call: ppc, currency: 'CNY', enabled: en, is_default: def, created_at: t });
+    }
     // kaka-chat 已从 kaka 模拟模型改为 DeepSeek 真实模型（API Key 由管理员稍后在控制台填写，不在种子中写死）。
     run(db, "UPDATE ai_models SET provider = ?, base_url = ?, modality = 'chat' WHERE name = 'kaka-chat'", [DEEPSEEK, DEFAULT_BASE_URL]);
     const connectors = [

@@ -13,7 +13,7 @@ import { HttpError } from './crud.js';
 import {
   PROVIDER_DEFAULTS, PROVIDER_IDS, KNOWN_DEEPSEEK_MODELS, PROVIDER_MODEL_SLOTS,
   isValidProvider, isValidCatalogModelId, providerDefaults, normalizeCatalog, normalizeModelMapping,
-  catalogFromUpstreamResponse, suggestModelMapping,
+  catalogFromUpstreamResponse, suggestModelMapping, chatModelCompatibility,
 } from './ai-provider-catalog.js';
 
 export const DEEPSEEK = 'deepseek';
@@ -33,12 +33,13 @@ function bool(value) { return value === true || value === 1 || value === '1'; }
 function storedCatalog(value) { return normalizeCatalog(parseJson(value, [])); }
 
 /** 幂等迁移旧库并确保两个供应商各有独立配置行；不碰任何已保存的 Key。 */
-export function ensureProvider(db) {
+export function ensureProvider(db,{createCode=true}={}) {
   const providerCols = rows(db, 'PRAGMA table_info(ai_providers)').map(c => c.name);
   if (providerCols.length && !providerCols.includes('upstream_model')) run(db, "ALTER TABLE ai_providers ADD COLUMN upstream_model TEXT DEFAULT 'deepseek-chat'");
   if (providerCols.length && !providerCols.includes('model_mapping_json')) run(db, "ALTER TABLE ai_providers ADD COLUMN model_mapping_json TEXT DEFAULT '{}'");
   const modelCols = rows(db, 'PRAGMA table_info(ai_models)').map(c => c.name);
   if (modelCols.length && !modelCols.includes('upstream_model')) run(db, 'ALTER TABLE ai_models ADD COLUMN upstream_model TEXT DEFAULT NULL');
+  if(modelCols.length&&!modelCols.includes('code_compatibility_confirmed'))run(db,'ALTER TABLE ai_models ADD COLUMN code_compatibility_confirmed INTEGER DEFAULT 0');
   // 媒体接口是异步的：只记录上游任务与结算状态，不保存任何凭据或生成结果 URL。
   run(db, `CREATE TABLE IF NOT EXISTS ai_media_jobs (
     id INTEGER PRIMARY KEY AUTOINCREMENT, org_id INTEGER NOT NULL, user_id INTEGER, provider TEXT, model_name TEXT, upstream_model TEXT,
@@ -51,6 +52,11 @@ export function ensureProvider(db) {
       (provider, api_key_enc, key_last4, base_url, default_model, upstream_model, enabled, allow_demo_fallback, available_models_json, model_mapping_json, updated_at)
       VALUES (?, NULL, NULL, ?, ?, ?, 0, 0, '[]', ?, ?)`, [id, d.baseUrl, DEFAULT_MODEL, d.defaultUpstream, id === DEEPSEEK ? '{}' : '{}', now()]);
   }
+  // 编程创作入口独立于四个旧模型。仅禁用明确的旧出厂假模型，保留已绑定模型及价格。
+  if(createCode)run(db,`INSERT OR IGNORE INTO ai_models(name,provider,base_url,modality,upstream_model,input_price,output_price,price_per_call,currency,enabled,is_default,created_at)
+    VALUES ('kaka-code','deepseek',?,'code',NULL,2,3,0,'CNY',0,0,?)`,[DEFAULT_BASE_URL,now()]);
+  run(db,`UPDATE ai_models SET provider='deepseek',base_url=?,enabled=0
+    WHERE name='kaka-code' AND modality='code' AND provider='kaka' AND base_url='mock://kaka-demo' AND (upstream_model IS NULL OR upstream_model='')`,[DEFAULT_BASE_URL]);
   // 老种子里 kaka-chat 指向本地演示；只迁移仍为出厂默认的记录。
   run(db, "UPDATE ai_models SET provider = ?, base_url = ?, modality = 'chat' WHERE name = 'kaka-chat' AND provider = 'kaka' AND base_url = 'mock://kaka-demo'", [DEEPSEEK, DEFAULT_BASE_URL]);
   // 图片/视频/配音不再挂在本地 SVG/占位实现下。只把出厂 mock 记录迁到豆包待配置；
@@ -162,7 +168,7 @@ function catalogForProvider(p) {
 
 function chatModels(db, provider) {
   // 仅对话类模型参与桌面模型目录/真实聊天；生图、视频、语音槽即使已映射到同一供应商也不混入。
-  return rows(db, "SELECT * FROM ai_models WHERE provider = ? AND modality = 'chat' ORDER BY is_default DESC, id ASC", [provider]);
+  return rows(db, "SELECT * FROM ai_models WHERE provider = ? AND modality = 'chat' AND name <> 'kaka-code' ORDER BY is_default DESC, id ASC", [provider]);
 }
 
 function publicProfile(db, p) {
@@ -195,7 +201,7 @@ export function publicProviderConfig(db) {
   const selected = selectedProviderId(db);
   const providers = PROVIDER_IDS.map(id => publicProfile(db, getProviderState(db, id)));
   const current = providers.find(p => p.provider === selected) || providers[0];
-  return { ...current, selected_provider: selected, providers, provider_options: PROVIDER_IDS.map(id => ({ value: id, label: providerLabel(id) })) };
+  return { ...current, selected_provider: selected, providers, provider_options: PROVIDER_IDS.map(id => ({ value: id, label: providerLabel(id) })), independent_models:publicIndependentCode(db) };
 }
 
 /** 保存一个供应商的配置，并把它设为当前选择；四个模型槽同步 provider/base_url 与各自映射。 */
@@ -207,6 +213,7 @@ export function saveProviderConfig(db, body = {}) {
   const baseUrl = body.base_url !== undefined ? normalizeBaseUrl(body.base_url) : normalizeBaseUrl(p.base_url || def.baseUrl);
   const defaultModel = body.default_model !== undefined ? normalizeModelName(body.default_model) : (p.default_model || DEFAULT_MODEL);
 
+  if(defaultModel==='kaka-code')throw new HttpError(400,'编程创作入口须单独配置，不能设为旧对话默认槽','invalid_model_name');
   let catalog = body.model_catalog !== undefined ? normalizeCatalog(body.model_catalog) : storedCatalog(p.available_models_json);
   let mapping;
   try { mapping = body.model_mapping !== undefined ? normalizeModelMapping(body.model_mapping) : mappingForProvider(p); }
@@ -231,6 +238,10 @@ export function saveProviderConfig(db, body = {}) {
   if (nextEnabled && !enc) throw new HttpError(400, `启用 ${p.label} 真实模型前，请先填写 API Key`, 'api_key_required');
   if (nextEnabled && !upstreamModel) throw new HttpError(400, `启用 ${p.label} 前，请先填写 API Key 获取模型并选择 kaka-chat 的对话模型`, 'model_required');
 
+  if(hasBoundCode(db,targetId)){
+    if(baseChanged&&p.api_key_enc&&!newKeySupplied&&body.clear_key!==true)throw new HttpError(400,'更换共享供应商地址必须重新填写 API Key','api_key_required');
+    if(baseChanged||(keyChanged&&(body.clear_key===true?Boolean(p.api_key_enc):String(body.api_key).trim()!==p.apiKey))||Boolean(nextEnabled)!==Boolean(p.enabled))requireSharedConfirmation(body);
+  }
   const resetTest = keyChanged || baseChanged || modelChanged;
   const stamp = now();
   tx(db, () => {
@@ -241,6 +252,7 @@ export function saveProviderConfig(db, body = {}) {
       target = row(db, 'SELECT * FROM ai_models WHERE name = ?', [defaultModel]);
     }
     run(db, "UPDATE ai_models SET provider = ?, base_url = ?, modality = 'chat', upstream_model = ?, enabled = ? WHERE id = ?", [targetId, baseUrl, upstreamModel || null, nextEnabled, target.id]);
+    if(baseChanged&&hasBoundCode(db,targetId))run(db,"UPDATE ai_models SET base_url=? WHERE name='kaka-code' AND provider=?",[baseUrl,targetId]);
     for (const slot of PROVIDER_MODEL_SLOTS) {
       const modelId = mapping[slot.name] || null;
       run(db, 'UPDATE ai_models SET provider = ?, base_url = ?, upstream_model = ? WHERE name = ?', [targetId, baseUrl, modelId, slot.name]);
@@ -264,6 +276,7 @@ export function saveModelBinding(db, body = {}) {
   const id = Number(body.id); const name = String(body.name || '').trim();
   const target = Number.isFinite(id) && id > 0 ? row(db, 'SELECT * FROM ai_models WHERE id = ?', [id]) : (name ? row(db, 'SELECT * FROM ai_models WHERE name = ?', [name]) : null);
   if (!target) throw new HttpError(404, '要配置的模型不存在', 'model_not_found');
+  if(target.name==='kaka-code')return saveCodeBinding(db,target,body);
   if (!['chat', 'image', 'video', 'audio'].includes(target.modality)) throw new HttpError(400, '不支持的模型类型', 'invalid_modality');
   const targetId = String(body.provider ?? target.provider ?? '').trim();
   if (!isValidProvider(targetId)) throw new HttpError(400, '请选择 DeepSeek 或豆包', 'invalid_provider');
@@ -280,6 +293,11 @@ export function saveModelBinding(db, body = {}) {
   const clearKey = body.clear_key === true;
   if (suppliedKey && clearKey) throw new HttpError(400, '不能同时填写新 API Key 并清除已保存的 Key', 'conflicting_key_action');
   if (suppliedKey) validateApiKey(body.api_key);
+  if(hasBoundCode(db,targetId)){
+    const changedBase=baseUrl!==normalizeBaseUrl(p.base_url||def.baseUrl);
+    if(changedBase&&p.api_key_enc&&!suppliedKey&&!clearKey)throw new HttpError(400,'更换共享供应商地址必须重新填写 API Key','api_key_required');
+    if(changedBase||(suppliedKey&&String(body.api_key).trim()!==p.apiKey)||(clearKey&&Boolean(p.api_key_enc))||Boolean(p.enabled)!==!clearKey)requireSharedConfirmation(body);
+  }
   let catalog = body.model_catalog !== undefined ? normalizeCatalog(body.model_catalog) : storedCatalog(p.available_models_json);
   if (!catalog.some(m => m.id === upstreamModel)) catalog.push(normalizeCatalog([upstreamModel])[0]);
   catalog = catalog.filter(Boolean);
@@ -329,6 +347,116 @@ export function saveModelBinding(db, body = {}) {
   const updated = row(db, 'SELECT * FROM ai_models WHERE id = ?', [target.id]);
   // Never return ciphertext or keys; this response is safe for the admin UI.
   return { model: { ...updated, enabled: Boolean(updated.enabled) }, auto_filled: autoFilled, config: publicProviderConfig(db) };
+}
+
+
+const CODE_SLOT='kaka-code';
+const CODE_GATEWAY='/api/org/ai/hermes/models/kaka-code';
+const codePrice=(value)=>{
+  if(typeof value!=='number'||!Number.isFinite(value)||value<0||value>1000000)throw new HttpError(400,'Token积分价格必须是0到1000000的有限数字','invalid_price');
+  return value;
+};
+export function validateCodePrice(value){return codePrice(value);}
+function hasBoundCode(db,provider){
+  return Boolean(row(db,"SELECT id FROM ai_models WHERE name='kaka-code' AND modality='code' AND provider=? AND upstream_model IS NOT NULL AND upstream_model<>''",[provider]));
+}
+function requireSharedConfirmation(body){
+  if(body.confirm_shared_provider_change!==true)throw new HttpError(409,'修改此供应商的共享凭据、地址或启用状态将影响其他已绑定模型，请明确确认','shared_provider_change_requires_confirmation');
+}
+function publicIndependentCode(db){
+  const m=row(db,'SELECT * FROM ai_models WHERE name=?',[CODE_SLOT]);
+  if(!m)return [];
+  const p=isValidProvider(m.provider)?getProviderState(db,m.provider):null;
+  const ready=Boolean(p?.apiKey&&m.enabled&&m.modality==='code'&&isValidCatalogModelId(m.upstream_model)&&validCodePrices(m)&&codeCompatibilityOK(m,p));
+  return [{id:m.id,name:m.name,modality:m.modality,provider:m.provider,base_url:p?.base_url||m.base_url,upstream_model:m.upstream_model||null,input_price:m.input_price,output_price:m.output_price,currency:m.currency,
+    enabled:Boolean(m.enabled),ready,code_compatibility_confirmed:Boolean(m.code_compatibility_confirmed),key_configured:Boolean(p?.apiKey),provider_enabled:Boolean(p?.enabled),key_error:p?.keyError?'已保存的 API Key 无法解密，请重新填写':null,key_hint:safeKeyHint(p?.key_last4)}];
+}
+function codeCompatibilityOK(m,p){
+  const candidate=storedCatalog(p?.available_models_json).find(x=>x.id===m.upstream_model)||{id:m.upstream_model};
+  const compat=chatModelCompatibility(candidate);
+  return compat==='compatible'||compat==='unknown'&&Number(m.code_compatibility_confirmed)===1;
+}
+function validCodePrices(m){
+  return [m.input_price,m.output_price].every(x=>typeof x==='number'&&Number.isFinite(x)&&x>=0&&x<=1000000);
+}
+export function getNamedRuntime(db,name){
+  ensureProvider(db);
+  if(name!==CODE_SLOT)return {active:false,reason:'unknown_model'};
+  const m=row(db,"SELECT * FROM ai_models WHERE name=? AND modality='code'",[name]);
+  if(!m||!m.enabled||!isValidProvider(m.provider)||!isValidCatalogModelId(m.upstream_model)||!validCodePrices(m))return {active:false,reason:'model_not_configured'};
+  const p=getProviderState(db,m.provider);
+  // Provider enabled historically controls the old chat/media paths. A separately
+  // enabled code row may use the shared Key while those legacy paths remain off.
+  if(!p.apiKey||p.keyError||!codeCompatibilityOK(m,p))return {active:false,reason:'provider_not_configured'};
+  return {active:true,provider:p.provider,label:p.label,apiKey:p.apiKey,baseUrl:normalizeBaseUrl(p.base_url||providerDefaults(p.provider).baseUrl),upstreamModel:m.upstream_model,defaultModel:m.name,models:[m],allowDemoFallback:false};
+}
+function namedCodeModels(db){
+  const rt=getNamedRuntime(db,CODE_SLOT);
+  if(!rt.active)return [];
+  const supportsThinking=rt.provider===DEEPSEEK&&modelSupportsThinking(rt.upstreamModel);
+  return [{id:CODE_SLOT,modality:'code',label:`kaka-code · ${rt.label} · ${rt.upstreamModel}`,provider:rt.provider,provider_label:rt.label,upstream_model:rt.upstreamModel,demo:false,
+    gateway_path:CODE_GATEWAY+'/v1',meeting_gateway_path:CODE_GATEWAY+'/meetings/:meetingId/v1',
+    supports_thinking:supportsThinking,reasoning_efforts:supportsThinking?['minimal','low','medium','high','xhigh']:[],
+    description:'编程创作入口 · 真实对话兼容模型 · 具体代码能力以实际验证为准'}];
+}
+/** Independent code row: explicit binding and activation only; never rewrites the legacy slots or global default. */
+function saveCodeBinding(db,target,body){
+  if(body.clear_key===true)throw new HttpError(400,'供应商API Key为共享凭据，请在供应商配置中明确清除','shared_key_management_required');
+  const targetId=String(body.provider??target.provider??'').trim();
+  if(!isValidProvider(targetId))throw new HttpError(400,'请选择 DeepSeek 或豆包','invalid_provider');
+  if(body.enabled!==undefined&&typeof body.enabled!=='boolean')throw new HttpError(400,'启用状态不合法','invalid_enabled');
+  const p=getProviderState(db,targetId),def=providerDefaults(targetId);
+  const oldUrl=normalizeBaseUrl(p.base_url||def.baseUrl);
+  const baseUrl=body.base_url!==undefined&&String(body.base_url).trim()!==''?normalizeBaseUrl(body.base_url):oldUrl;
+  const input=body.input_price===undefined?target.input_price:codePrice(body.input_price);
+  const output=body.output_price===undefined?target.output_price:codePrice(body.output_price);
+  if(!validCodePrices({input_price:input,output_price:output}))throw new HttpError(400,'请先设置有效的Token积分价格','invalid_price');
+  const sameProvider=target.provider===targetId;
+  const suppliedModel=body.upstream_model===undefined?'':String(body.upstream_model??'').trim();
+  const upstreamModel=suppliedModel||(sameProvider?String(target.upstream_model||''):'');
+  const sameBoundModel=sameProvider&&target.modality==='code'&&Boolean(target.upstream_model)&&target.upstream_model===upstreamModel;
+  const nextEnabled=body.enabled===undefined?sameBoundModel&&Number(target.enabled)===1:body.enabled;
+  if(nextEnabled&&!upstreamModel||upstreamModel&&!isValidCatalogModelId(upstreamModel))throw new HttpError(400,'请选择真实对话兼容模型','model_required');
+  if(!upstreamModel&&target.upstream_model&&!sameProvider)throw new HttpError(400,'更换供应商须明确选择对应的真实模型','model_required');
+  const suppliedKey=body.api_key!==undefined&&body.api_key!==null&&String(body.api_key).trim()!=='';
+  const plain=suppliedKey?validateApiKey(body.api_key):null;
+  if(nextEnabled&&!plain&&!p.apiKey)throw new HttpError(400,'启用真实编程入口前请配置供应商 API Key','api_key_required');
+  const previousCatalog=storedCatalog(p.available_models_json);
+  const candidateCatalog=body.model_catalog!==undefined?normalizeCatalog(body.model_catalog):[];
+  const catalog=normalizeCatalog([...new Map([...previousCatalog,...candidateCatalog].map(x=>[x.id,x])).values()]);
+  let confirmed=0;
+  if(upstreamModel){
+    const entry=catalog.find(x=>x.id===upstreamModel)||{id:upstreamModel};
+    const compat=chatModelCompatibility(entry);
+    const existingChoice=sameProvider&&target.upstream_model===upstreamModel&&target.modality==='code';
+    const previousConfirmation=existingChoice&&Number(target.code_compatibility_confirmed)===1;
+    if(compat==='incompatible'&&(nextEnabled||!existingChoice))throw new HttpError(400,'该模型不是可用的 Chat Completions 对话兼容模型','unsupported_model_capability');
+    if(compat==='unknown'&&!previousConfirmation&&body.confirm_chat_compatible!==true&&(nextEnabled||!existingChoice))throw new HttpError(400,'该模型对话兼容能力未知，请确认支持 OpenAI Chat Completions 后再绑定','chat_compatibility_confirmation_required');
+    confirmed=compat==='compatible'||compat==='unknown'&&(previousConfirmation||body.confirm_chat_compatible===true)?1:0;
+    if(!catalog.some(x=>x.id===upstreamModel))catalog.push(normalizeCatalog([upstreamModel])[0]);
+  }
+  const keyChanged=Boolean(plain&&plain!==p.apiKey);
+  const baseChanged=baseUrl!==oldUrl;
+  if(baseChanged&&p.api_key_enc&&!suppliedKey)throw new HttpError(400,'更换供应商地址必须重新填写 API Key','api_key_required');
+  // Do not turn on legacy chat/media merely to activate code. Also normalize an
+  // inconsistent enabled-but-unusable provider before installing its first usable Key.
+  const providerEnabled=Boolean(p.enabled)&&!(keyChanged&&!p.apiKey);
+  const otherBound=Boolean(row(db,"SELECT id FROM ai_models WHERE id<>? AND provider=? AND upstream_model IS NOT NULL AND upstream_model<>'' LIMIT 1",[target.id,targetId]));
+  if(otherBound&&(keyChanged||baseChanged||providerEnabled!==Boolean(p.enabled)))requireSharedConfirmation(body);
+  const stamp=now(),enc=keyChanged?encryptSecret(plain):p.api_key_enc,last4=keyChanged?plain.slice(-4):p.key_last4;
+  tx(db,()=>{
+    // The shared provider is changed only after explicit confirmation; never change
+    // the four original model bindings, prices or enabled bits as a side effect.
+    if(baseChanged)run(db,'UPDATE ai_models SET base_url=? WHERE provider=?',[baseUrl,targetId]);
+    run(db,`UPDATE ai_providers SET api_key_enc=?,key_last4=?,base_url=?,enabled=?,available_models_json=?,
+      last_test_status=?,last_test_message=?,last_tested_at=?,updated_at=? WHERE provider=?`,
+      [enc||null,last4||null,baseUrl,providerEnabled?1:0,JSON.stringify(catalog.filter(Boolean)),
+       keyChanged||baseChanged?'untested':p.last_test_status||'untested',keyChanged||baseChanged?null:p.last_test_message||null,keyChanged||baseChanged?null:p.last_tested_at||null,stamp,targetId]);
+    run(db,"UPDATE ai_models SET provider=?,base_url=?,upstream_model=?,modality='code',enabled=?,code_compatibility_confirmed=?,input_price=?,output_price=?,price_per_call=0,is_default=0 WHERE id=?",
+      [targetId,baseUrl,upstreamModel||null,nextEnabled?1:0,confirmed,input,output,target.id]);
+  });
+  const updated=row(db,'SELECT * FROM ai_models WHERE id=?',[target.id]);
+  return {model:{...updated,enabled:Boolean(updated.enabled)},auto_filled:[],config:publicProviderConfig(db)};
 }
 
 /** 内部媒体调用配置：按行取真实模型；Key 永不出云端。 */
@@ -426,11 +554,12 @@ export async function testProviderConnection(db, provider = selectedProviderId(d
 export function runtimeConfigForClient(db) {
   ensureProvider(db);
   const provider = selectedProviderId(db); const p = getProviderState(db, provider); const def = providerDefaults(provider);
-  const models = rows(db, "SELECT * FROM ai_models WHERE provider = ? AND modality = 'chat' AND enabled = 1 ORDER BY is_default DESC, id ASC", [provider]);
+  const models = rows(db, "SELECT * FROM ai_models WHERE provider = ? AND modality = 'chat' AND name <> 'kaka-code' AND enabled = 1 ORDER BY is_default DESC, id ASC", [provider]);
   const upstreamModelOf = (m) => m.upstream_model || p.upstream_model || def.defaultUpstream || '';
   const active = Boolean(p.enabled && p.apiKey && models.some(m => upstreamModelOf(m)));
   const local = { id: LOCAL_MODEL_ID, label: 'kaka-local', provider: 'local', description: '本地离线演示模型（不联网、不消耗外部 API）', demo: true, supports_thinking: false, reasoning_efforts: [] };
-  if (!active) return { mode: 'demo', provider: 'local', default_model: LOCAL_MODEL_ID, models: [local], allow_demo_fallback: true, gateway_path: '/api/org/ai/hermes/v1', provider_configured: Boolean(p.apiKey) };
+  const namedModels=namedCodeModels(db);
+  if (!active) return { mode: 'demo', provider: 'local', default_model: LOCAL_MODEL_ID, models: [local], allow_demo_fallback: true, gateway_path: '/api/org/ai/hermes/v1', provider_configured: Boolean(p.apiKey), named_models:namedModels };
   const chosen = models.find(m => m.name === p.default_model && upstreamModelOf(m)) ? p.default_model : models.find(m => upstreamModelOf(m)).name;
   const realModels = models.filter(m => upstreamModelOf(m)).map(m => {
     const um = upstreamModelOf(m); const supportsThinking = provider === DEEPSEEK && modelSupportsThinking(um);
@@ -439,14 +568,14 @@ export function runtimeConfigForClient(db) {
       description: `${p.label} 真实模型（${um}）· 云端代理转发`, demo: false };
   });
   const options = p.allow_demo_fallback ? [...realModels, local] : realModels;
-  return { mode: provider, provider, provider_label: p.label, default_model: chosen, upstream_model: upstreamModelOf(models.find(m => m.name === chosen)), models: options, allow_demo_fallback: Boolean(p.allow_demo_fallback), gateway_path: '/api/org/ai/hermes/v1', provider_configured: true };
+  return { mode: provider, provider, provider_label: p.label, default_model: chosen, upstream_model: upstreamModelOf(models.find(m => m.name === chosen)), models: options, allow_demo_fallback: Boolean(p.allow_demo_fallback), gateway_path: '/api/org/ai/hermes/v1', provider_configured: true, named_models:namedModels };
 }
 
 /** 真实对话代理内部使用：仅返回当前选择且可用的供应商及解密 Key，绝不交给客户端。 */
 export function getActiveRuntime(db) {
   ensureProvider(db);
   const provider = selectedProviderId(db); const p = getProviderState(db, provider); const def = providerDefaults(provider);
-  const models = rows(db, "SELECT * FROM ai_models WHERE provider = ? AND modality = 'chat' AND enabled = 1 ORDER BY is_default DESC, id ASC", [provider]);
+  const models = rows(db, "SELECT * FROM ai_models WHERE provider = ? AND modality = 'chat' AND name <> 'kaka-code' AND enabled = 1 ORDER BY is_default DESC, id ASC", [provider]);
   const usable = models.filter(m => m.upstream_model || p.upstream_model || def.defaultUpstream);
   const active = Boolean(p.enabled && p.apiKey && usable.length);
   if (!active) return { active: false, reason: p.keyError || (!p.apiKey ? 'not_configured' : (!p.enabled ? 'disabled' : 'no_model')) };
@@ -488,7 +617,7 @@ export function chargeChatUsage(db, { orgId, userId, meetingId = null, modelRow,
   const points = calculatePoints(modelRow, input, output); const supplier = detail.provider_label || providerLabel(source);
   return tx(db, () => {
     const balance = addPoints(db, orgId, { userId, kind: 'ai_usage', points: -points, note: `${supplier} · ${modelRow.name}（输入 ${input} / 输出 ${output} tokens）`, refType: 'ai_chat', refId: null });
-    const id = insertRow(db, 'usage_records', { org_id: orgId, user_id: userId, meeting_id: meetingId ?? null, model: modelRow.name, modality: 'chat', input_tokens: input, output_tokens: output, points, upstream_cost: 0, source,
+    const id = insertRow(db, 'usage_records', { org_id: orgId, user_id: userId, meeting_id: meetingId ?? null, model: modelRow.name, modality: modelRow.name==='kaka-code'&&modelRow.modality==='code'?'code':'chat', input_tokens: input, output_tokens: output, points, upstream_cost: 0, source,
       detail: JSON.stringify({ ...detail, cost_basis: `平台积分；供应商账单以 ${supplier} 为准` }), created_at: now() });
     return { points, balance_points: balance, usage_id: id };
   });
