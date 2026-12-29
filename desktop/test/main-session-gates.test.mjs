@@ -34,7 +34,7 @@ test('主进程真实 IPC / kaka:// 处理器由已验证会话门禁，撤销�
   };
   const ctx=vm.createContext({
     require:n=>n==='electron'?stub:n==='./hermes-runtime.cjs'?{HermesRuntime:FakeRuntime}:n==='./media-assets.cjs'?{...localRequire(n),downloadMediaUrl:async()=>{const d=mediaDelay;if(!d)throw Error('unexpected media download');d.enter();await d.ready;return {mime:'image/png',buffer:Buffer.from([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a])};}}:localRequire(n),__dirname:path.dirname(mainPath),__filename:mainPath,
-    process:{...process,env:{KAKA_USER_DATA:dir,KAKA_NO_KEYCHAIN:'1'},platform:process.platform,resourcesPath:dir},
+    process:{...process,env:{KAKA_USER_DATA:dir,KAKA_NO_KEYCHAIN:'1',KAKA_PYTHON:process.execPath},platform:process.platform,resourcesPath:dir},
     console,Buffer,URL,TextEncoder,TextDecoder,Response,Headers,AbortSignal,AbortController,setTimeout,clearTimeout,
     fetch:async(url,opts)=>{
       const p=new URL(url).pathname; requests.push({p,method:opts.method,auth:opts.headers.Authorization});
@@ -61,8 +61,9 @@ test('主进程真实 IPC / kaka:// 处理器由已验证会话门禁，撤销�
   `,Object.assign(ctx,{captureEvent:(n,v)=>events.push({n,v})}),{filename:mainPath});
   const call=(n,p)=>Promise.resolve().then(()=>handlers.get(n)(null,p));
   const gate=async()=>{
-    const all=['list','create','get','rename','delete','files','delete-file','run-file','run-input','stop-run','read','write','save-media','mkdir','saveMessages','setCloud','read-snapshot'];
+    const all=['list','create','get','rename','delete','files','delete-file','read','write','save-media','mkdir','saveMessages','setCloud','read-snapshot'];
     for(const n of all)await assert.rejects(call('projects:'+n,{}),/没有本机作品访问权限/,n);
+    for(const n of ['activate','run-file','run-input','stop-run'])assert.equal((await call('projects:'+n,{})).ok,false,n);
     assert.equal((await call('app:open-projects-dir')).ok,false);
     assert.equal((await call('app:show-item','projects')).ok,false);
     const denied=await protocols.get('kaka')({url:'kaka://fake/index.html',headers:new Headers(),method:'GET'});
@@ -96,7 +97,7 @@ test('主进程真实 IPC / kaka:// 处理器由已验证会话门禁，撤销�
   const cancelledMedia=assert.rejects(pendingMedia,/会话已变更/);
   await initialMedia;
   user.id=11;
-  assert.equal((await call('auth:login',{account:'B',password:'test'})).ok,true);
+  const loginB=await call('auth:login',{account:'B',password:'test'});assert.equal(loginB.ok,true);
   finishMedia();await cancelledMedia;mediaDelay=null;
   const homeB=(await call('app:info')).paths.projects,accountB=path.dirname(homeB);
   assert.notEqual(homeA,homeB);assert.equal(runtimes.at(-1).opts.userData,path.join(accountB,'hermes-runtime'));
@@ -116,8 +117,11 @@ test('主进程真实 IPC / kaka:// 处理器由已验证会话门禁，撤销�
   fs.unlinkSync(path.join(bDir,'assets'));fs.unlinkSync(path.join(bDir,'linked.html'));fs.unlinkSync(path.join(bDir,'subdir'));
   await call('projects:write',{id:projectB.meta.id,path:'safe.py',content:'print(1)'});
   const runtimeB=path.join(accountB,'hermes-runtime'),heldRuntime=runtimeB+'-held';
+  const runB={id:projectB.meta.id,expectedEpoch:loginB.session_epoch,expectedGeneration:0};
+  assert.equal((await call('projects:activate',runB)).ok,true);
+  const sourceB=await call('projects:read',{...runB,path:'safe.py'});
   fs.renameSync(runtimeB,heldRuntime);fs.symlinkSync(path.join(accountA,'hermes-runtime'),runtimeB);
-  try{await assert.rejects(call('projects:run-file',{id:projectB.meta.id,path:'safe.py',runId:'linked-home-test'}),/链接/);}finally{fs.unlinkSync(runtimeB);fs.renameSync(heldRuntime,runtimeB);}
+  try{const denial=await call('projects:run-file',{...runB,path:'safe.py',runId:'linked-home-test',expectedSourceHash:sourceB.sourceHash});assert.equal(denial.ok,false);assert.match(denial.error,/链接/);}finally{fs.unlinkSync(runtimeB);fs.renameSync(heldRuntime,runtimeB);}
   await call('projects:write',{id:projectB.meta.id,path:'index.html',content:'B file'});
   await call('projects:delete-file',{id:projectB.meta.id,path:'index.html'});
   assert.equal(fs.readdirSync(path.join(accountB,'trash','files')).length,1);assert.equal(fs.existsSync(path.join(accountA,'trash','files')),false);

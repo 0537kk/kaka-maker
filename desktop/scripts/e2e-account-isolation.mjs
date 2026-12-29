@@ -92,7 +92,7 @@ try {
     KAKA_RUNTIME_DIR:path.join(temp,'runtime'),KAKA_RUNTIME_MIRROR:api+'/runtime',
     // Fail closed if old startup code attempts to launch Hermes: never fall back to a
     // user's existing engine installation or download a runtime.
-    KAKA_PYTHON:path.join(temp,'disabled-python-for-isolation-test'),
+    KAKA_PYTHON:process.env.KAKA_E2E_PYTHON || path.join(temp,'disabled-python-for-isolation-test'),
   };
   client=await electron.launch({executablePath:exe,args:[desktop],cwd:desktop,env:isolatedEnv,timeout:30000});
   const page=await client.firstWindow({timeout:30000});
@@ -148,6 +148,40 @@ try {
   assert.equal((await call('write',{id,path:'index.html',content:'stale overwrite',expectedGeneration:0})).ok,false);
   assert.equal(fs.readFileSync(fileA,'utf8'),sentinel);
   pass('真实Electron创建检查点、预览和恢复前备份；过期预览、同步锁和旧文件代际拒绝');
+  if(process.env.KAKA_E2E_PYTHON){
+    // A real CPython child, only synthetic code via the restricted interpreter.
+    const sessionEpoch=await epoch(),generation=restored.data.fileGeneration;
+    const write=async(code)=>{const v=await call('write',{id,path:'lesson.py',content:code,expectedEpoch:sessionEpoch,expectedGeneration:generation});assert.ok(v.ok,v.message);};
+    const source=()=>call('read',{id,path:'lesson.py',expectedEpoch:sessionEpoch,expectedGeneration:generation});
+    const activate=async(projectId,gen)=>{const a=await call('activate',{id:projectId,expectedEpoch:sessionEpoch,expectedGeneration:gen});assert.ok(a.ok&&a.value.ok,a.message||a.value?.error?.message);};
+    await activate(id,generation);
+    await page.evaluate(()=>{window.__pythonEvents=[];window.kaka.projects.onRunEvent(event=>window.__pythonEvents.push(event));});
+    const events=(runId)=>page.evaluate(runId=>window.__pythonEvents.filter(x=>x.runId===runId),runId);
+    const awaitEvent=async(runId,predicate)=>page.waitForFunction(({runId,predicate})=>window.__pythonEvents.some(x=>x.runId===runId&&(predicate==='exit'?x.type==='exit'||x.type==='error':x.type==='output'&&x.text.includes(predicate))),{runId,predicate},{timeout:12000});
+    const start=async(runId,mode='education',hash)=>{const r=await source();assert.ok(r.value.sourceHash);return call('runFile',{id,path:'lesson.py',runId,expectedEpoch:sessionEpoch,expectedGeneration:generation,expectedSourceHash:hash||r.value.sourceHash,mode,...(mode==='native'?{confirmedNative:true}:{})});};
+    await write('name = input("Synthetic input? ")\nprint("Hello", name)\nfor i in range(3):\n    print(i)\n');
+    const runId='run_python_e2e_'+crypto.randomBytes(8).toString('hex');
+    const wrong=await start('run_bad_hash_'+crypto.randomBytes(8).toString('hex'),'education','0'.repeat(64));assert.ok(!wrong.ok||!wrong.value.ok);
+    const native=await start('run_native_denied_'+crypto.randomBytes(8).toString('hex'),'native');assert.ok(!native.ok||!native.value.ok);
+    const started=await start(runId);assert.ok(started.ok&&started.value.ok,started.message||started.value?.error?.message);
+    await awaitEvent(runId,'Synthetic input?');
+    const input=await call('writeRun',{runId,projectId:id,expectedEpoch:sessionEpoch,expectedGeneration:generation,text:'Fixture'});
+    assert.ok(input.ok&&input.value.ok);
+    await awaitEvent(runId,'exit');
+    const result=await events(runId),output=result.filter(x=>x.type==='output').map(x=>x.text).join('');
+    assert.match(output,/Hello Fixture/);assert.match(output,/0\s+1\s+2/);assert.equal(result.find(x=>x.type==='exit').code,0);
+    assert.ok(result.every(e=>e.epoch===sessionEpoch&&e.projectId===id&&e.generation===generation&&e.mode==='education'));
+    pass('真实教学Python交互输入、循环输出、源哈希校验，学生完整模式拒绝');
+    await write('open("forbidden-test.txt", "w")\n');
+    const blockedId='run_blocked_'+crypto.randomBytes(8).toString('hex');const blocked=await start(blockedId);assert.ok(blocked.ok&&blocked.value.ok);await awaitEvent(blockedId,'exit');
+    assert.notEqual((await events(blockedId)).find(x=>x.type==='exit')?.code,0);
+    assert.equal(fs.existsSync(path.join(aRoot,id,'forbidden-test.txt')),false);
+    await write('value = input("Waiting for stop")\nprint(value)\n');
+    const stopId='run_stop_'+crypto.randomBytes(8).toString('hex');const waiting=await start(stopId);assert.ok(waiting.ok&&waiting.value.ok);await awaitEvent(stopId,'Waiting for stop');
+    const other=await call('create',{title:'Synthetic next project'});assert.ok(other.ok);await activate(other.value.meta.id,other.value.fileGeneration??0);
+    const oldInput=await call('writeRun',{runId:stopId,projectId:id,expectedEpoch:sessionEpoch,expectedGeneration:generation,text:'late'});assert.ok(!oldInput.ok||!oldInput.value.ok);
+    await activate(id,generation);pass('教学模式禁止文件IO，切换项目停止旧Python且旧输入拒绝');
+  }
   assert.ok((await logout()).ok);
   assert.equal((await info()).paths.projects,null);
   assert.equal((await call('read',{id,path:'index.html'})).ok,false);

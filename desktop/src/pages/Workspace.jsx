@@ -6,6 +6,7 @@ import KnowledgeTool from './KnowledgeTool.jsx';
 import TeachingTools from './TeachingTools.jsx';
 import PublicShare,{publicShareAccess} from './PublicShare.jsx';
 import CheckpointTool,{checkpointAccess} from './CheckpointTool.jsx';
+import './PythonRun.css';
 import {teachingAccess,classroomDisplay} from '../teaching-tools.mjs';
 import {knowledgeAccess,knowledgeModelFor} from '../knowledge-references.mjs';
 import { cloudRequest, k } from '../cloud.js';
@@ -39,7 +40,17 @@ const PROVIDER_LABELS = { deepseek: 'DeepSeek', doubao: '豆包' };
 const BINARY_FILE_RE = /\.(?:png|jpe?g|gif|webp|bmp|ico|tiff?|heic|avif|mp3|wav|ogg|m4a|aac|flac|mp4|m4v|mov|avi|webm|mkv|woff2?|ttf|otf|eot|zip|rar|7z|gz|tgz|bz2|xz|pdf|exe|dll|dylib|so|bin|class|jar|pyc|pyo|wasm|o|a)$/i;
 const isTextFilePath = (filePath = '') => Boolean(filePath) && !BINARY_FILE_RE.test(String(filePath));
 const isPythonPath = (filePath = '') => /\.py$/i.test(String(filePath));
-const isRunBusy = (run) => Boolean(run && ['starting', 'running', 'stopping'].includes(run.status));
+const isRunBusy = (run) => Boolean(run && ['preparing','starting','running','stopping'].includes(run.status));
+const RUN_HASH=/^[a-f0-9]{64}$/;
+const runEnvelope=run=>({runId:run.runId,projectId:run.projectId,expectedEpoch:run.epoch,expectedGeneration:run.generation});
+const runError=e=>typeof e?.error==='string'?e.error:e?.error?.message||e?.message||'无法运行 Python';
+function nativePythonAllowed(session,meta){
+  const u=session?.user,o=session?.org,a=Array.isArray(session?.capabilities)?session.capabilities:null,b=Array.isArray(u?.capabilities)?u.capabilities:null,c=new Set(a&&b?a.filter(x=>b.includes(x)):a||b||[]);
+  return Boolean(checkpointAccess(session)&&['teacher','org_admin'].includes(u?.role)&&o?.status==='active'&&c.has('class.read')&&!meta?.classroom);
+}
+function runModeLabel(mode){return mode==='native'?'本机完整 Python（非沙箱）':'教学 Python';}
+const INPUT_MAX=4096;
+const inputValid=text=>typeof text==='string'&&!/[\r\n]/.test(text)&&new TextEncoder().encode(text).length<=INPUT_MAX;
 
 export default function Workspace({ user, session, access, notify, engine, onModelChange, onOpenCommunity, onProjectsChange, newSessionNonce = 0, openRequest = null }) {
   const [projects, setProjects] = useState([]);
@@ -89,6 +100,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
   const [deletingFile, setDeletingFile] = useState(null);
   const [runState, setRunState] = useState(null);
   const [runInput, setRunInput] = useState('');
+  const [runInputBusy,setRunInputBusy]=useState(false);
 
   const projectRef = useRef(null);
   const currentIdRef = useRef(null);
@@ -114,6 +126,8 @@ export default function Workspace({ user, session, access, notify, engine, onMod
   const mountedRef = useRef(true);
   const handleRunEventRef = useRef(null);
   const runRef = useRef(null);
+  const runInputLockRef=useRef(null);
+  const canRunRef=useRef(false);canRunRef.current=Boolean(access.workManage&&checkpointAccess(session));
   const selectedFileRef = useRef(null);
   const editorPathRef = useRef(null);
   const runOutputRef = useRef(null);
@@ -130,6 +144,8 @@ export default function Workspace({ user, session, access, notify, engine, onMod
   const teachingAllowed=teachingAccess(session);
   const sharingAllowed=publicShareAccess(session);
   const checkpointAllowed=Boolean(access.workManage&&checkpointAccess(session)&&k?.checkpoints);
+  const pythonAllowed=Boolean(access.workManage&&checkpointAccess(session));
+  const nativeAllowed=Boolean(pythonAllowed&&nativePythonAllowed(session,project?.meta));
   const knowledgeModel=access.ai?knowledgeModelFor(engine,activeModelId,activeModel):null;
   const knowledgeModelKey=knowledgeModel?[knowledgeModel.id,knowledgeModel.provider,knowledgeModel.upstream_model,knowledgeModel.binding_version].join(':'):'readonly:'+activeModelId+':'+String(engine?.upstreamModel||'');
   const modelShort = activeModelUnavailable?'kaka-code（不可用）':activeIsDemo?'kaka-local':activeModelId==='kaka-code'?`kaka-code · ${activeModel.upstream_model||'编程模型'}`:(activeModel.upstream_model||activeModelId);
@@ -173,6 +189,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
       const data=await k.projects.get({id:context.projectId,expectedEpoch:context.epoch});
       if(!isCheckpointCurrent(context))return;
       if(data?.meta?.id!==context.projectId||!Array.isArray(data.files)||codeDirtyRef.current||(Number.isSafeInteger(result?.fileGeneration)&&(data.fileGeneration??0)!==result.fileGeneration))throw new Error('无法安全刷新本机文件');
+      await activateRunProject(data,context.epoch);if(!isCheckpointCurrent(context))return;
       // Only the local tree and generation change; chat and cloud metadata remain unchanged.
       const cur=projectRef.current;setCurrentProject({...cur,files:data.files,fileGeneration:data.fileGeneration??0});
       const old=selectedFileRef.current;
@@ -202,11 +219,16 @@ export default function Workspace({ user, session, access, notify, engine, onMod
       runningRef.current = null;
       k.engine.cancel({ taskId: run?.taskId,requestId:run?.requestId,expectedEpoch:session?.epoch }).catch(() => {});
       const scriptRun = runRef.current;
-      if (isRunBusy(scriptRun)) k.projects.stopRun({ runId: scriptRun.runId }).catch(() => {});
+      runRef.current=null;
+      if (isRunBusy(scriptRun)&&scriptRun.status!=='preparing') k.projects.stopRun(runEnvelope(scriptRun)).catch(() => {});
     };
   }, []);
 
   useEffect(()=>{if(checkpointRef.current&&!isCheckpointCurrent(checkpointRef.current))closeCheckpointTool();},[checkpointAllowed,session?.epoch,sessionIdentity]);
+  useEffect(()=>{
+    const old=runRef.current;
+    if(old&&(!runContextCurrent(old)||(old.mode==='native'&&!nativeAllowed))){resetRunState();if(isRunBusy(old)&&old.status!=='preparing')k.projects.stopRun(runEnvelope(old)).catch(()=>{});}
+  },[pythonAllowed,nativeAllowed,session?.epoch,sessionIdentity]);
 
   useEffect(()=>{
     if(access.ai)return;
@@ -251,7 +273,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
     const pid = project.meta.id;const generation=project.fileGeneration??0;
     if (!activeEditorPath) { setCode(''); setCodeError('工作区里还没有可以打开的文件，先告诉阿飞你想做什么吧。'); return () => { alive = false; }; }
     const filePath = activeEditorPath;
-    k.projects.read({ id: pid, path: filePath,expectedEpoch:session?.epoch })
+    k.projects.read({ id: pid, path: filePath,expectedEpoch:session?.epoch,expectedGeneration:generation })
       .then((r) => {
         if (alive && !codeDirtyRef.current && projectRef.current?.meta.id === pid && (projectRef.current.fileGeneration??0)===generation && editorPathRef.current === filePath) {
           setCode(r.content || ''); codeDirtyRef.current = false; setCodeDirty(false); setCodeStale(false); setCodeError('');
@@ -340,111 +362,120 @@ export default function Workspace({ user, session, access, notify, engine, onMod
     if (!silent) notify('已让阿飞停下来啦，想继续时再告诉我就好', 'info');
   }
 
+  async function activateRunProject(data,epoch){
+    // Existing synthetic bridges may omit activate; the real main requires it
+    // before any execution and validates the project generation itself.
+    if(!k.projects.activate)return;
+    const res=await k.projects.activate({id:data.meta.id,expectedEpoch:epoch,expectedGeneration:data.fileGeneration??0});
+    if(!res?.ok||res.projectId!==data.meta.id||res.generation!==(data.fileGeneration??0))throw new Error(runError(res));
+  }
+  function runContextCurrent(run){
+    return Boolean(run&&mountedRef.current&&canRunRef.current&&sessionEpochRef.current===run.epoch&&identityRef.current===run.identity&&currentIdRef.current===run.projectId&&projectRef.current?.meta?.id===run.projectId&&(projectRef.current.fileGeneration??0)===run.generation);
+  }
+  function currentRun(run){return runContextCurrent(run)&&runRef.current?.runId===run.runId;}
   function replaceRunState(next) {
     runRef.current = next;
     if (mountedRef.current) setRunState(next);
   }
-
   function resetRunState() {
-    runRef.current = null;
-    if (mountedRef.current) { setRunState(null); setRunInput(''); }
+    runRef.current = null;runInputLockRef.current=null;
+    if (mountedRef.current) { setRunState(null); setRunInput('');setRunInputBusy(false); }
   }
-
   function updateRun(runId, patch) {
     const cur = runRef.current;
-    if (!cur || cur.runId !== runId) return;
+    if (!cur || cur.runId !== runId||!runContextCurrent(cur)) return;
     const next = typeof patch === 'function' ? patch(cur) : { ...cur, ...patch };
     replaceRunState(next);
   }
-
   function appendRunChunk(runId, stream, text) {
     const cur = runRef.current;
-    if (!cur || cur.runId !== runId || !text) return;
+    if (!cur || cur.runId !== runId || !text||!runContextCurrent(cur)) return;
     const output = [...(cur.output || []), { stream, text: String(text) }];
     let total = output.reduce((n, part) => n + part.text.length, 0);
     while (total > 160000 && output.length > 1) total -= output.shift().text.length;
     replaceRunState({ ...cur, output });
   }
-
   function appendRunNotice(runId, text, stream = 'system') {
     const cur = runRef.current;
-    if (!cur || cur.runId !== runId) return;
+    if (!cur || cur.runId !== runId||!runContextCurrent(cur)) return;
     const last = cur.output?.[cur.output.length - 1]?.text || '';
     const prefix = last && !last.endsWith('\n') ? '\n' : '';
     appendRunChunk(runId, stream, `${prefix}${text}${String(text).endsWith('\n') ? '' : '\n'}`);
   }
-
   handleRunEventRef.current = (evt) => {
     const cur = runRef.current;
-    if (!evt || !cur || evt.runId !== cur.runId) return;
-    if (evt.type === 'started') { updateRun(cur.runId, { status: 'running', startedAt: evt.startedAt || cur.startedAt }); return; }
+    if (!evt||!cur||!isRunBusy(cur)||!runContextCurrent(cur)||evt.runId!==cur.runId||evt.projectId!==cur.projectId||evt.path!==cur.path||evt.epoch!==cur.epoch||evt.generation!==cur.generation||evt.mode!==cur.mode||evt.sourceHash!==cur.sourceHash) return;
+    if (evt.type === 'started') { if(cur.status!=='stopping')updateRun(cur.runId,{status:'running',startedAt:evt.startedAt||cur.startedAt});return; }
     if (evt.type === 'output') { appendRunChunk(cur.runId, evt.stream === 'stderr' ? 'stderr' : 'stdout', evt.text); return; }
     if (evt.type === 'input') { appendRunChunk(cur.runId, 'input', evt.text); return; }
     if (evt.type === 'error') {
-      appendRunNotice(cur.runId, `启动失败：${evt.message || '未知错误'}`, 'stderr');
-      updateRun(cur.runId, { status: 'error', error: evt.message || '启动失败' });
+      appendRunNotice(cur.runId, `运行失败：${evt.message || '未知错误'}`, 'stderr');
+      updateRun(cur.runId, { status: 'error', error: evt.message || '运行失败',stopping:false });
       return;
     }
     if (evt.type === 'exit') {
       const seconds = `${((evt.durationMs || 0) / 1000).toFixed(2)} s`;
-      let notice;
-      if (evt.limitExceeded) notice = '程序输出超过 1 MB，已自动停止。';
-      else if (evt.stopped) notice = `程序已停止 · 运行 ${seconds}`;
-      else if (evt.code === 0) notice = `运行结束 · 退出码 0 · 耗时 ${seconds}`;
-      else notice = `运行结束 · 退出码 ${evt.code ?? '无'}${evt.signal ? ` · 信号 ${evt.signal}` : ''} · 耗时 ${seconds}`;
-      const stream = evt.stopped || evt.code === 0 ? 'system' : 'stderr';
-      appendRunNotice(cur.runId, notice, stream);
-      updateRun(cur.runId, { status: evt.stopped ? 'stopped' : evt.code === 0 ? 'exited' : 'failed', exitCode: evt.code, signal: evt.signal || null, durationMs: evt.durationMs || 0, stopping: false });
-      refreshFiles(cur.projectId).catch(() => {});
+      let notice,status;
+      if(evt.timedOut||evt.reason==='timeout'){notice=`运行超时，程序已自动停止 · ${seconds}`;status='timeout';}
+      else if(evt.limitExceeded||evt.reason==='output_limit'){notice=`程序输出达到上限，已自动停止${cur.outputLimitBytes?`（${Math.round(cur.outputLimitBytes/1024)} KiB）`:''}。`;status='limit';}
+      else if(evt.stopped||['stopped','activation_changed','session_revoked'].includes(evt.reason)){notice=`程序已停止 · 运行 ${seconds}`;status='stopped';}
+      else if(evt.code===0){notice=`运行结束 · 退出码 0 · 耗时 ${seconds}`;status='exited';}
+      else{notice=`运行结束 · 退出码 ${evt.code??'无'}${evt.signal?` · 信号 ${evt.signal}`:''} · 耗时 ${seconds}`;status='failed';}
+      appendRunNotice(cur.runId,notice,['exited','stopped'].includes(status)?'system':'stderr');
+      updateRun(cur.runId,{status,exitCode:evt.code,signal:evt.signal||null,durationMs:evt.durationMs||0,stopping:false});
+      if(cur.mode==='native')refreshAfterEngineFile(cur.projectId,cur.path,false,cur.generation).catch(()=>{});
     }
   };
-
-  async function stopPythonRun(silent = false) {
-    const cur = runRef.current;
-    if (!cur || !isRunBusy(cur) || cur.stopping) return;
-    updateRun(cur.runId, { stopping: true, status: cur.status === 'starting' ? 'stopping' : cur.status });
-    try { await k.projects.stopRun({ runId: cur.runId }); } catch { /* exit event reconciles state */ }
-    if (!silent) notify('正在停止运行…', 'info');
+  async function stopPythonRun(silent=false){
+    const cur=runRef.current;
+    if(!cur||!isRunBusy(cur)||cur.stopping||!currentRun(cur))return;
+    if(cur.status==='preparing'){appendRunNotice(cur.runId,'已取消启动，未执行程序。');updateRun(cur.runId,{status:'stopped'});return;}
+    updateRun(cur.runId,{stopping:true,status:'stopping'});
+    try{
+      const r=await k.projects.stopRun(runEnvelope(cur));
+      if(!currentRun(cur)||!isRunBusy(runRef.current))return;
+      if(!r?.ok)throw new Error(runError(r));
+      if(r.alreadyExited&&cur.status==='running'){appendRunNotice(cur.runId,'程序已结束，无须再次停止。');updateRun(cur.runId,{status:'stopped',stopping:false});}
+      else if(!silent)notify('正在停止运行…','info');
+    }catch(e){if(currentRun(cur)&&isRunBusy(runRef.current)){appendRunNotice(cur.runId,`停止未确认：${runError(e)}`,'stderr');updateRun(cur.runId,{status:cur.status,stopping:false});}}
   }
-
-  async function runPython() {
-    const curProject = projectRef.current;
-    const filePath = activeEditorPath;
-    if (checkpointRef.current||fileMutationRef.current||syncLockRef.current||publishLockRef.current||!curProject || !filePath || !isPythonPath(filePath) || isRunBusy(runRef.current)) return;
-    if (runningRef.current) { notify('阿飞正在创作，请等它完成再运行代码。', 'info'); return; }
-    if (codeDirtyRef.current) {
-      const saved = await saveCode(true);
-      if (!saved) return;
-    }
-    const runId = `run_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
-    const initial = {
-      runId, projectId: curProject.meta.id, path: filePath, status: 'starting', startedAt: Date.now(),
-      output: [{ stream: 'system', text: `▶ Python · ${filePath}\n` }], exitCode: null, signal: null, stopping: false,
-    };
-    replaceRunState(initial);
-    setRunInput('');
-    try {
-      const res = await k.projects.runFile({ id: curProject.meta.id, path: filePath, runId,expectedEpoch:session?.epoch,expectedGeneration:curProject.fileGeneration??0 });
-      if (!res?.ok) throw new Error(res?.error || '启动失败');
-    } catch (e) {
-      const msg = e?.message || '无法启动 Python';
-      if (runRef.current?.runId === runId && runRef.current.status === 'starting') {
-        appendRunNotice(runId, `启动失败：${msg}`, 'stderr');
-        updateRun(runId, { status: 'error', error: msg });
+  async function runPython(mode='education'){
+    const curProject=projectRef.current,filePath=activeEditorPath;
+    if(!pythonAllowed||checkpointRef.current||fileMutationRef.current||syncLockRef.current||publishLockRef.current||!curProject||!isPythonPath(filePath)||isRunBusy(runRef.current)||currentIdRef.current!==curProject.meta.id)return;
+    if(runningRef.current||engineStopRef.current){notify('阿飞正在创作或停止中，请等它完成再运行代码。','info');return;}
+    if(mode==='native'&&(!nativePythonAllowed(session,curProject.meta)||codeDirtyRef.current)){notify('请先保存代码，并确认当前账号允许本机完整 Python。','info');return;}
+    const initial={runId:`run_${Date.now().toString(36)}_${Math.random().toString(36).slice(2,10)}`,projectId:curProject.meta.id,path:filePath,epoch:session.epoch,generation:curProject.fileGeneration??0,identity:sessionIdentity,mode,sourceHash:null,status:'preparing',startedAt:Date.now(),output:[{stream:'system',text:`▶ ${runModeLabel(mode)} · ${filePath}\n`}],stopping:false};
+    runInputLockRef.current=null;setRunInputBusy(false);setRunInput('');replaceRunState(initial);
+    const stillPreparing=()=>{if(!currentRun(initial)||runRef.current.status!=='preparing')return false;if(editorPathRef.current!==filePath){appendRunNotice(initial.runId,'编辑目标已切换，本次运行已取消。');updateRun(initial.runId,{status:'stopped'});return false;}return true;};
+    try{
+      if(codeDirtyRef.current){const saved=await saveCode(true);if(!saved){if(stillPreparing()){appendRunNotice(initial.runId,'代码未保存，已取消运行。','stderr');updateRun(initial.runId,{status:'error'});}return;}}
+      if(!stillPreparing())return;
+      const source=await k.projects.read({id:initial.projectId,path:initial.path,expectedEpoch:initial.epoch,expectedGeneration:initial.generation});
+      if(!stillPreparing())return;
+      if(codeDirtyRef.current||!RUN_HASH.test(source?.sourceHash)||typeof source?.content!=='string')throw new Error('无法核对当前磁盘源码，请重新打开文件后再运行。');
+      if(mode==='native'){
+        if(!nativePythonAllowed(session,projectRef.current?.meta))throw new Error('当前项目或账号不允许本机完整 Python。');
+        if(source.content!==code){setCode(source.content);throw new Error('磁盘源码发生变化。已重新读取，请查看代码并再次确认运行。');}
+        const confirmed=window.confirm(`本机完整 Python（非沙箱）：程序可能以本机操作系统权限读取、修改或执行文件，并访问网络。仅运行你已确认来源可信且理解的代码。\n\n当前文件：${filePath}\n源码 SHA-256：${source.sourceHash}\n\n你确认本次运行该文件吗？`);
+        if(!confirmed){appendRunNotice(initial.runId,'已取消，未运行本机完整 Python。');updateRun(initial.runId,{status:'stopped'});return;}
       }
-    }
+      if(!stillPreparing())return;
+      updateRun(initial.runId,{status:'starting',sourceHash:source.sourceHash});
+      const res=await k.projects.runFile({id:initial.projectId,path:filePath,runId:initial.runId,expectedEpoch:initial.epoch,expectedGeneration:initial.generation,expectedSourceHash:source.sourceHash,mode,...(mode==='native'?{confirmedNative:true}:{})});
+      if(!currentRun(initial)){if(res?.ok)k.projects.stopRun(runEnvelope(initial)).catch(()=>{});return;}
+      if(!res?.ok)throw new Error(runError(res));
+      if(res.runId!==initial.runId||res.projectId!==initial.projectId||res.path!==initial.path||res.mode!==mode||res.sourceHash!==source.sourceHash||!Number.isFinite(res.timeoutMs)||res.timeoutMs<=0||!Number.isFinite(res.outputLimitBytes)||res.outputLimitBytes<=0){k.projects.stopRun(runEnvelope(initial)).catch(()=>{});throw new Error('运行确认与请求不一致，已请求停止。');}
+      updateRun(initial.runId,{timeoutMs:res.timeoutMs,outputLimitBytes:res.outputLimitBytes});
+      if(runRef.current.status==='stopping'){const stopped=await k.projects.stopRun(runEnvelope(initial));if(stopped?.alreadyExited&&currentRun(initial)&&isRunBusy(runRef.current)){appendRunNotice(initial.runId,'程序已停止。');updateRun(initial.runId,{status:'stopped',stopping:false});}}
+    }catch(e){if(currentRun(initial)&&isRunBusy(runRef.current)){const msg=runError(e);appendRunNotice(initial.runId,`无法运行：${msg}`,'stderr');updateRun(initial.runId,{status:'error',error:msg,stopping:false});}}
   }
-
-  async function sendRunInput(event) {
-    event?.preventDefault?.();
-    const cur = runRef.current;
-    if (!cur || !['starting', 'running'].includes(cur.status)) return;
-    const text = runInput;
-    setRunInput('');
-    try {
-      const res = await k.projects.writeRun({ runId: cur.runId, text });
-      if (!res?.ok) { setRunInput(text); notify(res?.error || '程序没有接收输入', 'info'); }
-    } catch (e) { setRunInput(text); notify('发送输入失败：' + (e.message || '未知错误'), 'error'); }
+  async function sendRunInput(event){
+    event?.preventDefault?.();const cur=runRef.current;
+    if(!currentRun(cur)||cur.status!=='running'||cur.stopping||runInputLockRef.current||!inputValid(runInput))return;
+    const text=runInput;runInputLockRef.current=cur.runId;setRunInputBusy(true);setRunInput('');
+    try{const r=await k.projects.writeRun({...runEnvelope(cur),text});if(currentRun(cur)&&runRef.current.status==='running'&&!r?.ok){setRunInput(text);notify(runError(r),'info');}}
+    catch(e){if(currentRun(cur)&&runRef.current.status==='running'){setRunInput(text);notify('发送输入失败：'+runError(e),'error');}}
+    finally{if(runInputLockRef.current===cur.runId){runInputLockRef.current=null;if(currentRun(cur))setRunInputBusy(false);}}
   }
 
   function openWorkspaceFile(file) {
@@ -704,19 +735,17 @@ export default function Workspace({ user, session, access, notify, engine, onMod
     const current=()=>mountedRef.current&&seq===openSeqRef.current;
     // 切换作品后，旧媒体对话框/轮询不再作用于新作品。
     mediaSeqRef.current++;setMediaTool(null);setVisionTool(null);setKnowledgeTool(null);setTeachingTool(null);setSharingTool(null);setMediaBusy(false);
+    const oldRun=runRef.current;resetRunState();setOpening(true);
     if (runningRef.current) await stopActive(true);
-    if (isRunBusy(runRef.current)) {
-      const oldRun = runRef.current;
-      updateRun(oldRun.runId, { status: 'stopping', stopping: true });
-      try { await k.projects.stopRun({ runId: oldRun.runId }); } catch { /* ignore */ }
-    }
+    if (isRunBusy(oldRun)&&oldRun.status!=='preparing')try{await k.projects.stopRun(runEnvelope(oldRun));}catch{/* activate validates termination */}
     if(!current())return;
     currentIdRef.current = id;
-    setCurrentId(id); setOpening(true); setLoadError('');
+    setCurrentId(id); setLoadError('');
     try {
       const data = await k.projects.get({ id,expectedEpoch:session?.epoch });
       if (!current()) return;
       if (!data.meta) throw new Error('项目不存在');
+      await activateRunProject(data,session?.epoch);if(!current())return;
       data.messages = Array.isArray(data.messages) ? data.messages : [];
       data.files = Array.isArray(data.files) ? data.files : [];
       setCurrentProject(data);
@@ -971,12 +1000,12 @@ export default function Workspace({ user, session, access, notify, engine, onMod
   const hasIndex = files.some((f) => f.path === 'index.html');
   const hasTextFile = files.some((f) => isTextFilePath(f.path));
   const runningHere = Boolean(running && running.projectId === currentIdRef.current);
-  const activeRun = runState && runState.projectId === meta.id ? runState : null;
+  const activeRun = runState&&runContextCurrent(runState)&&(!runState.mode||runState.mode!=='native'||nativeAllowed)?runState:null;
   const runBusy = isRunBusy(activeRun);
   let runStatusText = '就绪';
   let runStatusTone = 'ready';
   if (activeRun) {
-    const map = { starting: ['正在启动…', 'busy'], running: ['运行中', 'busy'], stopping: ['正在停止…', 'busy'], exited: ['已完成', 'ok'], failed: ['运行出错', 'bad'], error: ['启动失败', 'bad'], stopped: ['已停止', 'idle'] };
+    const map = { preparing:['准备源码…','busy'],starting: ['正在启动…', 'busy'], running: ['运行中', 'busy'], stopping: ['正在停止…', 'busy'], exited: ['已完成', 'ok'], failed: ['运行出错', 'bad'], error: ['运行失败', 'bad'],timeout:['运行超时','bad'],limit:['输出达到上限','bad'], stopped: ['已停止', 'idle'] };
     runStatusText = map[activeRun.status]?.[0] || '就绪';
     runStatusTone = map[activeRun.status]?.[1] || 'ready';
   }
@@ -994,6 +1023,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
   if (cloudStatus === 'taken_down') statusLabel = '平台已下架';
   if (cloudStatus === 'unknown_error') statusLabel = '云端状态异常';
   if(meta.cloudWorkId&&!bindingAllowed)statusLabel=bindingAccess[meta.id]==='denied'?'当前账号无权修改此云端作品':bindingAccess[meta.id]==='unavailable'?'暂时无法确认云端权限':'正在确认云端权限…';
+  const runStartDisabled=Boolean(!pythonAllowed||runBusy||savingCode||runningHere||engineStopping||fileMutation||syncing||publishing||opening||checkpointTool||mediaBusy);
   const checkpointBusy=Boolean(fileMutation||syncing||publishing||runningHere||engineStopping||runBusy||savingCode||deletingFile||loading||opening||loadError||mediaBusy||sharingTool||visionTool||knowledgeTool||teachingTool||mediaTool||materialsOpen);
   const checkpointReason=codeDirty?'当前编辑有未保存的修改。请关闭检查点，先保存代码或明确取消未保存修改，再继续。':checkpointBusy?'作品正在加载、创作、运行、写入或同步，请等待结束后再操作检查点。':'';
   const checkpointVisible=Boolean(checkpointAllowed&&checkpointTool&&checkpointTool.projectId===meta.id&&checkpointTool.epoch===session?.epoch&&isCheckpointCurrent(checkpointTool));
@@ -1200,24 +1230,27 @@ export default function Workspace({ user, session, access, notify, engine, onMod
                   onKeyDown={(e) => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') { e.preventDefault(); if (codeDirtyRef.current) saveCode(); } else if (e.key === 'Tab') { e.preventDefault(); const el = e.target; const s = el.selectionStart, t = el.selectionEnd; const next = code.slice(0, s) + '  ' + code.slice(t); setCode(next); codeDirtyRef.current = true; setCodeDirty(true); setTimeout(() => { el.selectionStart = el.selectionEnd = s + 2; }, 0); } }}
                 />
               </div>
-              {(isPythonPath(activeEditorPath) || activeRun) && (
-                <div className={`km-runner ${runBusy ? 'is-running' : ''}`} aria-label="内置运行终端">
+              {(pythonAllowed&&(isPythonPath(activeEditorPath)||activeRun))&&(
+                <section className={`km-runner ${runBusy?'is-running':''}`} aria-label="内置运行终端" role="region">
                   <div className="km-runner-head">
-                    <div className="km-runner-title"><Icon name="terminal" size={15} /><b>运行终端</b><span className={`km-runner-state ${runStatusTone}`}><i />{runStatusText}</span>{activeRun?.path && activeRun.path !== activeEditorPath && <span className="km-runner-file" title={activeRun.path}>{activeRun.path}</span>}</div>
+                    <div className="km-runner-title"><Icon name="terminal" size={15}/><b>{runModeLabel(activeRun?.mode||'education')}</b><span className={`km-runner-state ${runStatusTone}`}><i/>{runStatusText}</span>{activeRun?.path&&activeRun.path!==activeEditorPath&&<span className="km-runner-file" title={activeRun.path}>{activeRun.path}</span>}</div>
                     <div className="km-runner-actions">
-                      {isPythonPath(activeEditorPath) && <button type="button" className="km-run-btn" disabled={runBusy || savingCode || runningHere} title={runningHere ? '阿飞正在创作，完成后即可运行' : codeDirty ? '会自动保存当前修改后运行' : '在软件内运行这个 Python 文件'} onClick={runPython}><Icon name="play" size={13} />{runBusy ? '运行中…' : '运行'}</button>}
-                      {runBusy && <button type="button" className="km-run-stop-btn" disabled={activeRun?.stopping} onClick={() => stopPythonRun(false)}><span className="km-stop-glyph" />{activeRun?.stopping ? '停止中…' : '停止'}</button>}
+                      {isPythonPath(activeEditorPath)&&<button type="button" className="km-run-btn" aria-label="运行" disabled={runStartDisabled} title={codeDirty?'会自动保存当前修改后运行教学 Python':'运行教学 Python（默认受限模式）'} onClick={()=>runPython('education')}><Icon name="play" size={13}/>{runBusy?'运行中…':'运行教学 Python'}</button>}
+                      {isPythonPath(activeEditorPath)&&nativeAllowed&&<button type="button" className="km-run-native-btn" disabled={runStartDisabled||codeDirty} title={codeDirty?'先保存代码，再选择本机完整 Python':'仅可信代码，每次确认；非沙箱'} onClick={()=>runPython('native')}>本机完整 Python（非沙箱）</button>}
+                      {runBusy&&<button type="button" className="km-run-stop-btn" disabled={activeRun?.stopping} onClick={()=>stopPythonRun(false)}><span className="km-stop-glyph"/>{activeRun?.stopping?'停止中…':'停止'}</button>}
                     </div>
                   </div>
-                  <div className="km-runner-output" ref={runOutputRef} role="log" aria-label="Python 运行输出" tabIndex={0}>
-                    {activeRun ? <pre>{activeRun.output.map((part, i) => <span key={i} className={`km-run-${part.stream}`}>{part.text}</span>)}</pre> : (
-                      <div className="km-runner-empty"><span className="km-runner-prompt">›_</span><div><b>在软件里直接运行 Python</b><p>点击「运行」即可看到真实输出；支持 input() 交互输入。程序的工作目录是当前作品文件夹。</p></div></div>
-                    )}
+                  <div className={`km-runner-policy ${activeRun?.mode==='native'?'native':''}`}>
+                    {activeRun?.mode==='native'?'本机完整 Python 非沙箱，具有本机操作系统权限。请仅运行本次已确认的可信代码。':'教学 Python 支持变量、循环、条件、列表、函数、print() 和 input() 等基础语法。不支持 import、对象方法（如 append）或文件、网络、系统访问；不执行任意系统命令。'}
+                    {activeRun?.timeoutMs&&activeRun?.outputLimitBytes&&<span> · 本次限制：{activeRun.timeoutMs/1000} 秒，输出 {Math.round(activeRun.outputLimitBytes/1024)} KiB</span>}
                   </div>
-                  {activeRun && <form className="km-runner-input" onSubmit={sendRunInput}><span>›</span><input aria-label="向运行中的程序发送输入" value={runInput} onChange={(e) => setRunInput(e.target.value)} disabled={!['starting', 'running'].includes(activeRun.status) || activeRun.stopping} placeholder={['starting', 'running'].includes(activeRun.status) ? '输入一行内容，回车发送给程序…' : '程序已结束'} autoComplete="off" spellCheck={false} /><button type="submit" disabled={!['starting', 'running'].includes(activeRun.status) || activeRun.stopping || !runInput.length}>发送</button></form>}
-                </div>
+                  <div className="km-runner-output" ref={runOutputRef} role="log" aria-label="Python 运行输出" tabIndex={0}>
+                    {activeRun?<pre>{activeRun.output.map((part,i)=><span key={i} className={`km-run-${part.stream}`}>{part.text}</span>)}</pre>:<div className="km-runner-empty"><span className="km-runner-prompt">›_</span><div><b>用默认教学 Python 运行你的代码</b><p>点击运行，查看真实输出。支持逐行输入；遇到不支持的语法会显示错误，不会切换到完整 Python。</p></div></div>}
+                  </div>
+                  {activeRun&&<form className="km-runner-input" onSubmit={sendRunInput}><span>›</span><input aria-label="向运行中的程序发送输入" value={runInput} onChange={e=>setRunInput(e.target.value)} disabled={activeRun.status!=='running'||activeRun.stopping||runInputBusy} placeholder={activeRun.status==='running'?'输入一行内容（可为空），回车发送…':runBusy?'等待程序启动…':'程序已结束'} autoComplete="off" spellCheck={false}/><button type="submit" disabled={activeRun.status!=='running'||activeRun.stopping||runInputBusy||!inputValid(runInput)}>{runInputBusy?'发送中…':'发送'}</button></form>}
+                </section>
               )}
-              <div className="km-code-foot"><span>{isPythonPath(activeEditorPath) ? 'Python · 点击「运行」直接执行；编辑后再次运行会自动保存' : activeEditorPath === 'index.html' ? 'HTML · 保存后先刷新预览；同步到云端时需要再次点「同步新版本」' : `${activeEditorPath?.split('.').pop()?.toUpperCase() || '文本'} · 修改保存在本机工作区，不影响云端版本直到重新同步`}</span><span><kbd>⌘</kbd> / <kbd>Ctrl</kbd> + <kbd>S</kbd> 保存</span></div>
+              <div className="km-code-foot"><span>{isPythonPath(activeEditorPath) ? '教学 Python · 编辑后运行会先保存；完整 Python 仅限授权成人明确保存并逐次确认' : activeEditorPath === 'index.html' ? 'HTML · 保存后先刷新预览；同步到云端时需要再次点「同步新版本」' : `${activeEditorPath?.split('.').pop()?.toUpperCase() || '文本'} · 修改保存在本机工作区，不影响云端版本直到重新同步`}</span><span><kbd>⌘</kbd> / <kbd>Ctrl</kbd> + <kbd>S</kbd> 保存</span></div>
             </div>
           )}
         </div>

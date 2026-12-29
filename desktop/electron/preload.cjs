@@ -35,6 +35,7 @@ contextBridge.exposeInMainWorld('kaka', {
     saveMedia: invoke('projects:save-media'),
     mkdir: invoke('projects:mkdir'),
     deleteFile: invoke('projects:delete-file'),
+    activate:invoke('projects:activate'),
     runFile: invoke('projects:run-file'),
     writeRun: invoke('projects:run-input'),
     stopRun: invoke('projects:stop-run'),

@@ -18,6 +18,7 @@ const {ROOT:KNOWLEDGE_ROOT,ANSWER_PATH:KNOWLEDGE_ANSWER,normalizeKnowledgeModels
 const {ROOT:TEACHING_ROOT,MCP_PATH,PROTOCOL:MCP_PROTOCOL,SKILLS:TEACHING_SKILLS,normalizeCatalog:normalizeTeachingCatalog,intersectMcpTools,prepareToolArguments,normalizeToolResult,normalizeSkill}=require('./teaching-policy.cjs');
 const {ROOT:SHARE_ROOT,CAP:SHARE_CAP,MAX_SHARE_PNG,SHARE_PNG_PREFIX,assertOwnedWork,assertPublishedRevision,validateShareScreenshot,prepareShareRequest,normalizeShareDto,prepareShareIssue,safePublicShareUrl}=require('./public-share-policy.cjs');
 const {listCheckpoints,createCheckpoint,previewCheckpoint,restoreCheckpoint,hasPendingCheckpointRecovery,recoverCheckpointRestore,recoverAccountCheckpoints}=require('./checkpoint-storage.cjs');
+const {EDUCATION_LIMITS,NATIVE_LIMITS,readBoundedSource,buildPythonLaunch,minimalPythonEnv,ManagedPythonRun}=require('./python-execution.cjs');
 
 const APP_ROOT = path.join(__dirname, '..');
 const RENDERER_DIST = path.join(APP_ROOT, 'dist');
@@ -79,6 +80,9 @@ let shuttingDown = false;
 const projectRuns = new Map();
 const projectGenerations=new Map(),pendingProjectWrites=new Set(),syncLeases=new Map();
 let checkpointOperation=null;
+let activeRunProject=null,activationSequence=0,activationPending=null,pythonRunDrain=Promise.resolve({ok:true});
+const usedRunIds=new Map();
+let quitRunDrainPending=false;
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'kaka', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
@@ -187,47 +191,116 @@ function listProjectFiles(id) {
   return out.sort((a, b) => (a.path === 'index.html' ? -1 : b.path === 'index.html' ? 1 : a.path.localeCompare(b.path)));
 }
 
-function emitProjectRun(evt,epoch=sessionEpoch) {
-  if(epoch!==sessionEpoch||!signedIn('work.manage'))return;
-  try { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('project-run:event', evt); } catch { /* window may be gone */ }
+function runFailure(message,code='run_unavailable'){return {ok:false,code,error:message};}
+function sameRunProject(id,epoch,generation){return activeRunProject?.id===id&&activeRunProject.epoch===epoch&&activeRunProject.generation===generation&&generationFor(id)===generation;}
+function nativeRunAllowed(meta){
+  return ['teacher','org_admin'].includes(session.user?.role)&&signedIn('class.read')&&!Object.hasOwn(meta||{},'classroom');
 }
-
-function pythonForProjectRun() {
-  if (process.env.KAKA_PYTHON) {
-    return { cmd: process.env.KAKA_PYTHON, env: {} };
+function runIdentity(epoch,generation,id){
+  if(!Number.isSafeInteger(epoch)||epoch!==sessionEpoch||!Number.isSafeInteger(generation)||generation<0)throw Object.assign(new Error('需要当前已验证的登录和作品文件版本。'),{code:'session_changed'});
+  requireProject('work.read','work.manage');safeProjectId(id);
+  if(generationFor(id)!==generation)throw Object.assign(new Error('作品文件版本已变化，请重新加载后运行。'),{code:'project_generation_changed'});
+}
+function runContextValid(rec,{active=true}={}){
+  return rec&&rec.epoch===sessionEpoch&&signedIn('work.manage')&&signedIn('work.read')&&generationFor(rec.projectId)===rec.generation&&
+    (!active||sameRunProject(rec.projectId,rec.epoch,rec.generation));
+}
+function emitProjectRun(rec,evt) {
+  if(!runContextValid(rec))return;
+  try {
+    if(mainWindow&&!mainWindow.isDestroyed())mainWindow.webContents.send('project-run:event',{
+      runId:rec.runId,projectId:rec.projectId,path:rec.path,epoch:rec.epoch,generation:rec.generation,mode:rec.mode,sourceHash:rec.sourceHash,...evt});
+  }catch{/* window may be gone */}
+}
+function pythonForProjectRun(mode) {
+  // Educational mode never accepts an arbitrary executable or provider from
+  // the renderer. A developer-only explicit absolute interpreter override is
+  // supported; packaged builds use the verified installed runtime.
+  let cmd,sitePaths=[];
+  const installed=activeRuntimeEnv||bootstrapRuntime?.env;
+  if(!app.isPackaged&&process.env.KAKA_PYTHON)cmd=process.env.KAKA_PYTHON;
+  else if(installed?.python){
+    cmd=installed.python;
+    sitePaths=[installed.sitePackages,installed.engineRoot].filter(p=>typeof p==='string'&&path.isAbsolute(p));
+  }else if(!app.isPackaged)cmd=path.join(DEV_ENGINE_ROOT,'.venv','bin','python');
+  if(typeof cmd!=='string'||!path.isAbsolute(cmd))throw Object.assign(new Error('本机 Python 运行环境尚未准备好；不会切换到其他解释器。'),{code:'runner_unavailable'});
+  try{const st=fs.statSync(cmd);if(!st.isFile())throw Error('not file');fs.accessSync(cmd,fs.constants.X_OK);}
+  catch{throw Object.assign(new Error('本机 Python 解释器不可用；请检查已安装的运行环境。'),{code:'runner_unavailable'});}
+  return {cmd,sitePaths:mode==='native'?sitePaths:[]};
+}
+function privateRunDirectory(storage){
+  // The restricted interpreter's cwd, HOME and temp are empty per-run
+  // directories under the verified account, never the project or Hermes home.
+  // Do not use ambient HOME/TMPDIR or a renderer-supplied path.
+  runtimeUserData(); // retain existing authenticated runtime-directory integrity check
+  const parent=safeAccountPath(storage,path.join(storage.root,'python-runs'));
+  fs.mkdirSync(parent,{recursive:true,mode:0o700});safeAccountPath(storage,parent,{mustExist:true});
+  const root=safeAccountPath(storage,path.join(parent,'run-'+crypto.randomBytes(16).toString('hex')));
+  fs.mkdirSync(root,{mode:0o700});
+  const st=fs.lstatSync(safeAccountPath(storage,root,{mustExist:true}));
+  const parts={};for(const name of ['cwd','home','tmp']){const at=safeAccountPath(storage,path.join(root,name));fs.mkdirSync(at,{mode:0o700});parts[name]=safeAccountPath(storage,at,{mustExist:true});}
+  return {...parts,root,dev:st.dev,ino:st.ino};
+}
+function cleanupRunDirectory(storage,dirs){
+  try{
+    const root=safeAccountPath(storage,dirs.root,{mustExist:true}),st=fs.lstatSync(root);
+    if(st.isDirectory()&&st.dev===dirs.dev&&st.ino===dirs.ino)fs.rmSync(root,{recursive:true,force:true});
+  }catch{/* Do not follow or remove a replaced native-mode directory. */}
+}
+function finishProjectRun(rec,evt) {
+  if(!rec||rec.final)return;
+  rec.final=true;projectRuns.delete(rec.runId);
+  if(rec.dirs)cleanupRunDirectory(rec.storage,rec.dirs);
+  emitProjectRun(rec,evt);
+}
+function stopProjectRun(rec,reason='stopped'){
+  if(!rec||rec.final||!rec.child)return Promise.resolve({ok:true,alreadyExited:true});
+  if(rec.controller)return rec.controller.stop(reason);
+  // Legacy synthetic fixtures or a partially initialized child. Still signal
+  // the owned handle immediately; never count it as confirmed exited.
+  try{rec.child.kill('SIGTERM');}catch{}
+  return Promise.resolve({ok:false,code:'run_exit_unconfirmed',error:'尚未确认旧进程退出。'});
+}
+async function stopProjectRunsForProject(id=null,reason='stopped'){
+  const selected=[...projectRuns.values()].filter(r=>id===null||r.projectId===id);
+  const results=await Promise.all(selected.map(r=>stopProjectRun(r,reason)));
+  return results.find(r=>!r.ok)||{ok:true};
+}
+async function activateRunProject(envelope={}){
+  if(!envelope||Object.keys(envelope).some(k=>!['id','expectedEpoch','expectedGeneration'].includes(k)))return runFailure('作品激活参数不合法。','run_invalid');
+  const {id,expectedEpoch,expectedGeneration}=envelope;
+  let operation;
+  try{
+    runIdentity(expectedEpoch,expectedGeneration,id);
+    requireExistingProject(id);rejectCheckpointWriter();
+    if(sameRunProject(id,expectedEpoch,expectedGeneration)&&!activationPending)return {ok:true,projectId:id,generation:expectedGeneration};
+    operation={seq:++activationSequence,epoch:expectedEpoch,id};activationPending=operation;
+    activeRunProject=null; // discard old output immediately
+    const stopped=await stopProjectRunsForProject(null,'activation_changed');
+    if(activationPending!==operation||operation.seq!==activationSequence||expectedEpoch!==sessionEpoch)return runFailure('作品或登录会话已切换。','activation_changed');
+    if(!stopped.ok||projectRuns.size)return runFailure(stopped.error||'尚未确认旧 Python 进程退出。','run_exit_unconfirmed');
+    runIdentity(expectedEpoch,expectedGeneration,id);requireExistingProject(id);rejectCheckpointWriter();
+    activeRunProject={id,epoch:expectedEpoch,generation:expectedGeneration};
+    return {ok:true,projectId:id,generation:expectedGeneration};
+  }catch(e){return runFailure(e.message||'无法激活作品。',e.code||'forbidden');}
+  finally{if(activationPending===operation)activationPending=null;}
+}
+function matchingRun({runId,projectId,expectedEpoch,expectedGeneration}={},requireActive=true){
+  runIdentity(expectedEpoch,expectedGeneration,projectId);
+  if(requireActive&&!sameRunProject(projectId,expectedEpoch,expectedGeneration))throw Object.assign(new Error('请先打开当前作品后操作。'),{code:'activation_changed'});
+  if(typeof runId!=='string'||!/^[A-Za-z0-9_-]{12,100}$/.test(runId))throw Object.assign(new Error('运行任务标识无效。'),{code:'run_invalid'});
+  const rec=projectRuns.get(runId),known=usedRunIds.get(runId);
+  const matches=x=>x.projectId===projectId&&x.generation===expectedGeneration&&x.epoch===expectedEpoch;
+  if(rec&&(!runContextValid(rec,{active:requireActive})||!matches(rec))||known&&!matches(known))
+    throw Object.assign(new Error('运行任务不属于当前作品和登录会话。'),{code:'run_scope_mismatch'});
+  if(!rec&&!known&&!requireActive){
+    // Stopping a not-yet-started request is allowed only in the verified
+    // current project, and reserves its ID so a late start cannot run.
+    if(!sameRunProject(projectId,expectedEpoch,expectedGeneration)||usedRunIds.size>=4096)
+      throw Object.assign(new Error('运行任务不属于当前作品。'),{code:'run_scope_mismatch'});
+    requireExistingProject(projectId);usedRunIds.set(runId,{projectId,epoch:expectedEpoch,generation:expectedGeneration});
   }
-  if (hermesRuntime) {
-    try { return hermesRuntime.pythonCommand(); } catch { /* pipeline may be restarting; try verified runtime below */ }
-  }
-  if (activeRuntimeEnv?.python && fs.existsSync(activeRuntimeEnv.python)) {
-    const site = activeRuntimeEnv.sitePackages || path.join(activeRuntimeEnv.engineRoot || '', '.venv', 'lib', 'python3.12', 'site-packages');
-    const paths = [site, activeRuntimeEnv.engineRoot].filter(Boolean);
-    return { cmd: activeRuntimeEnv.python, env: { ...(paths.length ? { PYTHONPATH: paths.join(path.delimiter) } : {}), PYTHONNOUSERSITE: '1', PYTHONUTF8: '1' } };
-  }
-  const devPython = process.env.KAKA_PYTHON || path.join(DEV_ENGINE_ROOT, '.venv', 'bin', 'python');
-  if (!app.isPackaged && fs.existsSync(devPython)) return { cmd: devPython, env: {} };
-  throw new Error('本机 Python 运行环境尚未准备好，请等待顶部环境进度完成后再运行。');
-}
-
-function finishProjectRun(rec, evt) {
-  if (!rec || rec.final) return;
-  rec.final = true;
-  projectRuns.delete(rec.runId);
-  emitProjectRun({ runId: rec.runId, projectId: rec.projectId, path: rec.path, ...evt },rec.epoch);
-}
-
-function stopProjectRun(rec) {
-  if (!rec || rec.final || !rec.child) return;
-  rec.stopped = true;
-  try { rec.child.kill('SIGTERM'); } catch { /* already exited */ }
-  const timer = setTimeout(() => {
-    if (!rec.final) { try { rec.child.kill('SIGKILL'); } catch { /* already exited */ } }
-  }, 1500);
-  timer.unref?.();
-}
-
-function stopProjectRunsForProject(id = null) {
-  for (const rec of [...projectRuns.values()]) if (id === null || rec.projectId === id) stopProjectRun(rec);
+  return rec;
 }
 
 function moveProjectFileToTrash(id, rel) {
@@ -293,7 +366,8 @@ function restoreSession() {
 function clearSession() {
   sessionVerified = false;
   activeAccount=null;projectsRoot=null;
-  sessionEpoch+=1;stopProjectRunsForProject(null);
+  sessionEpoch+=1;activeRunProject=null;activationSequence++;activationPending=null;usedRunIds.clear();
+  pythonRunDrain=stopProjectRunsForProject(null,'session_revoked');
   runtimeMeetingId=null;engineStartOperation=null;visionOperation=null;teachingOperation=null;sharingOperation=null;
   checkpointOperation=null;syncLeases.clear();projectGenerations.clear();deferredRuntime=false;
   session = { token: null, user: null, org: null };
@@ -341,7 +415,7 @@ function requireFileGeneration(id,expected){
     throw checkpointError('作品文件版本已因恢复改变，请重新加载作品后操作。','project_generation_changed');
 }
 function checkpointIdle({allowOwn=null}={}){
-  return (!checkpointOperation||checkpointOperation===allowOwn)&&!projectRuns.size&&!engineStartOperation&&!hermesRuntime?.active&&
+  return (!checkpointOperation||checkpointOperation===allowOwn)&&!activationPending&&!projectRuns.size&&!engineStartOperation&&!hermesRuntime?.active&&
     !modelSelectionOperation&&!refreshingModels&&!visionOperation&&!pendingProjectWrites.size&&!syncLeases.size;
 }
 function requireCheckpointIdle(options){
@@ -354,6 +428,7 @@ function projectWriter(id,epoch,generation,{allowSync=false}={}){
   requireExpectedEpoch(epoch);requireProject('work.manage');
   const rid=safeProjectId(id);
   rejectCheckpointWriter();requireFileGeneration(rid,generation);
+  if(projectRuns.size)throw checkpointError('本机 Python 正在运行或等待退出，请先停止。','python_busy');
   if(!allowSync&&syncLeases.has(rid))throw checkpointError('作品正在同步或发布，请等待操作完成。','project_sync_busy');
   return rid;
 }
@@ -494,7 +569,9 @@ function applyVerifiedMe(me) {
   if(sessionVerified&&((activeAccount?.root||null)!==(nextStorage?.root||null)))return false;
   activeAccount=sessionVerified&&activeAccount?.root===nextStorage?.root?activeAccount:nextStorage;projectsRoot=activeAccount?.projects||null;
   session.user=nextUser;session.org=nextOrg;sessionVerified=true;
-  if(!signedIn('work.manage'))stopProjectRunsForProject(null);
+  if(!signedIn('work.manage')||!signedIn('work.read')||[...projectRuns.values()].some(r=>r.mode==='native'&&(!['teacher','org_admin'].includes(session.user?.role)||!signedIn('class.read')))){
+    activeRunProject=null;activationSequence++;activationPending=null;pythonRunDrain=stopProjectRunsForProject(null,'session_revoked');
+  }
   if(!signedIn('ai.use')||session.user?.role!=='student')runtimeMeetingId=null;
   return true;
 }
@@ -961,7 +1038,7 @@ async function applyModelRouting({ forceRestart = false } = {}) {
   if(epoch!==sessionEpoch)return {restarted:false};
   const sig = runtimeSignature(effectiveModelConfig());
   const changed = forceRestart || sig !== appliedModelSignature;
-  if (changed&&!checkpointOperation) await restartRuntimePipeline();
+  if (changed&&!checkpointOperation&&!projectRuns.size) await restartRuntimePipeline();
   return { restarted: changed, config: effectiveModelConfig() };
 }
 
@@ -1143,13 +1220,13 @@ function registerIpc() {
     if(!account||!password)return {ok:false,error:{message:'请输入账号和密码'}};
     const operation=++authOperation;
     clearSession();
-    const epoch=sessionEpoch;
+    const epoch=sessionEpoch,stoppedPython=pythonRunDrain;
     // 身份即将切换，先分离旧网关。即使两个账号都用本地演示也要重建运行上下文。
     const stopped=restartRuntimePipeline({start:false}).catch(()=>{});
     const current=()=>operation===authOperation&&epoch===sessionEpoch;
     const r=await cloudFetch('POST','/api/auth/login',{account,password});
     if(!current())return changedSession();
-    if(!r.ok){await stopped;return current()?r:changedSession();}
+    if(!r.ok){await Promise.all([stopped,stoppedPython]);return current()?r:changedSession();}
     if(typeof r.data?.token!=='string')return {ok:false,error:{message:'服务器未返回有效登录会话',code:'invalid_session'}};
     const token=r.data.token;session={token,user:null,org:null};
     const me=await cloudFetch('GET','/api/auth/me');
@@ -1160,8 +1237,9 @@ function registerIpc() {
     }
     persistSession();
     preferredModelId=loadPreferredModel();reasoningPreferences=loadReasoningPreferences();
-    await stopped;
+    const [,pythonClosed]=await Promise.all([stopped,stoppedPython]);
     if(!current()||session.token!==token||!sessionVerified)return changedSession();
+    if(!pythonClosed.ok){clearSession();return {ok:false,status:409,error:{code:pythonClosed.code||'run_exit_unconfirmed',message:pythonClosed.error||'无法确认旧 Python 进程退出。'}};}
     try{await applyModelRouting({forceRestart:true});}catch{/* 模型服务异常不阻止其他功能 */}
     if(!current()||session.token!==token||!sessionVerified)return changedSession();
     const selected=effectiveModelConfig();
@@ -1183,7 +1261,7 @@ function registerIpc() {
     if(first){preferredModelId=loadPreferredModel();reasoningPreferences=loadReasoningPreferences();}
     if(first||beforeAI!==signedIn('ai.use')){
       try{await applyModelRouting({forceRestart:true});}catch{/* 模型服务异常不阻止其他功能 */}
-    }else if(preferredModelId===CODE_MODEL_ID&&signedIn('ai.use')&&!checkpointOperation&&!engineStartOperation&&!modelSelectionOperation&&!hermesRuntime?.active&&!refreshingModels){
+    }else if(preferredModelId===CODE_MODEL_ID&&signedIn('ai.use')&&!projectRuns.size&&!checkpointOperation&&!engineStartOperation&&!modelSelectionOperation&&!hermesRuntime?.active&&!refreshingModels){
       refreshingModels=true;
       try{
         await refreshCloudModelCatalog();
@@ -1197,10 +1275,10 @@ function registerIpc() {
   ipcMain.handle('auth:logout', async () => {
     const oldToken=session.token;
     authOperation+=1;clearSession();
-    const stopped=restartRuntimePipeline().catch(()=>{});
+    const stoppedPython=pythonRunDrain,stopped=restartRuntimePipeline().catch(()=>{});
     // 先撤销本地权限；旧请求只用旧 token 发到服务端，不得清掉之后的新登录。
     if(oldToken){try{await cloudFetch('POST','/api/auth/logout',undefined,3500,oldToken);}catch{/* ignore */}}
-    await stopped;return {ok:true};
+    const [,pythonClosed]=await Promise.all([stopped,stoppedPython]);return pythonClosed.ok?{ok:true}:pythonClosed;
   });
 
   // ---- cloud proxy ----
@@ -1225,7 +1303,7 @@ function registerIpc() {
     if(endpoint===VISION_PATH||endpoint.startsWith(VISION_PATH+'/')){
       if(String(method).toUpperCase()!=='POST'||!Number.isSafeInteger(expectedEpoch))return {ok:false,status:400,error:{code:'invalid_vision_request',message:'图片理解必须使用当前登录会话确认。'}};
       if(typeof projectId!=='string'||!/^[a-z0-9][a-z0-9-]{0,63}$/.test(projectId))return {ok:false,status:400,error:{code:'project_required',message:'请先打开本人作品，再使用图片理解。'}};
-      if(checkpointOperation)return checkpointFailure(checkpointError('检查点恢复正在进行，暂不可调用图片理解。'));
+      if(checkpointOperation||projectRuns.size)return checkpointFailure(checkpointError('检查点恢复或 Python 运行正在进行，暂不可调用图片理解。'));
       if(visionOperation)return {ok:false,status:409,error:{code:'vision_busy',message:'上一张图片仍在分析，请勿重复提交。'}};
       const epoch=sessionEpoch,op={epoch,projectId};visionOperation=op;
       try{
@@ -1348,86 +1426,77 @@ function registerIpc() {
     meta.updatedAt = nowIso(); writeMeta(rid, meta);
     return { ...result, updatedAt: meta.updatedAt };
   });
-  ipcMain.handle('projects:run-file', (_e, { id, path: rel,runId,expectedEpoch,expectedGeneration } = {}) => {
-    projectWriter(id,expectedEpoch,expectedGeneration);
-    const rid = safeProjectId(id);requireExistingProject(rid);const r=safeRel(rel);
-    if (!/\.py$/i.test(r)) throw new Error('目前支持在内置终端直接运行 Python（.py）文件');
-    if (!/^[A-Za-z0-9_-]{12,100}$/.test(String(runId || ''))) throw new Error('非法的运行任务标识');
-    if (projectRuns.has(runId)) throw new Error('这个运行任务已经存在');
-    if ([...projectRuns.values()].some((rec) => rec.projectId === rid)) throw new Error('当前工作区已有程序在运行，请先停止再试');
-    const root = projectDir(rid); const abs = resolveIn(root, r);
-    if (!fs.existsSync(abs)) throw new Error('文件不存在，可能已经从工作区删除');
-    const realRoot = fs.realpathSync(root); const realAbs = fs.realpathSync(abs);
-    if (!realAbs.startsWith(realRoot + path.sep) || !fs.statSync(realAbs).isFile()) throw new Error('只能运行当前工作区内的 Python 文件');
-    const home=runtimeUserData();
-    const py = pythonForProjectRun();
-    const env = {
-      PATH: process.env.PATH || '/usr/bin:/bin:/usr/sbin:/sbin',
-      HOME: home, TMPDIR: process.env.TMPDIR || '/tmp',
-      LANG: process.env.LANG || 'zh_CN.UTF-8', LC_ALL: process.env.LC_ALL || process.env.LANG || 'zh_CN.UTF-8',
-      PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1', PYTHONUNBUFFERED: '1', PYTHONDONTWRITEBYTECODE: '1',
-      PYTHONNOUSERSITE: '1', TERM: 'dumb', NO_COLOR: '1',
-      ...(py.env || {}),
-    };
-    const child = spawn(py.cmd, ['-u', realAbs], { cwd: realRoot, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
-    const rec = {
-      runId, projectId: rid, path: r, child, epoch:sessionEpoch, startedAt: Date.now(), stopped: false, final: false,
-      limitExceeded: false, outputChars: 0,
-    };
-    projectRuns.set(runId, rec);
-    child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
-    const onOutput = (stream) => (chunk) => {
-      if (rec.final) return;
-      const text = String(chunk || '');
-      if (!text) return;
-      rec.outputChars += text.length;
-      if (rec.outputChars > 1024 * 1024) {
-        rec.limitExceeded = true; rec.stopped = true;
-        try { child.kill('SIGTERM'); } catch { /* ignore */ }
-      }
-      emitProjectRun({ type: 'output', runId, projectId: rid, path: r, stream, text },rec.epoch);
-    };
-    child.stdout.on('data', onOutput('stdout'));
-    child.stderr.on('data', onOutput('stderr'));
-    child.stdin.on('error', () => { /* 程序可能不读 stdin 就退出，写端 EPIPE 不应让主进程报错 */ });
-    child.on('error', (err) => finishProjectRun(rec, { type: 'error', message: `无法启动 Python：${err.message}` }));
-    child.on('close', (code, signal) => finishProjectRun(rec, {
-      type: 'exit', code: typeof code === 'number' ? code : null, signal: signal || null,
-      stopped: rec.stopped, limitExceeded: rec.limitExceeded, durationMs: Date.now() - rec.startedAt,
-    }));
-    emitProjectRun({ type: 'started', runId, projectId: rid, path: r, startedAt: rec.startedAt },rec.epoch);
-    return { ok: true, runId, projectId: rid, path: r };
+  ipcMain.handle('projects:activate',(_e,envelope)=>activateRunProject(envelope));
+  ipcMain.handle('projects:run-file',(_e,envelope={})=>{
+    let dirs=null,storage=null,rec=null;
+    try{
+      if(!envelope||Object.keys(envelope).some(k=>!['id','path','runId','expectedEpoch','expectedGeneration','expectedSourceHash','mode','confirmedNative'].includes(k)))return runFailure('运行请求包含未知字段。','run_invalid');
+      const {id,path:rel,runId,expectedEpoch,expectedGeneration,expectedSourceHash,mode='education',confirmedNative}=envelope;
+      runIdentity(expectedEpoch,expectedGeneration,id);
+      if(!sameRunProject(id,expectedEpoch,expectedGeneration)||activationPending)return runFailure('请先打开当前作品，再运行当前文件。','activation_changed');
+      if(!['education','native'].includes(mode)||mode==='education'&&confirmedNative===true)return runFailure('不支持该 Python 运行选择。','run_invalid');
+      const rid=projectWriter(id,expectedEpoch,expectedGeneration),meta=requireExistingProject(rid),r=safeRel(rel);
+      if(mode==='native'&&(confirmedNative!==true||!nativeRunAllowed(meta)))return runFailure('本机完整 Python 仅限正常登录且明确确认的教师或机构管理员本人非课堂作品。','forbidden');
+      if(!/\.py$/i.test(r))return runFailure('仅支持运行当前作品内的 Python（.py）文件。','source_invalid');
+      if(typeof runId!=='string'||!/^[A-Za-z0-9_-]{12,100}$/.test(runId)||usedRunIds.has(runId)||usedRunIds.size>=4096)return runFailure('运行标识无效、已使用或已达到本次登录的运行标识上限。','run_invalid');
+      if(typeof expectedSourceHash!=='string'||!/^[a-f0-9]{64}$/.test(expectedSourceHash))return runFailure('请先读取并核对当前源码版本。','source_changed');
+      requireCheckpointIdle();
+      const root=projectDir(rid),abs=resolveIn(root,r),limit=mode==='education'?EDUCATION_LIMITS:NATIVE_LIMITS;
+      const safeFile=projectPath(abs,{mustExist:true}),source=readBoundedSource(safeFile,limit.sourceLimitBytes);
+      projectPath(safeFile,{mustExist:true});
+      if(source.hash!==expectedSourceHash)return runFailure('源码文件已发生变化，请重新查看并确认运行。','source_changed');
+      // Developer and packaged installation are the only trusted interpreter
+      // sources. The education runner comes from the application bundle,
+      // not from a project file or renderer-supplied command.
+      const py=pythonForProjectRun(mode);
+      let runner;
+      if(mode==='education')try{runner=fs.readFileSync(path.join(__dirname,'education-python.py'),'utf8');}catch{return runFailure('内置教学 Python 解释器不可用，不会退回完整 Python。','runner_unavailable');}
+      const launch=buildPythonLaunch({mode,source:source.bytes,runner,filename:safeFile});
+      storage=activeAccount;dirs=privateRunDirectory(storage);
+      const cwd=mode==='education'?dirs.cwd:projectPath(root,{mustExist:true});
+      const env=minimalPythonEnv({mode,home:dirs.home,tmp:dirs.tmp,sitePaths:py.sitePaths,platform:process.platform,systemRoot:process.env.SystemRoot});
+      const group=process.platform!=='win32';
+      // The only user bytes are pinned source in stdin, never an educational
+      // process command-line argument, env value, cwd, or executable path.
+      const child=spawn(py.cmd,launch.args,{cwd,env,stdio:['pipe','pipe','pipe'],detached:group,windowsHide:true});
+      rec={runId,projectId:rid,path:r,epoch:sessionEpoch,generation:expectedGeneration,mode,sourceHash:source.hash,child,storage,dirs,final:false};
+      const controller=new ManagedPythonRun({child,group,limits:launch.limits,onEvent:e=>emitProjectRun(rec,e),onFinish:e=>finishProjectRun(rec,e)});
+      rec.controller=controller;projectRuns.set(runId,rec);usedRunIds.set(runId,{projectId:rid,epoch:expectedEpoch,generation:expectedGeneration});
+      emitProjectRun(rec,{type:'started',startedAt:controller.startedAt,timeoutMs:limit.timeoutMs,outputLimitBytes:limit.outputLimitBytes});
+      controller.start(launch.frame);
+      return {ok:true,runId,projectId:rid,path:r,mode,sourceHash:source.hash,timeoutMs:limit.timeoutMs,outputLimitBytes:limit.outputLimitBytes};
+    }catch(e){if(dirs&&!rec)cleanupRunDirectory(storage,dirs);return runFailure(e.message||'无法启动当前 Python 运行。',e.code||'run_unavailable');}
   });
-  ipcMain.handle('projects:run-input', (_e, { runId, text } = {}) => {
-    requireProject('work.manage');
-    const rec = projectRuns.get(String(runId || ''));
-    if (!rec || rec.final || rec.epoch!==sessionEpoch) return { ok: false, error: '程序已经结束，不能再输入' };
-    const raw = String(text ?? '');
-    if (raw.length > 4096) return { ok: false, error: '一次输入最多 4096 个字符' };
-    const payload = raw.endsWith('\n') ? raw : `${raw}\n`;
-    return new Promise((resolve) => {
-      try {
-        rec.child.stdin.write(payload, 'utf8', (err) => {
-          if (err) { resolve({ ok: false, error: '程序没有接收输入，可能已经结束' }); return; }
-          emitProjectRun({ type: 'input', runId: rec.runId, projectId: rec.projectId, path: rec.path, text: payload },rec.epoch);
-          resolve({ ok: true });
-        });
-      } catch (e) { resolve({ ok: false, error: String(e?.message || e) }); }
-    });
+  ipcMain.handle('projects:run-input',async(_e,envelope={})=>{
+    try{
+      if(!envelope||Object.keys(envelope).some(k=>!['runId','projectId','expectedEpoch','expectedGeneration','text'].includes(k)))return runFailure('运行输入包含未知字段。','run_invalid');
+      const rec=matchingRun(envelope,true);
+      if(!rec?.controller||rec.final)return runFailure('程序已结束，不能再输入。','run_not_accepting_input');
+      const result=await rec.controller.writeInput(envelope.text);
+      if(!runContextValid(rec)||rec.controller.stopping)return runFailure('作品或登录会话已变化。','activation_changed');
+      if(result.ok)emitProjectRun(rec,{type:'input',text:envelope.text+'\n'});
+      return result;
+    }catch(e){return runFailure(e.message||'无法向此程序发送输入。',e.code||'forbidden');}
   });
-  ipcMain.handle('projects:stop-run', (_e, { runId } = {}) => {
-    requireProject('work.manage');
-    const rec = projectRuns.get(String(runId || ''));
-    if (!rec || rec.epoch!==sessionEpoch) return { ok: true, alreadyExited: true };
-    stopProjectRun(rec);
-    return { ok: true };
+  ipcMain.handle('projects:stop-run',async(_e,envelope={})=>{
+    try{
+      if(!envelope||Object.keys(envelope).some(k=>!['runId','projectId','expectedEpoch','expectedGeneration'].includes(k)))return runFailure('停止请求包含未知字段。','run_invalid');
+      const rec=matchingRun(envelope,false);
+      if(!rec)return {ok:true,alreadyExited:true};
+      const result=await stopProjectRun(rec,'stopped');
+      if(!runContextValid(rec,{active:false}))return runFailure('作品或登录会话已变化。','activation_changed');
+      return result;
+    }catch(e){return runFailure(e.message||'无法停止此程序。',e.code||'forbidden');}
   });
-  ipcMain.handle('projects:read', (_e, { id, path: rel } = {}) => {
-    requireProject('work.read');
-    const rid=safeProjectId(id);requireExistingProject(rid);const r=safeRel(rel);const abs=resolveIn(projectDir(rid),r);
-    const stat = fs.statSync(abs);
-    if (stat.size > 2 * 1024 * 1024) throw new Error('文件超过 2MB，编辑器暂不支持打开这么大的文件');
-    return { path: r, content: fs.readFileSync(abs, 'utf8'), size: stat.size };
+  ipcMain.handle('projects:read',(_e,{id,path:rel,expectedEpoch,expectedGeneration}={})=>{
+    requireExpectedEpoch(expectedEpoch);requireProject('work.read');
+    const rid=safeProjectId(id);requireExistingProject(rid);const r=safeRel(rel),abs=resolveIn(projectDir(rid),r);
+    if(expectedGeneration!==undefined)requireFileGeneration(rid,expectedGeneration);
+    const source=readBoundedSource(projectPath(abs,{mustExist:true}),2*1024*1024);projectPath(abs,{mustExist:true});
+    let content;
+    if(/\.py$/i.test(r)){try{content=new TextDecoder('utf-8',{fatal:true}).decode(source.bytes);}catch{throw new Error('Python 编辑器仅支持 UTF-8 文本源码。');}}
+    else content=source.bytes.toString('utf8');
+    return {path:r,content,size:source.size,sourceHash:source.hash};
   });
   ipcMain.handle('projects:write', (_e, { id, path: rel,content,expectedEpoch,expectedGeneration } = {}) => {
     projectWriter(id,expectedEpoch,expectedGeneration);
@@ -1569,7 +1638,7 @@ function registerIpc() {
     if(!Number.isSafeInteger(expectedEpoch)||expectedEpoch!==sessionEpoch)return {ok:false,code:'session_changed',error:'登录会话已变更，请重新确认引用。'};
     if(!signedIn('knowledge.search')||!signedIn('ai.use')||!signedIn('work.manage'))return {ok:false,code:'forbidden',error:'当前账号未开通知识引用或 AI 创作权限。'};
     if(typeof projectId!=='string'||!/^[a-z0-9][a-z0-9-]{0,63}$/.test(projectId)||typeof requestId!=='string'||!/^[-A-Za-z0-9._:]{1,120}$/.test(requestId))return {ok:false,code:'project_required',error:'请在当前作品中明确选择引用。'};
-    if(checkpointOperation||engineStartOperation||refreshingModels||modelSelectionOperation||hermesRuntime?.active)return {ok:false,code:'engine_busy',error:'请先完成正在进行的创作或模型切换。'};
+    if(checkpointOperation||projectRuns.size||engineStartOperation||refreshingModels||modelSelectionOperation||hermesRuntime?.active)return {ok:false,code:'engine_busy',error:'请先完成正在进行的创作或模型切换。'};
     const epoch=sessionEpoch,op={epoch,projectId,requestId,cancelled:false,kind:'knowledge'};engineStartOperation=op;
     const current=()=>engineStartOperation===op&&!op.cancelled&&epoch===sessionEpoch&&signedIn('knowledge.search')&&signedIn('ai.use')&&signedIn('work.manage');
     const stopped=()=>({ok:false,code:epoch===sessionEpoch?'cancelled':'session_changed',error:'引用问答已停止；已发送的请求无法保证撤回。'});
@@ -1620,7 +1689,7 @@ function registerIpc() {
     if(expectedEpoch!=null&&expectedEpoch!==sessionEpoch)return {ok:false,code:'session_changed',error:'登录会话已变更，已停止操作。'};
     if(!signedIn('ai.use')||!signedIn('work.manage'))return aiDenied();
     if(cloudModelCatalog.source==='unavailable'&&preferredModelId!==CODE_MODEL_ID)return {ok:false,code:'models_unavailable',error:'尚未取得云端模型权限配置，刷新模型后重试。'};
-    if(checkpointOperation||engineStartOperation||refreshingModels||modelSelectionOperation||hermesRuntime?.active)return {ok:false,code:'engine_busy',error:'阿飞正在处理上一个创作任务，请稍等。'};
+    if(checkpointOperation||projectRuns.size||engineStartOperation||refreshingModels||modelSelectionOperation||hermesRuntime?.active)return {ok:false,code:'engine_busy',error:'阿飞正在处理上一个创作任务，请稍等。'};
     try{projectWriter(projectId,expectedEpoch,expectedGeneration);}catch(e){return {ok:false,code:e.code||'project_unavailable',error:e.message};}
     const op={epoch:sessionEpoch,projectId,requestId:typeof requestId==='string'&&requestId.length<=120?requestId:null,cancelled:false};
     engineStartOperation=op;
@@ -1692,7 +1761,7 @@ function registerIpc() {
     return hermesRuntime.interrupt(taskId);
   });
   ipcMain.handle('engine:restart', async () => {
-    if(checkpointOperation)return {ok:false,code:'checkpoint_busy',error:'检查点恢复正在进行，请稍候。'};
+    if(checkpointOperation||projectRuns.size)return {ok:false,code:'run_busy',error:'检查点恢复或 Python 运行正在进行，请稍候。'};
     if(engineStartOperation||modelSelectionOperation||refreshingModels||hermesRuntime?.active)return {ok:false,code:'engine_busy',error:'请先停止正在进行的创作或模型切换。'};
     const epoch=sessionEpoch,selection={epoch};modelSelectionOperation=selection;
     try {
@@ -1705,7 +1774,7 @@ function registerIpc() {
     finally{if(modelSelectionOperation===selection)modelSelectionOperation=null;}
   });
   ipcMain.handle('engine:set-model', async (_e, { modelId } = {}) => {
-    if(checkpointOperation)return {ok:false,code:'checkpoint_busy',error:'检查点恢复正在进行，请稍候。'};
+    if(checkpointOperation||projectRuns.size)return {ok:false,code:'run_busy',error:'检查点恢复或 Python 运行正在进行，请稍候。'};
     if(!signedIn('ai.use'))return aiDenied();
     const epoch=sessionEpoch;
     if(modelSelectionOperation||refreshingModels)return {ok:false,code:'models_busy',error:'正在更新模型，请稍候。'};
@@ -1739,7 +1808,7 @@ function registerIpc() {
     finally{if(modelSelectionOperation===selection)modelSelectionOperation=null;}
   });
   ipcMain.handle('engine:set-reasoning', async (_e, { thinking, effort } = {}) => {
-    if(checkpointOperation)return {ok:false,code:'checkpoint_busy',error:'检查点恢复正在进行，请稍候。'};
+    if(checkpointOperation||projectRuns.size)return {ok:false,code:'run_busy',error:'检查点恢复或 Python 运行正在进行，请稍候。'};
     if(!signedIn('ai.use'))return aiDenied();
     const epoch=sessionEpoch;
     if(modelSelectionOperation||refreshingModels)return {ok:false,code:'models_busy',error:'正在更新模型，请稍候。'};
@@ -1784,7 +1853,7 @@ function registerIpc() {
     finally{if(modelSelectionOperation===selection)modelSelectionOperation=null;}
   });
   ipcMain.handle('engine:refresh-models', async () => {
-    if(checkpointOperation)return {ok:false,code:'checkpoint_busy',error:'检查点恢复正在进行，请稍候。'};
+    if(checkpointOperation||projectRuns.size)return {ok:false,code:'run_busy',error:'检查点恢复或 Python 运行正在进行，请稍候。'};
     if(!signedIn('ai.use'))return aiDenied();
     const epoch=sessionEpoch;
     try {
@@ -1878,7 +1947,7 @@ function createWindow() {
     },
   });
   mainWindow.once('ready-to-show', () => mainWindow.show());
-  mainWindow.on('closed', () => { mainWindow = null; });
+  mainWindow.on('closed', () => { mainWindow = null;activeRunProject=null;activationSequence++;activationPending=null;pythonRunDrain=stopProjectRunsForProject(null,'activation_changed'); });
   const devUrl = process.env.KAKA_DEV_URL;
   if (devUrl) mainWindow.loadURL(devUrl);
   else mainWindow.loadFile(path.join(RENDERER_DIST, 'index.html'));
@@ -1917,7 +1986,19 @@ app.whenReady().then(async () => {
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });
 
-app.on('before-quit', () => {
+app.on('before-quit', (event) => {
+  if(projectRuns.size){
+    event.preventDefault();
+    if(!quitRunDrainPending){
+      quitRunDrainPending=true;shuttingDown=true;activeRunProject=null;activationSequence++;activationPending=null;
+      stopProjectRunsForProject(null,'stopped').then(result=>{
+        quitRunDrainPending=false;
+        if(result.ok&&!projectRuns.size)app.quit();
+        else{shuttingDown=false;try{mainWindow?.webContents.send('engine:event',{type:'gateway',state:'error',error:result.error,stage:'Python 进程仍待退出'});}catch{}}
+      });
+    }
+    return;
+  }
   shuttingDown = true;
   pipelineGeneration += 1;
   stopProjectRunsForProject();
