@@ -7,6 +7,7 @@ import { guard } from '../auth.js';
 import { HttpError } from '../crud.js';
 import { assertPermission, auditAction } from '../permissions.js';
 import {registerPortableWorkPath} from '../work-snapshot-paths.js';
+import {draftHistoryReason} from '../privacy-storage.js';
 
 const MAX_FILES = 80;
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
@@ -200,7 +201,7 @@ export default async function worksRoutes(app, { db, cloudDir }) {
       const id = insertRow(db, 'works', {
         org_id: orgId, user_id: req.user.id, class_id: classId, meeting_id: meetingId, project_id: projectId, title, kind,
         description: String(b.description || '').slice(0, 2000), cover: String(b.cover || ''), status: 'draft',
-        current_revision_id: null, published_revision_id: null, views: 0, created_at: now(), updated_at: now(),
+        current_revision_id: null, published_revision_id: null, privacy_draft_proof:classId===null&&meetingId===null?1:0, views: 0, created_at: now(), updated_at: now(),
       });
       if (meeting) auditAction(db,req,{action:'work.classroom.create',target_type:'work',target_id:id,org_id:orgId,detail:{meeting_id:meeting.id,class_id:classId}});
       return workDto(row(db,'SELECT * FROM works WHERE id=?',[id]),{created:true});
@@ -238,11 +239,12 @@ export default async function worksRoutes(app, { db, cloudDir }) {
 
   app.delete('/api/org/cloud/works/:id', { preHandler: orgWrite }, async (req) => {
     const w = loadWork(req, req.params.id); assertOwner(req, w);
+    if(req.user.role==='student')throw new HttpError(409,'请在隐私处理页面明确申请清理本人云端草稿；本机项目不受影响','privacy_request_required');
     if (w.status !== 'draft' || w.published_revision_id) throw new HttpError(409, '已发布或下架的作品不能删除，请先撤回发布', 'invalid_state');
     const revs = tx(db,()=>{
       if(row(db,'SELECT id FROM assignment_submissions WHERE work_id=? LIMIT 1',[w.id]))throw new HttpError(409,'该作品已有作业提交记录，不能删除','work_submitted');
+      if(draftHistoryReason(db,w,{proof:false}))throw new HttpError(409,'作品已有教学或公开历史记录，不能删除','work_history_retained');
       const revs = rows(db, 'SELECT * FROM work_revisions WHERE work_id = ?', [w.id]);
-      run(db, 'DELETE FROM lesson_examples WHERE work_id=?',[w.id]);
       run(db, 'DELETE FROM work_revisions WHERE work_id = ?', [w.id]);
       run(db, 'DELETE FROM cloud_kv WHERE work_id = ?', [w.id]);
       run(db, 'DELETE FROM works WHERE id = ?', [w.id]);

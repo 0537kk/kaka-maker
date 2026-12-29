@@ -18,6 +18,7 @@ import StudentClassroom from './pages/StudentClassroom.jsx';
 import TeacherAssignments from './pages/TeacherAssignments.jsx';
 import StudentAssignments from './pages/StudentAssignments.jsx';
 import SafetyReports from './pages/SafetyReports.jsx';
+import StudentPrivacy from './pages/StudentPrivacy.jsx';
 import SignedUpdatePanel from './components/SignedUpdatePanel.jsx';
 
 const NAV = [
@@ -31,7 +32,7 @@ const NAV = [
   { key: 'hackathon', label: '黑客松', icon: 'rocket' },
   { key: 'courses', label: '课程中心', icon: 'book' },
 ];
-const PAGE_META = { academic:'教务与课时', safetyReports:'安全反馈',studentAssignments:'我的作业',teacherAssignments:'作业管理',studentClassroom:'我的课堂', teacherPrep: '教师工作台', teacherClassroom: '课堂管理', workspace: '创意工坊', community: '作品社区', hackathon: '黑客松', courses: '课程中心' };
+const PAGE_META = { academic:'教务与课时',privacyRequests:'个人隐私与数据', safetyReports:'安全反馈',studentAssignments:'我的作业',teacherAssignments:'作业管理',studentClassroom:'我的课堂', teacherPrep: '教师工作台', teacherClassroom: '课堂管理', workspace: '创意工坊', community: '作品社区', hackathon: '黑客松', courses: '课程中心' };
 const PROVIDER_LABELS = { deepseek: 'DeepSeek', doubao: '豆包' };
 const isCloudModel = (engine) => ['deepseek', 'doubao'].includes(engine?.mode) && engine?.demo !== true;
 const providerLabel = (engine) => PROVIDER_LABELS[engine?.provider || engine?.mode] || '云端';
@@ -274,6 +275,7 @@ export default function App() {
             <div className="km-brand-copy"><div className="km-brand-name">{brand.product_name}</div><div className="km-brand-slogan">跟{brand.persona}一起做出游戏和动画</div></div>
           </div>
           <div className="km-hi">Hi，{user.name || '小创客'}！一起创作吧！</div>
+          {access.privacyRequests&&<button type="button" data-testid="privacy-request-entry" className={'km-side-link'+(activePage==='privacyRequests'?' active':'')} onClick={()=>{setPage('privacyRequests');setUserMenuOpen(false);}}><Icon name="lock" size={17}/><span>个人隐私与数据</span></button>}
           {access.safetyReports&&<button type="button" className={'km-side-link safety-entry'+(activePage==='safetyReports'?' active':'')} data-testid="safety-report-entry" onClick={()=>{setPage('safetyReports');setUserMenuOpen(false);}}><Icon name="lock" size={17}/><span>{user.role==='teacher'?'教学反馈处理':'安全反馈'}</span></button>}
           {user.role==='student'&&<StudentProtectionStatus session={session} onRefresh={()=>refreshSessionRef.current?.()}/>}
           {info?.legacy_projects_pending&&access.workspace&&<div role="status" className="km-hi" title="历史共同目录保留，需获得明确授权后才可迁移到账号">历史本机作品待授权迁移，原文件未动。</div>}
@@ -327,6 +329,7 @@ export default function App() {
           {access.workspace&&<div className="km-workspace-holder" style={{display:activePage==='workspace'?'flex':'none'}}>
             <Workspace key={String(sessionId)+':'+String(sessionEpoch)} platform={info?.platform||null} session={session} access={access} user={user} notify={notify} engine={engine} onModelChange={setEngine} onOpenCommunity={access.community?()=>setPage('community'):null} onProjectsChange={(list,cid)=>{setProjects(list);setCurrentId(cid);}} newSessionNonce={newSessionNonce} openRequest={openRequest}/>
           </div>}
+          {activePage==='privacyRequests'&&access.privacyRequests&&<div className="km-legacy-page"><StudentPrivacy key={`${sessionId}:${sessionEpoch}`} session={session} notify={notify}/></div>}
           {access.safetyReports&&<div className="km-legacy-page" style={{display:activePage==='safetyReports'?'flex':'none'}}><SafetyReports key={`${sessionId}:${sessionEpoch}:${user.role}:${access.classroomOnly}`} session={session} visible={activePage==='safetyReports'} notify={notify}/></div>}
           {activePage==='teacherAssignments'&&access.teacherAssignments&&<div className="km-legacy-page"><TeacherAssignments key={`${sessionId}:${sessionEpoch}`} session={session} notify={notify}/></div>}
           {activePage==='studentAssignments'&&access.studentAssignments&&<div className="km-legacy-page"><StudentAssignments key={`${sessionId}:${sessionEpoch}`} session={session} notify={notify} onGoWorkspace={access.workspace?()=>setPage('workspace'):null}/></div>}
@@ -398,7 +401,7 @@ export default function App() {
         </div>
       )}
 
-      {access.ai && !aboutOpen && activePage!=='safetyReports' && <RuntimeSplash engine={engine} onRetry={restartEngine} onSafetyReport={access.safetyReports?()=>setPage('safetyReports'):undefined} />}
+      {access.ai && !aboutOpen && activePage!=='safetyReports' && activePage!=='privacyRequests' && <RuntimeSplash engine={engine} onRetry={restartEngine} onSafetyReport={access.safetyReports?()=>setPage('safetyReports'):undefined} />}
     </div>
   );
 }

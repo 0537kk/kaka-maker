@@ -1,5 +1,6 @@
 import {studentProtectionView} from './student-protection.mjs';
 import {safetyAccess} from './safety-reports.mjs';
+import {privacyAccess} from './privacy-requests.mjs';
 
 const ORG_ROLES=new Set(['org_admin','teacher','student']);
 const IDENTITY_ERRORS=new Set(['session_revoked','token_expired','unauthorized','account_disabled','org_disabled','invalid_identity','no_org','org_service_not_started','org_service_expired','org_service_window_invalid','account_expired','account_expiry_invalid','mfa_required','password_change_required','credential_state_invalid','auth_https_required']);
@@ -27,7 +28,7 @@ export function desktopAccess(session){
   // Existing classroom handoff grants meeting.read/work.read but not general class.read.
   const classroomOnly=has('meeting.read')&&!has('class.read');
   return {
-    platform,workspace,academic:!classroomOnly&&(has('academic.read')||has('academic.read_own')||has('academic.attendance')),safetyReports:safetyAccess(session).allowed,ai:workspace&&has('ai.use'),courses:has('course.read')&&!classroomOnly,
+    platform,workspace,academic:!classroomOnly&&(has('academic.read')||has('academic.read_own')||has('academic.attendance')),safetyReports:safetyAccess(session).allowed,privacyRequests:privacyAccess(session),ai:workspace&&has('ai.use'),courses:has('course.read')&&!classroomOnly,
     classroomOnly,studentClassroom:role==='student'&&has('meeting.read'),
     teacherAssignments:role==='teacher'&&!classroomOnly&&has('assignment.read'),
     studentAssignments:role==='student'&&!classroomOnly&&(has('assignment.read')||has('learning.read')),
@@ -54,5 +55,5 @@ export function sessionFailure(result,path=''){
 }
 export function firstPage(access){
   if(access?.studentClassroom&&access.classroomOnly)return 'studentClassroom';
-  return ['workspace','studentClassroom','teacherPrep','teacherClassroom','studentAssignments','teacherAssignments','academic','community','courses','hackathon','safetyReports'].find(k=>access?.[k]===true)||'unavailable';
+  return ['workspace','studentClassroom','teacherPrep','teacherClassroom','studentAssignments','teacherAssignments','academic','community','courses','hackathon','safetyReports','privacyRequests'].find(k=>access?.[k]===true)||'unavailable';
 }

@@ -36,6 +36,7 @@ const {ORG_RATE_CODE,retryHeaderSeconds,orgRateMessage}=require('./org-rate-limi
 const safetyReport=require('./safety-report-policy.cjs');
 const courseAssets=require('./course-assets.cjs');
 const materials=require('./creative-materials.cjs');
+const privacyPolicy=require('./privacy-policy.cjs');
 
 const APP_ROOT = path.join(__dirname, '..');
 const RENDERER_DIST = path.join(APP_ROOT, 'dist');
@@ -700,7 +701,7 @@ function applyVerifiedMe(me) {
 // ---------------------------------------------------------------------------
 // 云端代理（渲染层永远拿不到 token；所有请求经主进程带鉴权头）
 // ---------------------------------------------------------------------------
-async function cloudFetch(method, apiPath, body, timeoutMs = 20000, authToken = undefined, {noRedirect=false,includeRetryAfter=false,maxResponseBytes}={}) {
+async function cloudFetch(method, apiPath, body, timeoutMs = 20000, authToken = undefined, {noRedirect=false,includeRetryAfter=false,maxResponseBytes=0,noStore=false}={}) {
   const requestEpoch=sessionEpoch;
   const m = String(method || 'GET').toUpperCase();
   if (!['GET', 'POST', 'PUT', 'DELETE'].includes(m)) throw new Error('不支持的请求方法');
@@ -713,16 +714,27 @@ async function cloudFetch(method, apiPath, body, timeoutMs = 20000, authToken = 
   if (body !== undefined && m !== 'GET' && m !== 'HEAD') { headers['Content-Type'] = 'application/json'; payload = JSON.stringify(body); }
   let res;
   try {
-    res = await fetch(`${API_BASE}${p}`, { method: m, headers, body: payload, signal: AbortSignal.timeout(timeoutMs), ...(noRedirect?{redirect:'error'}:{}) });
+    res = await fetch(`${API_BASE}${p}`, { method: m, headers, body: payload, signal: AbortSignal.timeout(timeoutMs), ...(noRedirect?{redirect:'error'}:{}),...(noStore?{cache:'no-store',credentials:'omit'}:{}) });
   } catch (e) {
     if(requestEpoch!==sessionEpoch)return changedSession();
     return { ok: false, status: 0, error: { message: `连接不上云端服务（${API_BASE}）。请确认云服务已启动，或检查网络后重试。`, code: 'network_error' } };
   }
   let parsed=null,text;
-  if(Number.isSafeInteger(maxResponseBytes)&&maxResponseBytes>0){
-    const lengthHeader=res.headers?.get('content-length');if(lengthHeader&&Number(lengthHeader)>maxResponseBytes){try{await res.body?.cancel();}catch{}return {ok:false,status:413,error:{code:'response_too_large',message:'云端返回的作品资料超出安全体积。'}};}
-    const reader=res.body?.getReader();let bytes=0;const chunks=[];
-    try{if(reader){while(true){const {done,value}=await reader.read();if(done)break;bytes+=value.length;if(bytes>maxResponseBytes){await reader.cancel();return {ok:false,status:413,error:{code:'response_too_large',message:'云端返回的作品资料超出安全体积。'}};}chunks.push(Buffer.from(value));}text=Buffer.concat(chunks).toString('utf8');}else text=await res.text();}catch{return {ok:false,status:502,error:{code:'invalid_response',message:'云端作品数据读取不完整。'}};}
+  if(maxResponseBytes){
+    try{
+      const declared=Number(res.headers?.get('content-length')||0);
+      if(!Number.isFinite(declared)||declared<0||declared>maxResponseBytes){try{await res.body?.cancel();}catch{}throw Error('bounded response');}
+      if(res.body?.getReader){
+        const reader=res.body.getReader(),chunks=[];let size=0;
+        try{
+          for(;;){const piece=await reader.read();if(piece.done)break;size+=piece.value.byteLength;if(size>maxResponseBytes||requestEpoch!==sessionEpoch){await reader.cancel();throw Error('bounded response');}chunks.push(Buffer.from(piece.value));}
+        }finally{reader.releaseLock();}
+        text=new (require('node:util').TextDecoder)('utf-8',{fatal:true}).decode(Buffer.concat(chunks,size));
+      }else{text=await res.text();if(Buffer.byteLength(text,'utf8')>maxResponseBytes)throw Error('bounded response');}
+    }catch{
+      if(requestEpoch!==sessionEpoch)return changedSession();
+      return noStore?{ok:false,status:502,error:{code:'privacy_response_limit',message:'隐私数据响应超出安全范围或无法核对，未保存文件。'}}:{ok:false,status:413,error:{code:'response_too_large',message:'云端返回资料超出安全范围或无法核对。'}};
+    }
   }else text=await res.text();
   if(requestEpoch!==sessionEpoch)return changedSession();
   try { parsed = text ? JSON.parse(text) : null; } catch { parsed = text; }
@@ -1980,6 +1992,14 @@ function registerIpc() {
     if(!endpoint.startsWith('/api/org/')||endpoint.split('/').some(part=>part==='.'||part==='..')||endpoint.includes('\\'))return {ok:false,status:403,error:{code:'forbidden',message:'桌面云端代理仅允许机构接口。'}};
     if(endpoint===materials.ROOT||endpoint.startsWith(materials.ROOT+'/'))return {ok:false,status:403,error:{code:'material_ipc_required',message:'创意素材只能通过已验证的素材库操作访问。'}};
     if(courseAssets.blockedCloudPath(endpoint))return {ok:false,status:403,error:{code:'asset_ipc_required',message:'课件原件和预览仅能通过课程附件专用操作访问。'}};
+    if(endpoint===privacyPolicy.ROOT||endpoint.startsWith(privacyPolicy.ROOT+'/')||endpoint===privacyPolicy.CANDIDATES||endpoint.startsWith(privacyPolicy.CANDIDATES+'/')){
+      try{
+        const fixed=privacyPolicy.prepare({apiPath,method:String(method).toUpperCase(),body,role:session.user?.role,can:signedIn,epoch:sessionEpoch,expectedEpoch,projectId,lockId,expectedGeneration});
+        if(!accountSecurity.secureAuthTransport(API_BASE))return {ok:false,status:403,error:{code:'privacy_https_required',message:'隐私处理必须使用 HTTPS 安全连接。'}};
+        const epoch=sessionEpoch,result=await cloudFetch(fixed.method,fixed.path,fixed.body,20000,undefined,{noRedirect:true,noStore:true,maxResponseBytes:fixed.path.includes('/export?')?8*1024*1024:256*1024});
+        return epoch===sessionEpoch?result:changedSession();
+      }catch(e){return {ok:false,status:e.status||400,error:{code:e.code||'invalid_privacy_request',message:e.message||'隐私操作未完成。'}};}
+    }
     if(endpoint===safetyReport.ROOT||endpoint.startsWith(safetyReport.ROOT+'/')){
       try{
         const fixed=safetyReport.prepare({apiPath,method:String(method).toUpperCase(),body,role:session.user?.role,can:signedIn,epoch:sessionEpoch,expectedEpoch,projectId,lockId,expectedGeneration});

@@ -15,6 +15,7 @@ import {OrgSafetyReports,AdminSafetyReports,SafetyReportSecureRequired} from './
 import AdminOperations,{OperationsSecureRequired} from './pages/OperationsPage.jsx';
 import {isOperationsPath} from './pages/operations-policy.js';
 import {OrgStudentProtection} from './pages/StudentProtectionPage.jsx';
+import {OrgPrivacyRequests,PrivacySecureRequired} from './pages/PrivacyRequestsPage.jsx';
 import {AdminWechatNotify} from './pages/GuardianNoticePage.jsx';
 import {OrgGuardianLinks,GuardianPortal,AdminGuardianSummary} from './pages/GuardianPages.jsx';
 import {OrgContracts,AdminContracts} from './pages/ContractPages.jsx';
@@ -53,6 +54,7 @@ const NAV_ORG = [
       { to: '/org/accounts', label: '账号管理', icon: UserCog },
       { to: '/org/guardian-links', label: '家长学习摘要授权', icon: ShieldCheck },
       { to: '/org/student-protection', label: '学生保护许可', icon: ShieldCheck },
+      { to: '/org/privacy-requests', label: '学生隐私请求', icon: ShieldCheck },
       { to: '/org/safety-reports', label: '安全反馈处理', icon: ShieldCheck },
       { to: '/org/courses', label: '课程中心', icon: BookOpen, end: false },
       { to: '/org/assignments', label: '作业监督', icon: ClipboardCheck },
@@ -297,6 +299,7 @@ export default function App() {
   if(sensitivePath==='/guardian')return <GuardianPortal/>;
   if(isOperationsPath(location.pathname)&&!guardianSecureTransport(window.location,window.isSecureContext))return <OperationsSecureRequired/>;
   // Do not mount regular bearer-backed auth for a direct sensitive-report entry over remote HTTP.
+  if(sensitivePath==='/org/privacy-requests'&&!guardianSecureTransport(window.location,window.isSecureContext))return <PrivacySecureRequired/>;
   if(['/org/safety-reports','/admin/safety-reports'].includes(sensitivePath)&&!guardianSecureTransport(window.location,window.isSecureContext))return <SafetyReportSecureRequired/>;
   return (
     <ToastProvider>
@@ -310,6 +313,7 @@ export default function App() {
               <Route path="accounts" element={<OrgAccounts />} />
               <Route path="guardian-links" element={<OrgGuardianLinks />} />
               <Route path="student-protection" element={<OrgStudentProtection />} />
+              <Route path="privacy-requests" element={<OrgPrivacyRequests />} />
               <Route path="safety-reports" element={<OrgSafetyReports />} />
               <Route path="assignments" element={<OrgAssignmentOverview />} />
               <Route path="knowledge-bases" element={<OrgKnowledge />} />

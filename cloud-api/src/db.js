@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const DATA_DIR = process.env.KAKA_DATA_DIR || path.resolve(__dirname, '..', 'data');
 export const CLOUD_DIR = path.join(DATA_DIR, 'cloud');
-export const CURRENT_SCHEMA_VERSION = 26;
+export const CURRENT_SCHEMA_VERSION = 27;
 
 export function openDb(dbPath = process.env.KAKA_DB || path.join(DATA_DIR, 'kaka.sqlite')) {
   fs.mkdirSync(path.dirname(dbPath), { recursive: true });
@@ -370,6 +370,33 @@ function migrateRbac(db) {
      WHERE kind IN (SELECT CASE name WHEN 'kaka-image' THEN 'image' WHEN 'kaka-voice' THEN 'audio' END FROM ai_models WHERE provider=OLD.provider AND name IN ('kaka-image','kaka-voice')); END;
      CREATE TRIGGER IF NOT EXISTS student_media_model_policy_delete AFTER DELETE ON ai_models
      BEGIN UPDATE student_media_policies SET enabled=0,binding_version=NULL,updated_ms=CAST(strftime('%s','now') AS INTEGER)*1000 WHERE (kind='image' AND OLD.name='kaka-image') OR (kind='audio' AND OLD.name='kaka-voice'); END;`);
+    if(version<27){
+      for(const table of ['student_privacy_requests','privacy_request_actions','privacy_work_cleanups']){
+        if(Number(db.prepare('SELECT COUNT(*) n FROM '+table).get().n)>0)throw new Error('隐私请求迁移发现未核对的历史记录');
+      }
+      const cols=new Set(db.prepare('PRAGMA table_info(works)').all().map(c=>c.name));
+      if(!cols.has('privacy_draft_proof'))db.exec('ALTER TABLE works ADD COLUMN privacy_draft_proof INTEGER NOT NULL DEFAULT 0 CHECK(privacy_draft_proof IN(0,1))');
+      // Legacy rows cannot prove they were never published or classroom-linked.
+      db.exec('PRAGMA user_version = 27');
+    }
+    db.exec(`
+      CREATE TRIGGER IF NOT EXISTS privacy_draft_proof_no_restore BEFORE UPDATE OF privacy_draft_proof ON works WHEN OLD.privacy_draft_proof=0 AND NEW.privacy_draft_proof<>0
+       BEGIN SELECT RAISE(ABORT,'private draft history cannot be restored'); END;
+      CREATE TRIGGER IF NOT EXISTS privacy_draft_proof_retire AFTER UPDATE OF status,org_id,user_id,class_id,meeting_id,published_revision_id,published_at ON works
+      WHEN OLD.privacy_draft_proof=1 AND (NEW.status IS NOT 'draft' OR NEW.org_id IS NOT OLD.org_id OR NEW.user_id IS NOT OLD.user_id OR NEW.class_id IS NOT NULL OR NEW.meeting_id IS NOT NULL OR NEW.published_revision_id IS NOT NULL OR NEW.published_at IS NOT NULL)
+       BEGIN UPDATE works SET privacy_draft_proof=0 WHERE id=NEW.id; END;
+      CREATE TRIGGER IF NOT EXISTS privacy_draft_proof_insert BEFORE INSERT ON works
+      WHEN NEW.privacy_draft_proof=1 AND (NEW.status IS NOT 'draft' OR NEW.class_id IS NOT NULL OR NEW.meeting_id IS NOT NULL OR NEW.published_revision_id IS NOT NULL OR NEW.published_at IS NOT NULL)
+       BEGIN SELECT RAISE(ABORT,'invalid private draft proof'); END;
+    `);
+    // The first historical evidence association permanently retires proof,
+    // even if a later authorized moderation action removes that association.
+    for(const table of ['lesson_examples','hackathon_submissions','assignment_submissions','public_work_shares']){
+      db.exec(`CREATE TRIGGER IF NOT EXISTS privacy_reference_${table}_insert AFTER INSERT ON ${table}
+       BEGIN UPDATE works SET privacy_draft_proof=0 WHERE id=NEW.work_id AND privacy_draft_proof=1; END;
+       CREATE TRIGGER IF NOT EXISTS privacy_reference_${table}_update AFTER UPDATE OF work_id ON ${table}
+       WHEN NEW.work_id IS NOT OLD.work_id BEGIN UPDATE works SET privacy_draft_proof=0 WHERE id=NEW.work_id AND privacy_draft_proof=1; END;`);
+    }
     db.exec('COMMIT');
   } catch (err) {
     db.exec('ROLLBACK');

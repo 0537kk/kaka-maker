@@ -129,7 +129,7 @@ test('v1 migration adds nullable meeting association atomically without changing
   const id=insertRow(db,'works',{org_id:d.org,user_id:d.student,class_id:d.cls,project_id:'old-personal',title:'Old record'});
   const before=row(db,'SELECT id,class_id,title,project_id FROM works WHERE id=?',[id]);
   if(columns(db,'works').includes('meeting_id')){
-    db.exec('DROP INDEX IF EXISTS idx_works_org_meeting; ALTER TABLE works DROP COLUMN meeting_id;');
+    db.exec('DROP TRIGGER IF EXISTS privacy_draft_proof_insert; DROP TRIGGER IF EXISTS privacy_draft_proof_retire; DROP INDEX IF EXISTS idx_works_org_meeting; ALTER TABLE works DROP COLUMN meeting_id;');
   }
   db.exec('PRAGMA user_version=1');db.close();
   db=openDb(file);

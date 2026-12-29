@@ -108,6 +108,7 @@ CREATE TABLE IF NOT EXISTS recharge_orders (id INTEGER PRIMARY KEY AUTOINCREMENT
 CREATE TABLE IF NOT EXISTS works (
   id INTEGER PRIMARY KEY AUTOINCREMENT, org_id INTEGER, user_id INTEGER, class_id INTEGER, meeting_id INTEGER, project_id TEXT, title TEXT NOT NULL, kind TEXT DEFAULT 'web', description TEXT, cover TEXT,
   status TEXT DEFAULT 'draft', current_revision_id INTEGER, published_revision_id INTEGER, views INTEGER DEFAULT 0,
+  privacy_draft_proof INTEGER NOT NULL DEFAULT 0 CHECK(privacy_draft_proof IN(0,1)),
   created_at TEXT DEFAULT (datetime('now')), updated_at TEXT, published_at TEXT, takedown_reason TEXT
 );
 CREATE TABLE IF NOT EXISTS work_revisions (id INTEGER PRIMARY KEY AUTOINCREMENT, work_id INTEGER, number INTEGER, manifest_json TEXT DEFAULT '[]', note TEXT, storage_dir TEXT, size_bytes INTEGER DEFAULT 0, created_at TEXT DEFAULT (datetime('now')));
@@ -922,3 +923,55 @@ CREATE TRIGGER IF NOT EXISTS student_media_class_retire AFTER UPDATE OF status,o
 CREATE TRIGGER IF NOT EXISTS student_media_meeting_end AFTER UPDATE OF state ON meetings WHEN NEW.state<>OLD.state
  BEGIN UPDATE student_media_reviews SET status='retired',payload=NULL,revision=revision+1,updated_ms=CAST(strftime('%s','now') AS INTEGER)*1000
  WHERE meeting_id=OLD.id AND operation IN('vision_input','asr_input') AND status IN('pending','approved','generating'); END;
+
+-- Student-owned privacy requests contain only explicit target IDs, irrevocable
+-- request/decision receipts, bounded cleanup proofs and minimal status metadata.
+CREATE TABLE IF NOT EXISTS student_privacy_requests(
+ id INTEGER PRIMARY KEY AUTOINCREMENT, org_id INTEGER NOT NULL, student_id INTEGER NOT NULL, student_name TEXT NOT NULL,
+ kind TEXT NOT NULL CHECK(kind IN('export','delete')), request_id TEXT NOT NULL, request_digest TEXT NOT NULL,
+ targets_json TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN('pending','processing','completed','partial','rejected','withdrawn')),
+ revision INTEGER NOT NULL DEFAULT 1, requested_at TEXT NOT NULL, updated_at TEXT NOT NULL, reviewed_at TEXT, reviewed_by INTEGER,
+ results_json TEXT NOT NULL DEFAULT '{}', reject_reason TEXT, UNIQUE(org_id,student_id,request_id)
+);
+CREATE INDEX IF NOT EXISTS idx_student_privacy_org ON student_privacy_requests(org_id,status,id);
+CREATE INDEX IF NOT EXISTS idx_student_privacy_owner ON student_privacy_requests(org_id,student_id,id);
+CREATE TRIGGER IF NOT EXISTS student_privacy_no_delete BEFORE DELETE ON student_privacy_requests BEGIN SELECT RAISE(ABORT,'privacy request history retained'); END;
+CREATE TRIGGER IF NOT EXISTS student_privacy_no_replace BEFORE INSERT ON student_privacy_requests
+ WHEN EXISTS(SELECT 1 FROM student_privacy_requests WHERE id=NEW.id OR (org_id=NEW.org_id AND student_id=NEW.student_id AND request_id=NEW.request_id))
+ BEGIN SELECT RAISE(ABORT,'privacy request history retained'); END;
+CREATE TRIGGER IF NOT EXISTS student_privacy_immutable BEFORE UPDATE ON student_privacy_requests WHEN
+ NEW.id IS NOT OLD.id OR NEW.org_id IS NOT OLD.org_id OR NEW.student_id IS NOT OLD.student_id OR NEW.student_name IS NOT OLD.student_name
+ OR NEW.kind IS NOT OLD.kind OR NEW.request_id IS NOT OLD.request_id OR NEW.request_digest IS NOT OLD.request_digest OR NEW.targets_json IS NOT OLD.targets_json OR NEW.requested_at IS NOT OLD.requested_at
+ OR OLD.status IN('completed','rejected','withdrawn')
+ BEGIN SELECT RAISE(ABORT,'privacy request history retained'); END;
+CREATE TABLE IF NOT EXISTS privacy_request_actions(
+ privacy_id INTEGER NOT NULL, org_id INTEGER NOT NULL, actor_id INTEGER NOT NULL, request_id TEXT NOT NULL, request_digest TEXT NOT NULL,
+ decision TEXT NOT NULL CHECK(decision IN('approve','reject','retry')), created_at TEXT NOT NULL, PRIMARY KEY(privacy_id,actor_id,request_id)
+);
+CREATE TRIGGER IF NOT EXISTS privacy_actions_no_update BEFORE UPDATE ON privacy_request_actions BEGIN SELECT RAISE(ABORT,'privacy action retained'); END;
+CREATE TRIGGER IF NOT EXISTS privacy_actions_no_delete BEFORE DELETE ON privacy_request_actions BEGIN SELECT RAISE(ABORT,'privacy action retained'); END;
+CREATE TRIGGER IF NOT EXISTS privacy_actions_no_replace BEFORE INSERT ON privacy_request_actions
+ WHEN EXISTS(SELECT 1 FROM privacy_request_actions WHERE privacy_id=NEW.privacy_id AND actor_id=NEW.actor_id AND request_id=NEW.request_id)
+ BEGIN SELECT RAISE(ABORT,'privacy action retained'); END;
+CREATE TABLE IF NOT EXISTS privacy_work_cleanups(
+ id INTEGER PRIMARY KEY AUTOINCREMENT, request_id INTEGER NOT NULL, org_id INTEGER NOT NULL, student_id INTEGER NOT NULL, work_id INTEGER NOT NULL UNIQUE,
+ root_dev TEXT,root_ino TEXT,proof_json TEXT NOT NULL,state TEXT NOT NULL CHECK(state IN('pending','quarantined','done','retained')), retained_reason TEXT,
+ created_at TEXT NOT NULL,updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_privacy_cleanup_request ON privacy_work_cleanups(request_id,state);
+CREATE TRIGGER IF NOT EXISTS privacy_cleanup_no_delete BEFORE DELETE ON privacy_work_cleanups BEGIN SELECT RAISE(ABORT,'privacy cleanup history retained'); END;
+CREATE TRIGGER IF NOT EXISTS privacy_cleanup_no_replace BEFORE INSERT ON privacy_work_cleanups
+ WHEN EXISTS(SELECT 1 FROM privacy_work_cleanups WHERE id=NEW.id OR work_id=NEW.work_id)
+ BEGIN SELECT RAISE(ABORT,'privacy cleanup history retained'); END;
+CREATE TRIGGER IF NOT EXISTS privacy_cleanup_immutable BEFORE UPDATE ON privacy_work_cleanups WHEN
+ NEW.id IS NOT OLD.id OR NEW.request_id IS NOT OLD.request_id OR NEW.org_id IS NOT OLD.org_id OR NEW.student_id IS NOT OLD.student_id OR NEW.work_id IS NOT OLD.work_id OR NEW.root_dev IS NOT OLD.root_dev OR NEW.root_ino IS NOT OLD.root_ino OR NEW.proof_json IS NOT OLD.proof_json OR NEW.created_at IS NOT OLD.created_at
+ OR OLD.state IN('done','retained') OR OLD.state='quarantined' AND NEW.state='pending'
+ BEGIN SELECT RAISE(ABORT,'privacy cleanup history retained'); END;
+-- A detached draft cannot be reused or concurrently attached to evidence.
+CREATE TRIGGER IF NOT EXISTS privacy_no_work_reuse BEFORE INSERT ON works WHEN EXISTS(SELECT 1 FROM privacy_work_cleanups WHERE work_id=NEW.id) BEGIN SELECT RAISE(ABORT,'private draft retired'); END;
+CREATE TRIGGER IF NOT EXISTS privacy_no_revision_reuse BEFORE INSERT ON work_revisions WHEN EXISTS(SELECT 1 FROM privacy_work_cleanups WHERE work_id=NEW.work_id) BEGIN SELECT RAISE(ABORT,'private draft retired'); END;
+CREATE TRIGGER IF NOT EXISTS privacy_no_kv_reuse BEFORE INSERT ON cloud_kv WHEN EXISTS(SELECT 1 FROM privacy_work_cleanups WHERE work_id=NEW.work_id) BEGIN SELECT RAISE(ABORT,'private draft retired'); END;
+CREATE TRIGGER IF NOT EXISTS privacy_no_assignment_reuse BEFORE INSERT ON assignment_submissions WHEN EXISTS(SELECT 1 FROM privacy_work_cleanups WHERE work_id=NEW.work_id) BEGIN SELECT RAISE(ABORT,'private draft retired'); END;
+CREATE TRIGGER IF NOT EXISTS privacy_no_share_reuse BEFORE INSERT ON public_work_shares WHEN EXISTS(SELECT 1 FROM privacy_work_cleanups WHERE work_id=NEW.work_id) BEGIN SELECT RAISE(ABORT,'private draft retired'); END;
+CREATE TRIGGER IF NOT EXISTS privacy_no_hackathon_reuse BEFORE INSERT ON hackathon_submissions WHEN EXISTS(SELECT 1 FROM privacy_work_cleanups WHERE work_id=NEW.work_id) BEGIN SELECT RAISE(ABORT,'private draft retired'); END;
+CREATE TRIGGER IF NOT EXISTS privacy_no_example_reuse BEFORE INSERT ON lesson_examples WHEN EXISTS(SELECT 1 FROM privacy_work_cleanups WHERE work_id=NEW.work_id) BEGIN SELECT RAISE(ABORT,'private draft retired'); END;

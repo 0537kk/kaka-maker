@@ -21,7 +21,7 @@ async function fixture(t){
  return {d,cloudDir,db,a,b,platform,owner,teacher,student,foreign,other,category,legacy,req,base,intent,init,put,upload};
 }
 test('managed creative file scope, draft/publish CAS, exact bytes, explicit rights, no course asset alias or old URLs',async t=>{
- const f=await fixture(t);assert.equal(CURRENT_SCHEMA_VERSION,26);
+ const f=await fixture(t);assert.equal(CURRENT_SCHEMA_VERSION,27);
  const old=data(await f.req(f.owner,'GET',f.base(f.owner)+'?scope=managed'));assert.equal(old[0].legacy_unmanaged,true);assert.equal(old[0].url,undefined);assert.equal(old[0].cover,undefined);assert.equal(old[0].delivery_requests,0);assert.equal(data(await f.req(f.student,'GET',f.base(f.student))).length,0);
  assert.equal((await f.init(f.teacher,f.intent())).statusCode,403);assert.equal((await f.init(f.student,f.intent())).statusCode,403);assert.equal((await f.init(f.owner,f.intent(png,{org_id:f.b}))).statusCode,400);assert.equal((await f.req(f.platform,'POST',f.base(f.platform),{url:'https://outside.invalid/'})).statusCode,404);
  const a=await f.upload(f.owner);assert.equal(a.status,'draft');assert.equal(a.org_id,f.a);assert.equal(a.attachment.sha256,sha(png));assert.equal(a.attachment.allow_project_use,true);assert.equal(a.attachment.import_available,false);assert.equal(a.url,undefined);assert.equal(a.blob_id,undefined);
