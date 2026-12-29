@@ -198,7 +198,7 @@ async function buildWindows(opts){
   writeJson(path.join(result,'BUILD-UNSIGNED.json'),{kind:'windows-development-portable',platform:'win32',arch:'x64',development_unsigned:true,signing_performed:false,installer_generated:false,app_version:pkg.version,product_id:desktopBrand.product_id,brand_slug:desktopBrand.slug,
     electron_version:nodeBuild.electron.version,electron_zip_sha256:ez.sha256,python_version:probe.python_version,runtime_version:runtimeVersion,archive_sha256:archive.sha256,
     engine_lock_sha256:hashPackFile(path.join(engine,'uv.lock')).sha256,desktop_lock_sha256:hashPackFile(path.join(DESKTOP,'package-lock.json')).sha256,
-    dependency_versions:probe.dependencies,wheel_record_distributions:wheelPlan.distributions,wheel_record_files:wheelPlan.files.length,created_at:new Date().toISOString(),warning:'Development-only unsigned build. Electron 33 is no longer supported; upgrade, sign and test before distribution.'});
+    dependency_versions:probe.dependencies,wheel_record_distributions:wheelPlan.distributions,wheel_record_files:wheelPlan.files.length,created_at:new Date().toISOString(),warning:'Development-only unsigned build. Verify the locked Electron version is supported, sign and test on Windows before distribution.'});
   const sums=fileSums(result);fs.writeFileSync(path.join(result,'SHA256SUMS.txt'),sums.map(e=>e.sha256+'  '+e.path).join('\n')+'\n',{flag:'wx',mode:0o600});
   // Publish only into our new exclusive destination. BUILD-UNSIGNED.json is
   // moved last as the completion marker; failure never deletes user output.

@@ -5,7 +5,7 @@
 本轮增加 **Windows x64 开发构建入口及独立运行时格式**，并保留 macOS arm64 原有构建流程。Windows 只允许在真实 Windows x64、x64 Node 环境构建，不在 macOS 上拼装 Windows 包。输出是待验的**未签名便携应用目录**和独立运行时镜像文件，不是 MSI/NSIS 安装器、签名发布包或自动更新渠道。
 
 - 此前的 macOS 包、旧 SHA-256 和打包验收记录不能当作 Windows 安装验收结果。当前没有完成实际 Windows 构建、安装、运行时下载、Hermes、课堂教学 Python、账号隔离、安装器、Authenticode 或正式分发验收。
-- 目前 `desktop/package-lock.json` 锁定 Electron 33.4.11。Electron 33.x 已于 **2025 年 4 月 28 日结束支持**，见官方[发布日程](https://releases.electronjs.org/schedule)、[Electron 36 发布公告](https://releases.electronjs.org/release/v36.0.0)。其[支持政策](https://www.electronjs.org/docs/latest/tutorial/electron-timelines)覆盖最近三个稳定大版本；因此当前版只能作隔离开发验证，**不得作为面向学员或正式联网分发的安全版本**。正式发布前须迁移到当时仍受支持的 Electron 稳定版本及最新安全修订，更新锁定依赖、新版官方 ZIP 和运行时资源，重新完成全部回归及签名验收。
+- 历史 Electron 33.x 已于 **2025 年 4 月 28 日结束支持**（官方[发布日程](https://releases.electronjs.org/schedule)、[Electron 36 发布公告](https://releases.electronjs.org/release/v36.0.0)）。第31项将 `desktop/package-lock.json` 升级并精确锁定 Electron **45.8.2**，对应 Node.js ≥22.12。早期升级候选的完整官方 macOS arm64 ZIP 已核对摘要，并完成实际桌面 E2E；当前源码在真实 macOS Electron 45 上原生回归 14/14 通过；不代表实际 Windows 及正式发布已验收。[官方支持政策](https://www.electronjs.org/docs/latest/tutorial/electron-timelines)覆盖最近三个稳定大版本，正式发布时仍须核对当时支持周期、安全修订及目标架构官方 ZIP 并完成实际全量回归、签名与安装。
 - 教学 Python 仍限定使用现有受限语言解释器；Windows 端 **本机完整 Python（非沙箱）禁用**，原因是原生 Python 进程及后代进程生命周期尚未在该平台完成安全验收。即使是老师或机构管理员也不得启用该模式作为规避。
 - 构建命令不自动下载 Python/Electron、安装第三方 Python 包、取得签名证书、部署镜像、调用真实供应商或发版。构建输入由维护者明确准备并验证；没有真实材料应停止，不制作假 `.exe`、假运行时或伪造验收记录。
 
@@ -17,8 +17,8 @@
 
 | 输入 | 必须满足 |
 |---|---|
-| 构建机 | 真实 Windows x64，Node.js 22 LTS x64、Git 与已验证的 uv；使用独立 Git 源码签出（非缺少 Git 元数据的随手打包目录），用 `node -p "process.platform + ' ' + process.arch"` 确认 `win32 x64`；Windows ARM64/32 位或 x64 仿真环境不在本轮验收范围，不能仅因进程架构显示 x64 就声称已支持 ARM。 |
-| Electron 本地 ZIP | 精确匹配当前 `desktop/package-lock.json` 的 Electron 版本（当前官方 [v33.4.11 发布页](https://github.com/electron/electron/releases/tag/v33.4.11)），文件名 `electron-v33.4.11-win32-x64.zip`，与发行方的相应 SHA-256 校验条目逐字核对；升级后按新锁定版本更换。不要拿其他架构、Mac 版、来源不明镜像或自制 ZIP 代替。 |
+| 构建机 | 真实 Windows x64，Node.js 22 LTS x64（≥22.12）、Git 与已验证的 uv；使用独立 Git 源码签出（非缺少 Git 元数据的随手打包目录），用 `node -p "process.platform + ' ' + process.arch"` 确认 `win32 x64`；Windows ARM64/32 位或 x64 仿真环境不在本轮验收范围，不能仅因进程架构显示 x64 就声称已支持 ARM。 |
+| Electron 本地 ZIP | 精确匹配当前 `desktop/package-lock.json` 的 Electron 版本（当前官方 [v45.8.2 发布页](https://github.com/electron/electron/releases/tag/v45.8.2)），文件名 `electron-v45.8.2-win32-x64.zip`，与发行方的相应 SHA-256 校验条目逐字核对；升级后按新锁定版本更换。不要拿其他架构、Mac 版、来源不明镜像或自制 ZIP 代替。 |
 | 独立 CPython | 已验证来源、真实 Windows x64 的 CPython 3.12 portable 完整运行环境，根目录有 `python.exe`、`python312.dll` 和完整标准库/所需扩展。不是 App Execution Alias、Microsoft Store 启动占位、Mac/Linux Python、带 `python312._pth` / `python._pth` 的嵌入式布局或含 `pyvenv.cfg` 的虚拟环境解释器根。 |
 | Hermes 依赖目录 | 在 Windows x64 使用对应 CPython 3.12 和仓库 `engine/uv.lock` 安装锁定依赖，提供真实 `.venv/Lib/site-packages`。需要有全部运行入口所需模块及 Windows 原生 wheel/扩展。禁止直接把 macOS `.venv`、个人全局 site-packages、临时不锁定安装或自动重新解锁依赖传入打包。 |
 | 镜像地址 | 维护者控制、证书和域名均可信的 HTTPS 静态运行时镜像根地址，不含凭据、查询参数或跳转至未知主机。仅未签名开发可使用明确的本机 `http://127.0.0.1:<port>`（或 IPv6 loopback `http://[::1]:<port>`）镜像做隔离测试，不用于正式分发。 |
@@ -29,7 +29,7 @@
 ```powershell
 # 从本轮隔离源码仓库根目录执行。
 if ((node -p "process.platform + ' ' + process.arch") -ne 'win32 x64') { throw '需要 Windows x64 构建机' }
-if ((node -p "process.versions.node.split('.')[0]") -ne '22') { throw '需要 Node.js 22 LTS' }
+if ((node -p "(()=>{const [major,minor]=process.versions.node.split('.').map(Number);return major===22&&minor>=12})()") -ne 'true') { throw '需要 Node.js 22 LTS（至少 22.12）' }
 node --version
 
 # 用实际 Windows portable CPython 路径生成依赖环境。
@@ -151,7 +151,7 @@ Mac 现有 `npm run pack:desktop` 不被 Windows 构建替换。它仍是原 mac
 
 以下每一项都需要真实机器/虚拟机上的行为证据与责任人签字，未通过不得宣称已经发布：
 
-- [ ] 更新到仍受支持 Electron，审核 Chromium/Node、Hermes/Python 和 npm/uv 依赖安全补丁及第三方许可；取得新的官方对应架构 ZIP。重新进行 RBAC、未成年人保护、支付等合成回归。
+- [ ] 核对当前 Electron 45.8.2 或发布时仍受支持的最新安全修订，审核 Chromium/Node、Hermes/Python 和 npm/uv 依赖安全补丁及第三方许可；取得已核实的官方 Windows 对应架构 ZIP。针对最终源码及实构建重新进行 RBAC、未成年人保护、支付等合成回归。
 - [ ] 在干净 Windows x64 环境（普通用户、实际目标系统版本、无其他 Python/Node 安装依赖）生成真实便携目录；检查 exe 和所有实际二进制架构、运行时字节数/摘要、App 内 manifest 与镜像一致。测试含空格/中文的用户名和文件路径。
 - [ ] 在真实、可信的 HTTPS 测试镜像完成首次启动、下载校验、Python 自检、Hermes 网关就绪和缓存复用；实际断网、错误哈希/字节数、错误架构、不安全归档、缺关键文件和中断恢复应失败关闭并可安全重试；不丢旧账号作品或误用 Mac 运行时。
 - [ ] 以合成教师/学生/机构账号确认实际 Windows 桌面登录、权限、账户根及作品隔离、换号/退出/撤销、课堂交接、旧运行进程和异步结果不会进入新会话；测试 symlink/junction、大小写和异常路径的阻断。无私有工作区、聊天、凭据跨账号泄漏。
