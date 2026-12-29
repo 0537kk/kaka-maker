@@ -15,6 +15,8 @@ try{
  function user(role,phone,org_id){const id=insertRow(db,'users',{name:'Fixture '+role,role,phone,org_id,status:'active',password_hash:hashPassword(password)});return {id,phone,token:signToken(row(db,'SELECT * FROM users WHERE id=?',[id]))};}
  const admin=user('platform_admin','13999850001',null),student=user('student','13999850002',org);
  insertRow(db,'ai_models',{name:'kaka-chat',provider:'deepseek',base_url:'https://api.deepseek.com',modality:'chat',enabled:1,is_default:1});
+ const {grantSyntheticStudentConsents}=await import('../cloud-api/test/support/student-consent-fixtures.js');
+ grantSyntheticStudentConsents(db,null,['external_ai','media_upload']);
  app=await buildApp({db,cloudDir:path.join(dir,'files')});const base=await app.listen({port:0,host:'127.0.0.1'});
  server=http.createServer(async(req,res)=>{const chunks=[];for await(const x of req)chunks.push(x);requests.push({url:req.url,auth:req.headers.authorization===('Bearer '+key),contentType:req.headers['content-type'],body:Buffer.concat(chunks)});res.setHeader('content-type','application/json');res.end(JSON.stringify({text:'合成转录测试结果'}));});
  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));const upstream='http://127.0.0.1:'+server.address().port+'/v1';

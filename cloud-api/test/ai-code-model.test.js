@@ -1,3 +1,4 @@
+import {grantSyntheticStudentConsents} from './support/student-consent-fixtures.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -27,6 +28,7 @@ async function fixture(t,{chat=true,factory=false}={}){
  const cls=insertRow(db,'classes',{org_id:a,teacher_id:teacher,name:'Synthetic class'}),series=insertRow(db,'course_series',{source:'official',title:'Course'}),lesson=insertRow(db,'lessons',{series_id:series,title:'Lesson'});
  const m=insertRow(db,'meetings',{org_id:a,class_id:cls,lesson_id:lesson,opened_by:teacher,state:'live',cap_per_student:2});
  insertRow(db,'class_members',{class_id:cls,user_id:student});insertRow(db,'meeting_members',{meeting_id:m,user_id:student});
+ grantSyntheticStudentConsents(db,null,['external_ai']);
  const app=await buildApp({db,cloudDir:path.join(dir,'cloud')});
  const requests=[];const old=globalThis.fetch;
  globalThis.fetch=async(url,opts)=>{

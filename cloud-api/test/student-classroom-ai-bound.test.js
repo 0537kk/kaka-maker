@@ -1,3 +1,4 @@
+import {grantSyntheticStudentConsents} from './support/student-consent-fixtures.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -21,6 +22,7 @@ test('Hermes的显式课堂URL始终绑定当前课堂，每次续轮验证，�
  const lesson=insertRow(db,'lessons',{series_id:course,title:'Synthetic lesson',status:'published'});
  const m1=insertRow(db,'meetings',{org_id:org,class_id:cls1,lesson_id:lesson,opened_by:teacher.id,state:'live',cap_per_student:2}),m2=insertRow(db,'meetings',{org_id:org,class_id:cls2,lesson_id:lesson,opened_by:teacher.id,state:'live',cap_per_student:1});
  for(const [cls,m] of [[cls1,m1],[cls2,m2]]){insertRow(db,'class_members',{class_id:cls,user_id:student.id});insertRow(db,'meeting_members',{meeting_id:m,user_id:student.id});}
+ grantSyntheticStudentConsents(db,null,['external_ai']);
  const app=await buildApp({db,cloudDir:path.join(dir,'cloud')});
  let calls=0;const original=globalThis.fetch;
  globalThis.fetch=async(url,opts)=>{assert.equal(String(url),'http://127.0.0.1:45593/chat/completions');calls++;const b=JSON.parse(opts.body);assert.equal(b.meeting_id,undefined,'课堂标志不得发送上游');return Response.json({choices:[{message:{content:'synthetic reply'}}],usage:{prompt_tokens:8,completion_tokens:4}});};

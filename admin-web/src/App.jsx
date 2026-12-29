@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { AuthContext, api, auth } from './api.js';
 import { canAccessRoute, filteredNav, firstAllowedRoute, normalizeSessionUser } from './permissions.js';
+import {OrgStudentProtection} from './pages/StudentProtectionPage.jsx';
 import {AdminWechatNotify} from './pages/GuardianNoticePage.jsx';
 import {OrgGuardianLinks,GuardianPortal,AdminGuardianSummary} from './pages/GuardianPages.jsx';
 import {OrgContracts,AdminContracts} from './pages/ContractPages.jsx';
@@ -42,6 +43,7 @@ const NAV_ORG = [
       { to: '/org/classes', label: '班级管理', icon: Users, end: false },
       { to: '/org/accounts', label: '账号管理', icon: UserCog },
       { to: '/org/guardian-links', label: '家长学习摘要授权', icon: ShieldCheck },
+      { to: '/org/student-protection', label: '学生保护许可', icon: ShieldCheck },
       { to: '/org/courses', label: '课程中心', icon: BookOpen, end: false },
       { to: '/org/assignments', label: '作业监督', icon: ClipboardCheck },
       { to: '/org/knowledge-bases', label: '知识库', icon: Library },
@@ -228,6 +230,7 @@ export default function App() {
               <Route index element={<OrgHome />} />
               <Route path="accounts" element={<OrgAccounts />} />
               <Route path="guardian-links" element={<OrgGuardianLinks />} />
+              <Route path="student-protection" element={<OrgStudentProtection />} />
               <Route path="assignments" element={<OrgAssignmentOverview />} />
               <Route path="knowledge-bases" element={<OrgKnowledge />} />
               <Route path="teaching-tools" element={<OrgTeachingTools />} />

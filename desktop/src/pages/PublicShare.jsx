@@ -1,3 +1,4 @@
+import {protectionAccess,CONSENT_MESSAGE} from '../student-protection.mjs';
 import React,{useEffect,useRef,useState} from 'react';
 import {Icon} from '../components/Icons.jsx';
 import {k} from '../cloud.js';
@@ -33,16 +34,18 @@ export default function PublicShare({session,projectId,notify,onClose}){
  const [now,setNow]=useState(()=>Date.now());
  const [days,setDays]=useState('7'),[confirmedIssue,setConfirmedIssue]=useState(false),[link,setLink]=useState(null),[revokeOpen,setRevokeOpen]=useState(false),[reason,setReason]=useState('');
  const alive=useRef(true),lock=useRef(false),fileSeq=useRef(0);
+ const shareAllowed=protectionAccess(session,now).public_share,shareAllowedRef=useRef(shareAllowed);shareAllowedRef.current=shareAllowed;
  const published=data?.work?.status==='published'?data.work.published_revision:null;
  const selected=data?.shares.find(s=>s.id===selectedId)||null;
  const activeRequest=data?.shares.some(s=>['pending','approved'].includes(s.status));
- const formReady=Boolean(data&&published&&positive(published.id)&&!activeRequest&&!loading&&!busy&&!stale&&!preparing&&title.trim()&&title.length<=80&&description.length<=400&&CONFIRMATIONS.every(([key])=>checks[key])&&(!image||checks.confirm_image_from_work));
+ const formReady=Boolean(shareAllowed&&data&&published&&positive(published.id)&&!activeRequest&&!loading&&!busy&&!stale&&!preparing&&title.trim()&&title.length<=80&&description.length<=400&&CONFIRMATIONS.every(([key])=>checks[key])&&(!image||checks.confirm_image_from_work));
  const previewReady=Boolean(selected&&(!selected.has_image||preview?.hash===selected.image_hash));
  const validDays=positive(Number(days))&&Number(days)<=30;
  const expiredLocally=s=>s?.link_state==='active'&&Number.isFinite(Date.parse(s.expires_at))&&Date.parse(s.expires_at)<=now;
- const canIssue=Boolean(!expiredLocally(selected)&&selected?.can_issue&&selected.status==='approved'&&published?.id===selected.revision_id&&previewReady&&validDays&&confirmedIssue&&!loading&&!busy&&!stale&&!previewLoading);
+ const canIssue=Boolean(shareAllowed&&!expiredLocally(selected)&&selected?.can_issue&&selected.status==='approved'&&published?.id===selected.revision_id&&previewReady&&validDays&&confirmedIssue&&!loading&&!busy&&!stale&&!previewLoading);
  const rotating=selected?.link_state==='active';
- const publicShareUrl=link?.shareId===selected?.id&&selected?.link_state==='active'&&Number.isFinite(Date.parse(link.expires_at))&&Date.parse(link.expires_at)>now?link.url:null;
+ const publicShareUrl=shareAllowed&&link?.shareId===selected?.id&&selected?.link_state==='active'&&Number.isFinite(Date.parse(link.expires_at))&&Date.parse(link.expires_at)>now?link.url:null;
+ useEffect(()=>{if(!shareAllowed){fileSeq.current++;setImage(null);setPreparing(false);setLink(null);setConfirmedIssue(false);setChecks(freshChecks());}},[shareAllowed]);
  function clearSelection(){
    setSelectedId(null);setPreview(null);setPreviewError('');setPreviewLoading(false);setConfirmedIssue(false);setLink(null);setRevokeOpen(false);setReason('');
  }
@@ -70,7 +73,7 @@ export default function PublicShare({session,projectId,notify,onClose}){
 
  function edit(setter,value){setter(value);setChecks(freshChecks());}
  async function chooseImage(e){
-   if(lock.current)return;
+   if(lock.current||!shareAllowedRef.current)return;
    const file=e.currentTarget.files?.length===1?e.currentTarget.files[0]:null,seq=++fileSeq.current;e.currentTarget.value='';
    setChecks(freshChecks());setImage(null);setImageError('');
    if(!file){setPreparing(false);return;}
@@ -83,7 +86,7 @@ export default function PublicShare({session,projectId,notify,onClose}){
  async function mutate(action,args,onSuccess){
    if(!alive.current||lock.current)return;
    lock.current=true;setBusy(true);setError('');
-   try{const r=unwrap(await k.sharing[action](args));if(alive.current)onSuccess(r);}
+   try{const r=unwrap(await k.sharing[action](args));if(alive.current){if(action!=='revoke'&&!shareAllowedRef.current){setError(CONSENT_MESSAGE);setStale(true);setLink(null);}else onSuccess(r);}}
    catch(e){if(alive.current){setError(message(e)+'。请刷新分享状态后再确认；不要盲目重复提交。');setStale(true);setLink(null);setChecks(freshChecks());setConfirmedIssue(false);}}
    finally{lock.current=false;if(alive.current)setBusy(false);}
  }
@@ -141,7 +144,7 @@ export default function PublicShare({session,projectId,notify,onClose}){
      // List never returns raw tokens. Check the current revision and expiry
      // before copying the one-time URL already shown to the owner.
      const fresh=unwrap(await k.sharing.list({...env,page:data.page}));
-     if(!alive.current)return;
+     if(!alive.current||!shareAllowedRef.current)return;
      if(!fresh?.work||!Array.isArray(fresh.shares))throw Error('无法核对链接状态。');
      const item=fresh.shares.find(s=>s.id===original.id);
      setData(fresh);setNow(Date.now());
@@ -164,9 +167,10 @@ export default function PublicShare({session,projectId,notify,onClose}){
  <section className="public-share-drawer" role="dialog" aria-modal="true" aria-label="公开分享" data-testid="public-share-drawer">
   <header className="share-head"><span className="share-icon"><Icon name="lock" size={21}/></span><div><small>作品安全展示</small><h3>公开分享</h3><p>审核后生成限时静态展示卡</p></div><button type="button" className="km-icon-btn" aria-label="关闭公开分享" onClick={close}>×</button></header>
   <div className="share-notice"><b>对外仅展示匿名卡片</b><p>拥有链接的人可在有效期内看到你明确提交的标题、说明和可选作品截图。不会提供学生姓名、机构班级、源代码、文件、私有数据或可运行的作品页面。机构审核通过不等于自动公开，也不等于已经取得真实监护授权。</p></div>
+  {!shareAllowed&&<p className="share-notice" role="status">{CONSENT_MESSAGE} 仍可查看和撤销已有分享记录。</p>}
   <div className="share-toolbar"><p>{loading?'正在核对本人云端作品及分享记录…':published?<><b>社区已发布版本 r{published.number}</b> · 申请仅绑定此版本</>:data?.work?.status==='taken_down'?'作品已下架，不可新增申请或生成链接。':data?'作品未在社区发布，不能申请公开分享。':''}</p><button type="button" className="share-secondary" disabled={loading||busy||previewLoading} onClick={()=>load(data?.page||1)}><Icon name="refresh" size={13}/>刷新分享状态</button></div>
   {error&&<div className="share-error" role="alert">{error}</div>}
-  {data&&published&&!activeRequest&&<form className="share-card share-form" data-testid="public-share-form" aria-label="申请公开分享" onSubmit={submit}>
+  {shareAllowed&&data&&published&&!activeRequest&&<form className="share-card share-form" data-testid="public-share-form" aria-label="申请公开分享" onSubmit={submit}>
     <h4>申请公开分享</h4><p className="share-muted">请手动填写匿名信息。不会自动沿用本机作品名称或上传作品目录。</p>
     <label>匿名展示标题<input aria-label="匿名展示标题" autoComplete="off" maxLength={80} value={title} disabled={busy||stale} onChange={e=>edit(setTitle,e.target.value)} placeholder="例如：太空探索小游戏"/></label>
     <label>公开说明<textarea aria-label="公开说明" maxLength={400} rows={3} value={description} disabled={busy||stale} onChange={e=>edit(setDescription,e.target.value)} placeholder="可选，只介绍创意与玩法，不要填写实名或联系信息。"/></label>
@@ -192,7 +196,7 @@ export default function PublicShare({session,projectId,notify,onClose}){
     {selected.status==='revoked'&&<p className="share-notice">此展示申请及旧公开链接均不可使用。</p>}
     {expiredLocally(selected)&&<p className="share-notice">到期时间已过，请刷新服务器状态后再生成链接。</p>}
     {selected.status==='approved'&&(!selected.can_issue||published?.id!==selected.revision_id)&&<p className="share-notice">当前发布版本或审核状态已变化，不能生成链接。可刷新状态，必要时撤销后重新申请。</p>}
-    {selected.can_issue&&selected.status==='approved'&&published?.id===selected.revision_id&&<div className="share-issue">
+    {shareAllowed&&selected.can_issue&&selected.status==='approved'&&published?.id===selected.revision_id&&<div className="share-issue">
       <h5>{rotating?'轮换已生成的链接':'生成限时链接'}</h5>
       <p className="share-muted">{rotating?'轮换后旧链接立即失效，新链接只显示一次。':selected.link_state==='expired'?'旧链接已到期，可明确生成新链接。':'生成后，任何拥有链接的人均可查看上面确认的静态展示卡。'}</p>
       <label>链接有效天数<input type="number" min="1" max="30" step="1" aria-label="链接有效天数" value={days} disabled={busy||stale} onChange={e=>{setDays(e.target.value);setConfirmedIssue(false);}}/></label>

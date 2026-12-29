@@ -1,3 +1,4 @@
+import {grantSyntheticStudentConsents} from './support/student-consent-fixtures.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -41,6 +42,7 @@ async function fixture(t){
  const cls=insertRow(db,'classes',{org_id:org,teacher_id:teacher,name:'Class'}),series=insertRow(db,'course_series',{source:'official',title:'Course'}),lesson=insertRow(db,'lessons',{series_id:series,title:'Lesson'});
  const meeting=insertRow(db,'meetings',{org_id:org,class_id:cls,lesson_id:lesson,opened_by:teacher,state:'live',cap_per_student:1});
  insertRow(db,'class_members',{class_id:cls,user_id:student});insertRow(db,'meeting_members',{meeting_id:meeting,user_id:student});
+ grantSyntheticStudentConsents(db,null,['external_ai','media_upload']);
  const app=await buildApp({db,cloudDir:path.join(dir,'cloud')});
  const call=async(user,method,url,payload,expected=200,scope={})=>{
   const result=await app.inject({method,url,headers:{authorization:'Bearer '+signToken(row(db,'SELECT * FROM users WHERE id=?',[user]),scope)},...(payload===undefined?{}:{payload})});
@@ -152,4 +154,18 @@ test('concurrent duplicate request reserves once and classroom cap/balance share
  assert.equal(f.calls.length,1);
  const duplicate=await f.call(f.peer,'POST',API,req,409);assert.equal(duplicate.error.code,'asr_in_progress');
  release();await first;assert.equal(f.calls.length,1);
+});
+
+test('student ASR requires both independent permissions before claim, multipart network or points',async t=>{
+ const f=await fixture(t);await f.bind();const req=await f.payload();
+ const actor=row(f.db,"SELECT id FROM users WHERE role='org_admin' AND org_id=?",[f.org]).id;
+ const P='/api/org/student-protection/'+f.peer+'/consent';
+ await f.call(actor,'POST',P,{scope:'media_upload',granted:false,confirm:true});
+ const e=await f.call(f.peer,'POST',API,req,403);assert.equal(e.error.code,'student_consent_required');
+ assert.equal(f.calls.length,0);assert.equal(row(f.db,'SELECT COUNT(*) n FROM asr_requests').n,0);assert.equal(row(f.db,'SELECT COUNT(*) n FROM usage_records').n,0);assert.equal(row(f.db,'SELECT balance_points FROM orgs WHERE id=?',[f.org]).balance_points,1000);
+ grantSyntheticStudentConsents(f.db,[f.peer],['media_upload']);
+ await f.call(actor,'POST',P,{scope:'external_ai',granted:false,confirm:true});
+ await f.call(f.peer,'POST',API,req,403);assert.equal(f.calls.length,0);
+ grantSyntheticStudentConsents(f.db,[f.peer],['external_ai']);
+ await f.call(f.peer,'POST',API,req);assert.equal(f.calls.length,1);
 });

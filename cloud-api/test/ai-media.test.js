@@ -1,3 +1,4 @@
+import {grantSyntheticStudentConsents} from './support/student-consent-fixtures.js';
 // 四个模型行各自真实接入：图片同步、视频异步预扣/退款、SeedAudio 同步；只用本地模拟上游。
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -63,7 +64,7 @@ test('kaka 四个模型行分别绑定真实供应商；图片、视频、音频
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kaka-media-binding-'));
   const ark = await startArk();
   const db = openDb(path.join(dir, 'unit.sqlite')); const cloudDir = path.join(dir, 'cloud');
-  seedDatabase(db, cloudDir); const app = await buildApp({ db, cloudDir }); const base = await app.listen({ port: 0, host: '127.0.0.1' });
+  seedDatabase(db, cloudDir); grantSyntheticStudentConsents(db,null,['external_ai']); const app = await buildApp({ db, cloudDir }); const base = await app.listen({ port: 0, host: '127.0.0.1' });
   t.after(async () => { await app.close(); db.close(); ark.server.close(); fs.rmSync(dir, { recursive: true, force: true }); delete process.env.KAKA_AI_ENC_KEY; });
   async function call(route, { method = 'GET', token, body } = {}) {
     const headers = {}; if (token) headers.Authorization = `Bearer ${token}`; if (body !== undefined) headers['Content-Type'] = 'application/json';

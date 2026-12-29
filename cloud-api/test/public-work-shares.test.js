@@ -1,3 +1,4 @@
+import {grantSyntheticStudentConsents} from './support/student-consent-fixtures.js';
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import crypto from 'node:crypto';import zlib from 'node:zlib';
 import {openDb,insertRow,row,run} from '../src/db.js';import {buildApp} from '../src/app.js';import {signToken} from '../src/auth.js';
 const S='/api/org/public-shares',A='/api/admin/public-shares',W='/api/org/cloud/works';
@@ -14,6 +15,7 @@ async function fixture(t){
  const platform=u('platform_admin',null,'Synthetic supervisor'),admin=u('org_admin',a,'Synthetic reviewer'),student=u('student',a,'学生张明'),otherStudent=u('student',a,'学生李明'),foreignAdmin=u('org_admin',b,'Foreign reviewer');
  const teacher=u('teacher',a,'Teacher tester'),cls=insertRow(db,'classes',{org_id:a,teacher_id:teacher,name:'星辰实验班'});
  insertRow(db,'class_members',{class_id:cls,user_id:student});
+ grantSyntheticStudentConsents(db,null,['public_share']);
  const app=await buildApp({db,cloudDir:dir});t.after(async()=>{await app.close();db.close();fs.rmSync(dir,{recursive:true,force:true});});
  const raw=(user,method,url,body,scope)=>app.inject({method,url,payload:body,headers:user?{authorization:'Bearer '+signToken(row(db,'SELECT * FROM users WHERE id=?',[user]),scope)}:{}});
  const call=async(user,method,url,body,status=200,scope)=>{const r=await raw(user,method,url,body,scope);assert.equal(r.statusCode,status,r.body);return r.body?r.json():null;};
@@ -84,8 +86,10 @@ test('share old link cannot resurrect after community unpublish and republish, a
  const one=await make();await f.call(f.student,'POST',W+'/'+w.id+'/unpublish',{});assert.equal((await f.raw(null,'GET',one.public_path)).statusCode,410);
  await f.publish(f.student,w,rev);assert.equal((await f.raw(null,'GET',one.public_path)).statusCode,410);
  const two=await make();run(f.db,"UPDATE users SET status='disabled' WHERE id=?",[f.student]);run(f.db,"UPDATE users SET status='active' WHERE id=?",[f.student]);
- assert.equal((await f.raw(null,'GET',two.public_path)).statusCode,410);
- const three=await make();run(f.db,"UPDATE orgs SET status='suspended' WHERE id=?",[f.a]);run(f.db,"UPDATE orgs SET status='active' WHERE id=?",[f.a]);assert.equal((await f.raw(null,'GET',three.public_path)).statusCode,410);
+ assert.equal((await f.raw(null,'GET',two.public_path)).statusCode,404);
+ grantSyntheticStudentConsents(f.db,[f.student],['public_share']);
+ const three=await make();run(f.db,"UPDATE orgs SET status='suspended' WHERE id=?",[f.a]);run(f.db,"UPDATE orgs SET status='active' WHERE id=?",[f.a]);assert.equal((await f.raw(null,'GET',three.public_path)).statusCode,404);
+ grantSyntheticStudentConsents(f.db,[f.student],['public_share']);
  const four=await make();await f.call(f.platform,'POST','/api/admin/works/'+w.id+'/takedown',{reason:'moderation'});await f.call(f.platform,'POST','/api/admin/works/'+w.id+'/restore',{});assert.equal((await f.raw(null,'GET',four.public_path)).statusCode,410);
  const five=await make();run(f.db,"UPDATE public_work_shares SET expires_at='2000-01-01T00:00:00.000Z' WHERE id=?",[five.id]);assert.equal((await f.raw(null,'GET',five.public_path)).statusCode,410);
  const newer=(await f.call(f.student,'POST',W+'/'+w.id+'/revisions',{files:[{path:'index.html',content:'New version'}]},201)).revision;await f.publish(f.student,w,newer);
@@ -109,7 +113,7 @@ test('v5 upgrade adds closed-default public-share storage without changing an ex
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'academy-share-migrate-')),file=path.join(dir,'old.sqlite');t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
  let db=openDb(file),org=insertRow(db,'orgs',{name:'Legacy organization'}),uid=insertRow(db,'users',{org_id:org,role:'student',name:'Legacy owner',phone:'13912345678',password_hash:'fixture',status:'active'}),work=insertRow(db,'works',{org_id:org,user_id:uid,title:'Existing private work'});
  db.exec('DROP TABLE public_work_shares; PRAGMA user_version=5');db.close();
- db=openDb(file);assert.equal(row(db,'PRAGMA user_version').user_version,14);assert.equal(row(db,'SELECT title FROM works WHERE id=?',[work]).title,'Existing private work');assert.equal(row(db,'SELECT COUNT(*) n FROM public_work_shares').n,0);db.close();
+ db=openDb(file);assert.equal(row(db,'PRAGMA user_version').user_version,15);assert.equal(row(db,'SELECT title FROM works WHERE id=?',[work]).title,'Existing private work');assert.equal(row(db,'SELECT COUNT(*) n FROM public_work_shares').n,0);db.close();
 });
 test('public share path does not enter application request logs even with logger enabled',async t=>{
  const {Writable}=await import('node:stream');let output='';

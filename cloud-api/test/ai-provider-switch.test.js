@@ -1,3 +1,4 @@
+import {grantSyntheticStudentConsents} from './support/student-consent-fixtures.js';
 // 供应商切换：真实模型仅用本机 mock 上游验证协议，不访问任何外部供应商。
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -78,7 +79,7 @@ test('供应商模型发现、豆包接入与安全切换（纯 mock 上游）',
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kaka-provider-switch-'));
   const upstream = await startUpstream();
   const db = openDb(path.join(dir, 'unit.sqlite')); const cloudDir = path.join(dir, 'cloud');
-  seedDatabase(db, cloudDir); const app = await buildApp({ db, cloudDir }); const base = await app.listen({ port: 0, host: '127.0.0.1' });
+  seedDatabase(db, cloudDir); grantSyntheticStudentConsents(db,null,['external_ai']); const app = await buildApp({ db, cloudDir }); const base = await app.listen({ port: 0, host: '127.0.0.1' });
   t.after(async () => { await app.close(); db.close(); upstream.server.close(); fs.rmSync(dir, { recursive: true, force: true }); delete process.env.KAKA_AI_ENC_KEY; });
   async function call(route, { method = 'GET', token, body } = {}) {
     const headers = {}; if (token) headers.Authorization = `Bearer ${token}`; if (body !== undefined) headers['Content-Type'] = 'application/json';

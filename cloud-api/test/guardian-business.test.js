@@ -128,7 +128,7 @@ test('persistent per login ID, IP and generic unknown failure apply before verif
 test('v12 migration additive and no pre-existing guardian identity invented',async t=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'guardian-migration-')),file=path.join(dir,'x.sqlite');t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
  let db=openDb(file);const org=insertRow(db,'orgs',{name:'Old Org',code:'GM',balance_points:77});db.exec('PRAGMA user_version=12');db.close();db=openDb(file);
- assert.equal(row(db,'PRAGMA user_version').user_version,14);assert.equal(row(db,'SELECT balance_points FROM orgs WHERE id=?',[org]).balance_points,77);assert.equal(row(db,'SELECT COUNT(*) n FROM guardian_links').n,0);db.close();
+ assert.equal(row(db,'PRAGMA user_version').user_version,15);assert.equal(row(db,'SELECT balance_points FROM orgs WHERE id=?',[org]).balance_points,77);assert.equal(row(db,'SELECT COUNT(*) n FROM guardian_links').n,0);db.close();
 });
 
 test('old active guardian authorization stays revocable despite long invitation history',async t=>{

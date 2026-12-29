@@ -1,3 +1,4 @@
+import {syntheticGrant} from './fixtures/student-grant.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -19,7 +20,7 @@ function sourceWav(){
 const result=(id,b=binding,points=3)=>({ok:true,data:{text,model:'kaka-asr',provider:b.provider,provider_label:b.provider_label,provider_host:b.provider_host,upstream_model:b.upstream_model,request_id:id,usage:{duration_ms:1250,points},balance_points:100,meeting:null}});
 test('真实Workspace/Chromium：显式选本地PCM、可播放精确重编码语音与积分报价、发包明确同意/重新绑定、纯文字复制/追加草稿、切项目丢弃',{skip:!chromium||!fs.existsSync(chrome)},async()=>{
  const bundle=await build({stdin:{contents:`import React,{useState} from 'react';import {createRoot} from 'react-dom/client';import Workspace from './src/pages/Workspace.jsx';
- function Fixture(){const [request,setRequest]=useState(null),[epoch,setEpoch]=useState(4),[ai,setAi]=useState(true);window.openFixtureProject=id=>setRequest({id,nonce:Date.now()});window.setEpoch=setEpoch;window.setAi=setAi;return React.createElement(Workspace,{key:epoch,user:{id:7,name:'测试'},session:{epoch,user:{id:7,org_id:9,role:'student',status:'active'},org:{id:9,status:'active'},capabilities:['work.read','work.manage','class.read',...(ai?['ai.use']:[])]},access:{ai,workManage:true,workRead:true},notify:msg=>window.notices.push(msg),engine:{model:'kaka-local',state:'ready',ready:true,demo:true,asrModel:window.binding},openRequest:request});}
+ function Fixture(){const [request,setRequest]=useState(null),[epoch,setEpoch]=useState(4),[ai,setAi]=useState(true);window.openFixtureProject=id=>setRequest({id,nonce:Date.now()});window.setEpoch=setEpoch;window.setAi=setAi;return React.createElement(Workspace,{key:epoch,user:{id:7,name:'测试'},session:{epoch,user:{id:7,org_id:9,role:'student',status:'active'},org:{id:9,status:'active'},studentProtection:${JSON.stringify(syntheticGrant())},capabilities:['work.read','work.manage','class.read',...(ai?['ai.use']:[])]},access:{ai,workManage:true,workRead:true},notify:msg=>window.notices.push(msg),engine:{model:'kaka-local',state:'ready',ready:true,demo:true,asrModel:window.binding},openRequest:request});}
  createRoot(document.getElementById('root')).render(React.createElement(Fixture));`,sourcefile:'asr-fixture.jsx',resolveDir:desktop,loader:'jsx'},bundle:true,write:false,format:'iife',platform:'browser',outfile:'fixture.js',define:{'process.env.NODE_ENV':'"production"'}});
  const browser=await chromium.launch({headless:true,executablePath:chrome,args:['--no-sandbox']});
  try{

@@ -147,6 +147,9 @@ try {
   let apiUp = false;
   for (let i = 0; i < 80 && !apiUp; i += 1) { await sleep(250); try { apiUp = (await fetch(`${API}/api/health`)).ok; } catch { /* starting */ } }
   if (!apiUp) throw new Error('临时云端 API 启动失败：' + apiLog);
+  // Explicit synthetic consent, only in this temporary mock-provider SQLite.
+  const {grantSyntheticStudentConsents}=await import('../../cloud-api/test/support/student-consent-fixtures.js');
+  const consentFixtureDb=new DatabaseSync(dbPath);try{grantSyntheticStudentConsents(consentFixtureDb,null,['external_ai']);}finally{consentFixtureDb.close();}
 
   // 1) 逐行配置控制台原有的 kaka-image/video/voice，再切 kaka-chat。先证明 Media 行本身接到真实豆包模型，而不是 chat 的附属映射。
   browser = await chromium.launch({ executablePath: CHROME, headless: true, args: ['--no-sandbox'] });
@@ -252,7 +255,7 @@ try {
 
   const orgBefore = readDb((db) => db.prepare('SELECT o.id, o.balance_points AS balance FROM orgs o JOIN users u ON u.org_id=o.id WHERE u.phone=?').get(studentAccount));
 
-  // 2) 打包桌面端：登录后自动连豆包真实目录，不出现 DeepSeek 思考伪选项。
+  // 2) 打包桌面端：学生登录先使用本地演示，确认授权后主动选择豆包，不出现 DeepSeek 思考伪选项。
   app = await electron.launch({
     executablePath: PACKAGED_EXE, args: [], cwd: path.dirname(PACKAGED_EXE), env: { ...process.env, KAKA_USER_DATA: dataDir, KAKA_NO_KEYCHAIN: '1', KAKA_CLOUD_API: API, KAKA_DEVTOOLS: '', KAKA_E2E_LOCAL_MEDIA: '1' }, timeout: 30000,
   });
@@ -269,12 +272,21 @@ try {
   await win.locator('.demo-account', { hasText: '小满' }).click();
   await win.locator('.login-submit').click();
   await win.waitForSelector('.km-workspace', { timeout: 30000 });
+  await win.waitForFunction(() => document.querySelector('.km-model-btn')?.innerText.trim() === 'kaka-local', null, { timeout: 15000 });
+  const localStatus = await statusNow();
+  test('已授权学生首次登录仍默认本地演示，不自动选用收费豆包', localStatus?.model === 'kaka-local' && localStatus?.demo === true && chatRequests.length === 0, `model=${localStatus?.model}`);
+  await win.locator('.km-model-btn').click();
+  const realOption = win.getByRole('option', { name: CHAT_MODEL, exact: true });
+  const localOption = win.getByRole('option', { name: 'kaka-local', exact: true });
+  await realOption.waitFor({ timeout: 15000 });
+  test('学生已授权时本地演示与真实豆包均可主动选择', (await localOption.count()) === 1 && (await localOption.getAttribute('aria-selected')) === 'true' && (await realOption.count()) === 1 && !(await realOption.isDisabled()));
+  await realOption.click();
   let status = null;
   for (let i = 0; i < 180; i += 1) {
     try { const s = await statusNow(); if (s?.ready && s?.state === 'ready' && s?.mode === 'doubao' && s?.upstreamModel === CHAT_MODEL) { status = s; break; } } catch { /* restarting */ }
     await sleep(500);
   }
-  test('打包桌面端自动选用豆包与已映射的真实模型，不继承 DeepSeek 思考设置', Boolean(status) && status.engine === 'hermes-agent' && status.model === 'kaka-chat' && status.provider === 'doubao' && status.modelLabel === `豆包 · ${CHAT_MODEL}` && status.supportsReasoning === false && status.reasoning === null, status ? `mode=${status.mode} upstream=${status.upstreamModel} reasoning=${JSON.stringify(status.reasoning)}` : '未就绪');
+  test('打包桌面端主动选择豆包与已映射的真实模型，不继承 DeepSeek 思考设置', Boolean(status) && status.engine === 'hermes-agent' && status.model === 'kaka-chat' && status.provider === 'doubao' && status.modelLabel === `豆包 · ${CHAT_MODEL}` && status.supportsReasoning === false && status.reasoning === null, status ? `mode=${status.mode} upstream=${status.upstreamModel} reasoning=${JSON.stringify(status.reasoning)}` : '未就绪');
   await win.waitForTimeout(700);
   const modelBtn = (await win.locator('.km-model-btn').innerText()).trim();
   const footer = await win.locator('.km-composer-foot').innerText();
@@ -288,7 +300,7 @@ try {
   const options = await win.locator('.km-model-option').allInnerTexts();
   const levels = await win.locator('.km-reasoning-levels button');
   const reasoningNote = await win.locator('.km-reasoning-col').innerText();
-  test('豆包模型菜单只有真实候选；思考开关关闭且禁用，不展示无效的强度档位', options.length === 1 && options[0].trim() === CHAT_MODEL && !options.join(' ').includes('kaka-local') && !options[0].includes('· 低') && (await win.locator('.km-model-search input').getAttribute('placeholder')) === '搜索模型' && (await win.locator('.km-model-provider').innerText()).trim() === '豆包' && (await win.locator('.km-reasoning-switch').getAttribute('aria-checked')) === 'false' && (await win.locator('.km-reasoning-switch').isDisabled()) && (await levels.count()) === 0 && reasoningNote.includes('当前模型不提供思考设置'), `${options.join(' | ')} · ${reasoningNote.replace(/\n/g, ' ').slice(0, 120)}`);
+  test('豆包模型菜单包含真实模型及本地演示；思考开关关闭且禁用，不展示无效的强度档位', options.length === 2 && options.some(t => t.trim() === CHAT_MODEL) && options.some(t => t.trim() === 'kaka-local') && (await realOption.getAttribute('aria-selected')) === 'true' && !(await realOption.innerText()).includes('· 低') && (await win.locator('.km-model-search input').getAttribute('placeholder')) === '搜索模型' && (await win.locator('.km-model-provider').allInnerTexts()).map(t => t.trim()).sort().join('/') === 'LOCAL/豆包' && (await win.locator('.km-reasoning-switch').getAttribute('aria-checked')) === 'false' && (await win.locator('.km-reasoning-switch').isDisabled()) && (await levels.count()) === 0 && reasoningNote.includes('当前模型不提供思考设置'), `${options.join(' | ')} · ${reasoningNote.replace(/\n/g, ' ').slice(0, 120)}`);
   await shot('03b-model-menu-doubao');
   await win.locator('.km-model-btn').click();
   await win.locator('#km-prompt').fill('请调用 write_file 工具创建 index.html，介绍豆包大模型。');

@@ -1,3 +1,4 @@
+import StudentProtectionStatus from './components/StudentProtectionStatus.jsx';
 import React, { useEffect, useRef, useState } from 'react';
 import { BrandMark, Icon } from './components/Icons.jsx';
 import Mascot from './components/Mascot.jsx';
@@ -92,7 +93,7 @@ export default function App() {
   const [info, setInfo] = useState(null);
   const [session, setSession] = useState(null);
   const [authNotice,setAuthNotice]=useState('');
-  const sessionRef=useRef(null);
+  const sessionRef=useRef(null),refreshSessionRef=useRef(null);
   const access=desktopAccess(session);
   const [page, setPage] = useState('workspace');
   const [classroomSelection,setClassroomSelection]=useState(null);
@@ -157,9 +158,10 @@ export default function App() {
       }catch{/* 瞬时网络错误不伪装为权限撤销 */}
       finally{busy=false;}
     };
+    refreshSessionRef.current=refresh;
     const timer=setInterval(refresh,15000);
     window.addEventListener('focus',refresh);
-    return()=>{alive=false;clearInterval(timer);window.removeEventListener('focus',refresh);};
+    return()=>{alive=false;if(refreshSessionRef.current===refresh)refreshSessionRef.current=null;clearInterval(timer);window.removeEventListener('focus',refresh);};
   },[sessionId,sessionEpoch]);
 
   // 网关状态轮询：底部状态栏与关于弹窗显示真实 Hermes Agent 状态
@@ -256,9 +258,9 @@ export default function App() {
   const roleLabel = ROLE_LABEL[user.role] || '创客';
   const engineState = engine?.state || (info?.engineOnline ? 'ready' : 'starting');
   const modelUnavailable=engine?.modelUnavailable===true;
-  const engineText = modelUnavailable?'所选编程模型不可用':engineState === 'ready' ? '网关就绪' : engineState === 'error' ? '网关未就绪' : engineState === 'stopping' ? '网关停止中' : '网关启动中…';
+  const engineText = modelUnavailable?'所选模型不可用':engineState === 'ready' ? '网关就绪' : engineState === 'error' ? '网关未就绪' : engineState === 'stopping' ? '网关停止中' : '网关启动中…';
   const engineVersion = engine?.version || '—';
-  const modelLabel = modelUnavailable?'kaka-code（不可用）':isCloudModel(engine) ? `${providerLabel(engine)} · ${engine.upstreamModel || engine.model || ''}` : 'kaka-local（本地演示模型）';
+  const modelLabel = modelUnavailable?(engine?.modelLabel||'所选模型（不可用）'):isCloudModel(engine) ? `${providerLabel(engine)} · ${engine.upstreamModel || engine.model || ''}` : 'kaka-local（本地演示模型）';
   const modeLabel = modelUnavailable?'未启动替代模型，需主动重新选择':isCloudModel(engine) ? `本机 Hermes Agent · ${providerLabel(engine)} 云端网关` : '本机 Hermes Agent · 离线演示';
   const recent = access.workspace && Array.isArray(projects) ? projects.slice(0, 6) : [];
   const activePage=access[page]===true?page:firstPage(access);
@@ -272,6 +274,7 @@ export default function App() {
             <div className="km-brand-copy"><div className="km-brand-name">咔咔创客</div><div className="km-brand-slogan">跟阿飞一起做出游戏和动画</div></div>
           </div>
           <div className="km-hi">Hi，{user.name || '小创客'}！一起创作吧！</div>
+          {user.role==='student'&&<StudentProtectionStatus session={session} onRefresh={()=>refreshSessionRef.current?.()}/>}
           {info?.legacy_projects_pending&&access.workspace&&<div role="status" className="km-hi" title="历史共同目录保留，需获得明确授权后才可迁移到账号">历史本机作品待授权迁移，原文件未动。</div>}
 
           <nav className="km-sidenav" aria-label="主导航">
@@ -370,7 +373,7 @@ export default function App() {
             <div className="about-grid">
               <div><small>桌面应用版本</small><b>v{info?.version || '1.0.0'}</b></div>
               <div><small>AI 引擎</small><b>Hermes Agent v{engineVersion} <span className="mono">({info?.engineCommit || '73ebbb3'})</span></b></div>
-              <div><small>智能体运行时</small><b>上游 hermes-agent · {modelUnavailable?'编程模型不可用':engineState === 'ready' ? '网关就绪' : engineState === 'error' ? '未就绪' : '启动中'}</b></div>
+              <div><small>智能体运行时</small><b>上游 hermes-agent · {modelUnavailable?'所选模型不可用':engineState === 'ready' ? '网关就绪' : engineState === 'error' ? '未就绪' : '启动中'}</b></div>
               <div><small>当前模型</small><b>{modelLabel}</b></div>
               <div><small>运行模式</small><b>{modeLabel}</b></div>
               <div><small>云端服务地址</small><b className="mono">{info?.apiBase}</b></div>
@@ -379,7 +382,7 @@ export default function App() {
             </div>
             <div className="about-engine-note">
               <b><Icon name="cpu" size={14} /> 本机引擎如何工作</b>
-              <p>每次启动时，Electron 主进程先检查本机运行环境，缺失或损坏会自动从咔咔镜像下载并校验；随后启动上游 <span className="mono">hermes-agent</span> WebSocket 网关，通过 JSON-RPC 创建会话、提交提示词、接收流式事件。模型决策与文件写入由 Hermes Agent 的运行时和工具执行。{modelUnavailable?<>所选编程模型暂不可用。不会切换到其他模型，请在工坊主动重新选择可用模型。</>:isCloudModel(engine) ? <>当前经咔咔云端网关调用 {providerLabel(engine)} 的 <span className="mono">{engine.upstreamModel || engine.model}</span>，API Key 只保存在云端，不会下发到本机页面或写入 Hermes 配置。</> : <>当前尚未启用真实模型，接的是 <span className="mono">kaka-local</span> 本地演示模型（不是在线大模型，不联网）。平台管理员可在管理后台填写云模型 API Key 后启用。</>}</p>
+              <p>每次启动时，Electron 主进程先检查本机运行环境，缺失或损坏会自动从咔咔镜像下载并校验；随后启动上游 <span className="mono">hermes-agent</span> WebSocket 网关，通过 JSON-RPC 创建会话、提交提示词、接收流式事件。模型决策与文件写入由 Hermes Agent 的运行时和工具执行。{modelUnavailable?<>所选模型暂不可用。不会切换到其他模型，请在工坊主动重新选择可用模型。</>:isCloudModel(engine) ? <>当前经咔咔云端网关调用 {providerLabel(engine)} 的 <span className="mono">{engine.upstreamModel || engine.model}</span>，API Key 只保存在云端，不会下发到本机页面或写入 Hermes 配置。</> : <>当前尚未启用真实模型，接的是 <span className="mono">kaka-local</span> 本地演示模型（不是在线大模型，不联网）。平台管理员可在管理后台填写云模型 API Key 后启用。</>}</p>
             </div>
             <div className="about-update">
               <div className="about-update-head"><b><Icon name="cloud" size={15} /> 更新源</b><button type="button" className="ghost-btn" onClick={checkUpdate} disabled={updateBusy}>{updateBusy ? '检查中…' : '检查更新'}</button></div>

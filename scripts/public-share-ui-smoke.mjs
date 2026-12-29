@@ -16,6 +16,8 @@ try{
  let counter=0;
  function user(role,org_id,name){const phone='1399986'+String(++counter).padStart(4,'0'),id=insertRow(db,'users',{name,phone,org_id,role,status:'active',password_hash:hashPassword(password)});return {id,phone,token:signToken(row(db,'SELECT * FROM users WHERE id=?',[id]))};}
  const owner=user('student',org,'PRIVATE OWNER SYNTHETIC'),reviewer=user('org_admin',org,'Synthetic reviewer'),foreign=user('org_admin',other,'Foreign');
+ const {grantSyntheticStudentConsents}=await import('../cloud-api/test/support/student-consent-fixtures.js');
+ grantSyntheticStudentConsents(db,null,['public_share']);
  app=await buildApp({db,cloudDir:path.join(dir,'files')});const base=await app.listen({port:0,host:'127.0.0.1'});
  async function call(u,method,url,payload,expected=200){const r=await app.inject({method,url,payload,headers:u?{authorization:'Bearer '+u.token}:{}});assert.equal(r.statusCode,expected,r.body);return r.body?r.json():null;}
  const work=(await call(owner,'POST','/api/org/cloud/works',{project_id:'p-share-demo',title:'PRIVATE ORIGINAL TITLE',description:'PRIVATE ORIGINAL DETAILS'},201)).data;

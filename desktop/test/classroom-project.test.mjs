@@ -1,3 +1,4 @@
+import {syntheticGrant} from './fixtures/student-grant.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
@@ -38,7 +39,7 @@ test('同步和首开草稿是显式项目级关联，不从活动课堂改挂�
 test('真实主进程IPC：课堂 create / metadata、严格 Hermes 路由、个人作品恢复、media和过期拒绝',async t=>{
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'kaka-classroom-ipc-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
   const handlers=new Map(),runtimes=[],calls=[];
-  let current=context(),defer=null;
+  let current=context(),defer=null,deniedScopes=[];
   class FakeRuntime {
     constructor(opts){this.opts=opts;this.active=null;this.stopped=false;runtimes.push(this);}
     async start(){this.opts.onEvent({type:'gateway',state:'ready'});}
@@ -53,6 +54,7 @@ test('真实主进程IPC：课堂 create / metadata、严格 Hermes 路由、个
     process:{...process,env:{KAKA_USER_DATA:dir,KAKA_NO_KEYCHAIN:'1',KAKA_CLOUD_API:'http://fixture.invalid'},resourcesPath:dir},console,Buffer,URL,TextEncoder,TextDecoder,Response,Headers,AbortSignal,AbortController,setTimeout,clearTimeout,
     fetch:async(url,opts)=>{const p=new URL(url).pathname;requests.push({p,method:opts.method,body:opts.body?JSON.parse(opts.body):undefined});
       if(p==='/api/auth/login')return Response.json({token:'fixture-token-never-real-123456789'});
+      if(p==='/api/org/student-protection/me')return Response.json({data:syntheticGrant(deniedScopes)});
       if(p==='/api/auth/me')return Response.json({user,org,capabilities:user.capabilities});
       if(p==='/api/auth/logout')return Response.json({ok:true});
       if(p==='/api/org/ai/runtime-config')return Response.json({data:{mode:'deepseek',default_model:'fixture-chat',models:[{id:'fixture-chat',provider:'deepseek',upstream_model:'deepseek-chat',label:'fixture'}],gateway_path:'/api/org/ai/hermes/v1',allow_demo_fallback:false}});
@@ -66,6 +68,7 @@ test('真实主进程IPC：课堂 create / metadata、严格 Hermes 路由、个
   vm.runInContext(fs.readFileSync(mainPath,'utf8')+'\nuserData='+JSON.stringify(dir)+';registerIpc();',ctx,{filename:mainPath});
   const call=(n,p)=>Promise.resolve().then(()=>handlers.get(n)(null,p));
   assert.equal((await call('auth:login',{account:'x',password:'y'})).ok,true);
+  assert.equal((await call('engine:set-model',{modelId:'fixture-chat'})).ok,true);
   const old=await call('projects:create',{title:'个人'});
   const n=await call('projects:create',{title:'课堂作品',meetingId:33,classId:999,classroom:{meetingId:999}});
   const id=n.meta.id;
@@ -81,6 +84,7 @@ test('真实主进程IPC：课堂 create / metadata、严格 Hermes 路由、个
   assert.equal((await call('cloud:request',{method:'POST',path:'/api/org/ai/image-generate',projectId:id,body:{prompt:'画图',model:'fixture',meeting_id:999}})).ok,true);
   assert.equal(requests.filter(x=>x.p==='/api/org/ai/image-generate').at(-1).body.meeting_id,33);
   const mediaCalls=requests.filter(x=>x.p==='/api/org/ai/image-generate').length;
+  deniedScopes=['external_ai'];assert.equal((await call('cloud:request',{method:'POST',path:'/api/org/ai/image-generate',projectId:id,body:{prompt:'不可外发'}})).error.code,'student_consent_required');assert.equal(requests.filter(x=>x.p==='/api/org/ai/image-generate').length,mediaCalls);deniedScopes=[];assert.equal((await call('engine:set-model',{modelId:'fixture-chat'})).ok,true);
   assert.equal((await call('cloud:request',{method:'POST',path:'/api/org/ai/image-generate',body:{prompt:'missing project'}})).status,400);
   assert.equal(requests.filter(x=>x.p==='/api/org/ai/image-generate').length,mediaCalls);
   assert.equal((await call('cloud:request',{method:'POST',path:'/api/org/ai/image-generate',projectId:'not-found',body:{prompt:'unknown project'}})).ok,false);

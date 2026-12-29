@@ -1,3 +1,4 @@
+import {syntheticGrant} from './fixtures/student-grant.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
@@ -26,6 +27,7 @@ test('真实引用只使用有界ID/hash/UTF16片段，拒绝任意内容和其�
  assert.throws(()=>assertResolvedReferences({data:{method:'keyword-bigram',results:[{...row,ref:{...ref,excerpt_hash:'d'.repeat(64)}}]}},[ref]));
 });
 test('真实主进程 agent:send：先核模型及refs，再严格课堂一次性答案；跨账号/失效/本地demo/未确认不答、不执行Hermes',async t=>{
+ let deniedScopes=[];
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'kaka-knowledge-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
  let raw={mode:'deepseek',default_model:model.id,models:[model],allow_demo_fallback:true,knowledge_models:[pin]},userId=7,meetingLive=true,resolveStale=false,defer=null,allowed=true;
  const handlers=new Map(),requests=[],hermesSubmits=[];
@@ -37,6 +39,7 @@ test('真实主进程 agent:send：先核模型及refs，再严格课堂一次�
  fetch:async(url,opts)=>{
    const p=new URL(url).pathname,b=opts.body?JSON.parse(opts.body):null;requests.push({p,method:opts.method,b});
    if(p==='/api/auth/login')return Response.json({token:'fixture-token-only-123456789'});
+   if(p==='/api/org/student-protection/me')return Response.json({data:syntheticGrant(deniedScopes)});
    if(p==='/api/auth/me')return Response.json({user:user(),org:{id:9,status:'active'},capabilities:user().capabilities});
    if(p==='/api/auth/logout')return Response.json({ok:true});
    if(p==='/api/org/ai/runtime-config')return Response.json({data:raw});
@@ -48,6 +51,7 @@ test('真实主进程 agent:send：先核模型及refs，再严格课堂一次�
  vm.runInContext(fs.readFileSync(mainPath,'utf8')+'\nuserData='+JSON.stringify(dir)+';registerIpc();',ctx,{filename:mainPath});
  const call=(n,p)=>Promise.resolve().then(()=>handlers.get(n)(null,p));
  const login=await call('auth:login',{account:'A',password:'x'}),epoch=login.session_epoch;
+ assert.equal((await call('engine:set-model',{modelId:'kaka-chat'})).ok,true);
  const engine=await call('engine:status');assert.equal(engine.knowledgeModels[0].id,'kaka-chat');
  const personal=await call('projects:create',{title:'personal'}),classroom=await call('projects:create',{meetingId:33,title:'class'});
  const answers=()=>requests.filter(x=>x.p.startsWith(ANSWER)),resolution=()=>requests.filter(x=>x.p===ROOT+'/resolve');
@@ -56,6 +60,7 @@ test('真实主进程 agent:send：先核模型及refs，再严格课堂一次�
    assert.equal((await invoke(args)).ok,false);assert.equal(answers().length,0);
  }
  assert.equal((await call('cloud:request',{method:'POST',path:ANSWER,body:{confirmed:true}})).ok,false);assert.equal(answers().length,0);
+ deniedScopes=['external_ai'];assert.equal((await invoke()).code,'student_consent_required');assert.equal(answers().length,0);assert.equal(resolution().length,0);deniedScopes=[];assert.equal((await call('engine:set-model',{modelId:'kaka-chat'})).ok,true);
  assert.equal((await invoke()).ok,true);assert.equal(answers().length,1);assert.equal(resolution().length,1);
  assert.deepEqual(answers()[0].b.references,[ref]);assert.equal(answers()[0].b.question,'请根据引用解释');assert.ok(!JSON.stringify(answers()[0].b).includes(excerpt));assert.equal(hermesSubmits.length,0);
  assert.equal((await invoke({projectId:classroom.meta.id})).ok,true);assert.equal(answers().at(-1).p,ANSWER+'/meetings/33');assert.equal(answers().at(-1).b.meeting_id,33);

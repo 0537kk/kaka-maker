@@ -1,3 +1,4 @@
+import {assertStudentConsent,studentConsentGranted,expireStudentConsents} from '../student-protection.js';
 // Explicitly approved static public cards, not a public route to cloud source files.
 import crypto from 'node:crypto';
 import {row,rows,run,tx,updateRow,now} from '../db.js';
@@ -85,7 +86,7 @@ function ensureIntact(db,cloudDir,s){
 }
 const expired=s=>!Number.isFinite(Date.parse(s.expires_at))||Date.parse(s.expires_at)<=Date.now();
 const validApproval=s=>Number.isSafeInteger(s.reviewed_by)&&s.reviewed_by>0&&s.reviewed_by!==s.owner_id&&Boolean(s.reviewed_at);
-function validCurrent(db,s){return Boolean(sourceFor(db,s)&&metadataValid(s));}
+function validCurrent(db,s){return Boolean((s.owner_role!=='student'||studentConsentGranted(db,s.org_id,s.owner_id,'public_share'))&&sourceFor(db,s)&&metadataValid(s));}
 function linkState(db,s){
   if(s.status==='revoked'||s.status==='rejected'||s.status==='approved'&&!validApproval(s)||!validCurrent(db,s))return 'unavailable';
   if(s.status!=='approved'||!s.token_digest)return 'not_issued';
@@ -157,6 +158,7 @@ export default async function publicWorkShareRoutes(app,{db,cloudDir}){
     const workId=int(b.work_id,'作品编号'),revId=int(b.revision_id,'发布版本编号');
     for(const field of ['confirm_public_content','confirm_guardian_permission','confirm_image_rights','confirm_copyright'])
       if(b[field]!==true)bad('请明确确认公开内容、监护许可及肖像版权声明（如不涉及也需确认）','share_confirmation_required');
+    if(req.user.role==='student')assertStudentConsent(db,req.user.org_id,req.user.id,'public_share');
     const title=plain(b.title,80,true),description=plain(b.description,400);
     let image=null,imageHash=null;
     if(b.image_data_uri!==undefined&&b.image_data_uri!==null&&b.image_data_uri!==''){
@@ -167,6 +169,7 @@ export default async function publicWorkShareRoutes(app,{db,cloudDir}){
     const s=tx(db,()=>{
       const w=row(db,'SELECT * FROM works WHERE id=? AND org_id=?',[workId,req.user.org_id]);if(!w)missing();
       if(w.user_id!==req.user.id)denied('只能分享本人作品');
+      if(req.user.role==='student')assertStudentConsent(db,w.org_id,w.user_id,'public_share');
       if(w.status!=='published'||w.published_revision_id!==revId)conflict('仅可以提交已经社区发布的精确作品版本','share_publication_required');
       const r=row(db,'SELECT * FROM work_revisions WHERE id=? AND work_id=?',[revId,w.id]);if(!r)conflict('发布快照不存在','share_snapshot_unavailable');
       const organization=row(db,'SELECT name FROM orgs WHERE id=?',[req.user.org_id]),cls=w.class_id?row(db,'SELECT name FROM classes WHERE id=? AND org_id=?',[w.class_id,w.org_id]):null;
@@ -181,7 +184,9 @@ export default async function publicWorkShareRoutes(app,{db,cloudDir}){
     return reply.code(201).send({data:s});
   });
   app.put(O+'/:id/review',{preHandler:orgReviewer},async(req,reply)=>{
-    noStore(reply);return tx(db,()=>{
+    noStore(reply);
+    if(req.body?.status==='approved'){const prior=load(db,req,urlId(req.params.id,'分享编号'));if(prior.owner_role==='student')assertStudentConsent(db,prior.org_id,prior.owner_id,'public_share');}
+    return tx(db,()=>{
       const s=load(db,req,urlId(req.params.id,'分享编号'),{full:true}),b=req.body;
       fields(b,['revision','status','confirm_public_safe','reason']);checkRev(s,b);
       if(s.owner_id===req.user.id)denied('分享申请必须由另一名本机构管理员审核');
@@ -190,6 +195,7 @@ export default async function publicWorkShareRoutes(app,{db,cloudDir}){
       const reason=plain(b.reason,200,b.status==='rejected');
       if(b.status==='approved'){
         if(b.confirm_public_safe!==true)bad('请明确核对静态卡片的隐私与授权声明','share_review_confirmation_required');
+        if(s.owner_role==='student')assertStudentConsent(db,s.org_id,s.owner_id,'public_share');
         ensureIntact(db,cloudDir,s);
       }
       updateRow(db,'public_work_shares',s.id,{status:b.status,reviewed_at:isoNow(),reviewed_by:req.user.id,review_reason:reason||null,revision:s.revision+1});
@@ -197,12 +203,15 @@ export default async function publicWorkShareRoutes(app,{db,cloudDir}){
     });
   });
   app.post(O+'/:id/issue',{preHandler:ownerGuard},async(req,reply)=>{
-    noStore(reply);return tx(db,()=>{
+    noStore(reply);
+    const prior=load(db,req,urlId(req.params.id,'分享编号'),{ownerOnly:true});if(prior.owner_role==='student')assertStudentConsent(db,prior.org_id,prior.owner_id,'public_share');
+    return tx(db,()=>{
       const s=load(db,req,urlId(req.params.id,'分享编号'),{full:true,ownerOnly:true}),b=req.body;
       fields(b,['revision','days','confirm_public_share','rotate_existing']);checkRev(s,b);
       if(b.confirm_public_share!==true)bad('请明确确认生成可匿名访问的限期链接','share_confirmation_required');
       const days=int(b.days,'有效天数');if(days>30)bad('分享链接有效期须为1至30天');
       if(b.rotate_existing!==undefined&&typeof b.rotate_existing!=='boolean')bad('轮换选择不合法');
+      if(s.owner_role==='student')assertStudentConsent(db,s.org_id,s.owner_id,'public_share');
       if(s.status!=='approved'||!validApproval(s))conflict('分享尚未获得独立审核批准');
       ensureIntact(db,cloudDir,s);
       if(s.token_digest&&!expired(s)&&b.rotate_existing!==true)conflict('已有有效链接，如需生成新链接请明确轮换旧链接','share_link_already_active');
@@ -232,15 +241,24 @@ export default async function publicWorkShareRoutes(app,{db,cloudDir}){
     headers(reply);
     const token=req.params.token;
     if(typeof token!=='string'||!tokenPattern.test(token)||Object.keys(req.query||{}).length)return publicError(reply,404);
-    const s=withImage?row(db,'SELECT * FROM public_work_shares WHERE token_digest=?',[digest(token)]):row(db,'SELECT '+metaCols+' FROM public_work_shares WHERE token_digest=?',[digest(token)]);
-    if(!s)return publicError(reply,404);
-    if(s.status!=='approved'||!validApproval(s)||expired(s)||!validCurrent(db,s))return publicError(reply,410);
-    if(withImage){
-      if(!hasImage(s))return publicError(reply,404);
-      if(!bytesValid(s))return publicError(reply,410);
-      return reply.type('image/png').send(Buffer.from(s.image_png));
-    }
-    return reply.type('text/html; charset=utf-8').send(html(s,token));
+    const tokenHash=digest(token),hint=row(db,'SELECT org_id,owner_id,owner_role FROM public_work_shares WHERE token_digest=?',[tokenHash]);
+    if(!hint)return publicError(reply,404);
+    if(hint.owner_role==='student')expireStudentConsents(db,hint.org_id,hint.owner_id);
+    // Reload the digest after expiry and use a single consistent read snapshot.
+    // A simultaneous revoke/regrant can never revive a previously loaded token.
+    db.exec('BEGIN');
+    try{
+      const s=withImage?row(db,'SELECT * FROM public_work_shares WHERE token_digest=?',[tokenHash]):row(db,'SELECT '+metaCols+' FROM public_work_shares WHERE token_digest=?',[tokenHash]);
+      let result;
+      if(!s||s.owner_role==='student'&&!studentConsentGranted(db,s.org_id,s.owner_id,'public_share'))result=publicError(reply,404);
+      else if(s.status!=='approved'||!validApproval(s)||expired(s)||!validCurrent(db,s))result=publicError(reply,410);
+      else if(withImage){
+        if(!hasImage(s))result=publicError(reply,404);
+        else if(!bytesValid(s))result=publicError(reply,410);
+        else result=reply.type('image/png').send(Buffer.from(s.image_png));
+      }else result=reply.type('text/html; charset=utf-8').send(html(s,token));
+      db.exec('COMMIT');return result;
+    }catch(e){db.exec('ROLLBACK');throw e;}
   }
   app.get('/share/:token',opts,(req,reply)=>publicGet(req,reply,false));
   app.get('/share/:token/preview.png',opts,(req,reply)=>publicGet(req,reply,true));

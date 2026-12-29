@@ -1,3 +1,4 @@
+import {syntheticGrant} from './fixtures/student-grant.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
@@ -51,6 +52,7 @@ test('申请必须四项明确声明、人工匿名标题和精确版本；生�
 test('真实主进程公开分享IPC：本人+项目+epoch、严格版本/审核/PNG/hash、无token列表、相对路径、撤销下架、短时会话及竞态', async t=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'kaka-share-gate-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
  const crypto=require('node:crypto'),bytes=Buffer.from(png().split(',')[1],'base64'),digest=crypto.createHash('sha256').update(bytes).digest('hex');
+ let deniedScopes=[];
  let userId=7,cap=true,projectId='',ownerId=7,workStatus='published',publishId=81,share={...dto},previewBytes=bytes,publicPath=rawPath,defer=null,shareCount=0,issueCount=0,revokeCount=0;
  const requests=[],handlers=new Map(),user=()=>({id:userId,org_id:9,role:'student',status:'active',capabilities:['meeting.read','work.read','work.manage',...(cap?['class.read','public_share.manage']:[])]});
  class Runtime {constructor(o){this.o=o;this.active=null;}async start(){}async shutdown(){}status(){return {state:'ready',ready:true};}}
@@ -60,6 +62,7 @@ test('真实主进程公开分享IPC：本人+项目+epoch、严格版本/审核
    const u=new URL(url),p=u.pathname;assert.equal(u.origin,'https://fixture.invalid');requests.push({p,method:opts.method,b:opts.body?JSON.parse(opts.body):null,redirect:opts.redirect});
    const b=opts.body?JSON.parse(opts.body):null;
    if(p==='/api/auth/login')return Response.json({token:'fixture-token-only-123456789'});
+   if(p==='/api/org/student-protection/me')return Response.json({data:syntheticGrant(deniedScopes)});
    if(p==='/api/auth/me')return Response.json({user:user(),org:{id:9,status:'active'},capabilities:user().capabilities});
    if(p==='/api/auth/logout')return Response.json({ok:true});
    if(p==='/api/org/cloud/works/42'){if(defer){const d=defer;defer=null;d.enter();await d.ready;}return Response.json({data:{...work,project_id:projectId,user_id:ownerId,status:workStatus,published_revision:workStatus==='published'?{id:publishId,number:publishId===81?2:3}:null}});}
@@ -81,6 +84,7 @@ test('真实主进程公开分享IPC：本人+项目+epoch、严格版本/审核
  for(const over of [{expectedEpoch:undefined},{projectId:'p-absent'},{input:{...submitted,confirm_guardian_permission:false}},{input:{...submitted,revision_id:99}}])assert.equal((await request(over)).ok,false);assert.equal(shareCount,0);
  assert.equal((await call('cloud:request',{method:'POST',path:ROOT,body:submitted})).ok,false);assert.equal(shareCount,0);
  ownerId=8;assert.equal((await request()).ok,false);ownerId=7;workStatus='draft';assert.equal((await request()).ok,false);workStatus='published';publishId=99;assert.equal((await request()).ok,false);publishId=81;assert.equal(shareCount,0);
+ deniedScopes=['public_share'];assert.equal((await request()).error.code,'student_consent_required');assert.equal(shareCount,0);assert.equal((await call('sharing:list',env)).ok,true);deniedScopes=[];
  assert.equal((await request({input:{...submitted,image_data_uri:png(),confirm_image_from_work:true}})).ok,true);assert.equal(shareCount,1);
  const issue=(input=issueInput)=>call('sharing:issue',{...env,shareId:17,input});
  assert.equal((await issue()).ok,false);assert.equal(issueCount,0);
@@ -89,12 +93,13 @@ test('真实主进程公开分享IPC：本人+项目+epoch、严格版本/审核
  previewBytes=Buffer.from('not-the-image');assert.equal((await call('sharing:preview',{...env,shareId:17,expectedImageHash:digest})).ok,false);previewBytes=bytes;
  const confirmed={...issueInput,expected_image_hash:digest};
  assert.equal((await issue()).ok,false);assert.equal(issueCount,0);
+ deniedScopes=['public_share'];assert.equal((await issue(confirmed)).error.code,'student_consent_required');assert.equal(issueCount,0);deniedScopes=[];
  const ok=await issue(confirmed);assert.equal(ok.ok,true);assert.equal(ok.data.public_url,'https://fixture.invalid'+rawPath);assert.equal(ok.data.share.raw_token,undefined);assert.equal(issueCount,1);
  assert.equal((await call('sharing:list',env)).data.shares[0].public_path,undefined);
  const rotation={...confirmed,revision:3,rotate_existing:true};publicPath='https://evil.invalid/share/'+'x'.repeat(43);assert.equal((await issue(rotation)).ok,false);assert.equal(issueCount,2);
  workStatus='taken_down';assert.equal((await issue(rotation)).ok,false);
  assert.equal((await call('sharing:list',env)).ok,true);assert.equal((await call('sharing:revoke',{...env,shareId:17,input:{confirmed:false}})).ok,false);
- assert.equal((await call('sharing:revoke',{...env,shareId:17,input:{confirmed:true}})).ok,true);assert.equal(revokeCount,1);
+ deniedScopes=['public_share'];assert.equal((await call('sharing:revoke',{...env,shareId:17,input:{confirmed:true}})).ok,true);deniedScopes=[];assert.equal(revokeCount,1);
  workStatus='published';let enter,release;const entered=new Promise(r=>enter=r),ready=new Promise(r=>release=r);defer={enter,ready};const pending=request();await entered;
  await call('auth:logout');userId=8;const next=await call('auth:login',{account:'B',password:'x'});release();assert.equal((await pending).ok,false);assert.equal(shareCount,1);assert.equal((await request()).ok,false);
  cap=false;await call('auth:logout');const handoff=await call('auth:login',{account:'fixture-handoff',password:'x'});const handoffProject=await call('projects:create',{title:'课堂交接作品'});const before=requests.length;

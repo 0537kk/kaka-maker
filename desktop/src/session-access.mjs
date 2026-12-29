@@ -1,3 +1,4 @@
+import {studentProtectionView} from './student-protection.mjs';
 
 const ORG_ROLES=new Set(['org_admin','teacher','student']);
 const IDENTITY_ERRORS=new Set(['session_revoked','token_expired','unauthorized','account_disabled','org_disabled','invalid_identity','no_org']);
@@ -13,7 +14,7 @@ export function normalizeSession(reply){
     if(user.org_id!=null||reply.org!=null)return null;
   } else if(!ORG_ROLES.has(user.role)||!reply.org||reply.org.status!=='active'||Number(reply.org.id)!==Number(user.org_id)||Number(user.org_id)<=0)return null;
   const capabilities=capabilitiesOf(reply);
-  return {user:{...user,capabilities},org:reply.org||null,capabilities,epoch:Number.isSafeInteger(reply.session_epoch)?reply.session_epoch:null};
+  return {user:{...user,capabilities},org:reply.org||null,capabilities,studentProtection:user.role==='student'?studentProtectionView(reply.student_protection):null,epoch:Number.isSafeInteger(reply.session_epoch)?reply.session_epoch:null};
 }
 export function desktopAccess(session){
   const caps=new Set(session?.capabilities||[]);

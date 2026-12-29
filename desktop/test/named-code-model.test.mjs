@@ -1,3 +1,4 @@
+import {syntheticGrant} from './fixtures/student-grant.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
@@ -45,6 +46,7 @@ test('真实主进程VM: demo仍是默认，显式code独立provider和课堂rou
  fetch:async(url,opts)=>{
    const p=new URL(url).pathname;requests.push({p,method:opts.method});
    if(p==='/api/auth/login')return Response.json({token:TOKEN});
+   if(p==='/api/org/student-protection/me')return Response.json({data:syntheticGrant()});
    if(p==='/api/auth/me')return Response.json({user:user(),org:{id:9,status:'active'},capabilities:user().capabilities});
    if(p==='/api/auth/logout')return Response.json({ok:true});
    if(p==='/api/org/ai/runtime-config'){if(failConfig)throw Error('fixture offline');return Response.json({data:raw});}

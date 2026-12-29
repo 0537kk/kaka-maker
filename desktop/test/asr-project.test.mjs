@@ -1,3 +1,4 @@
+import {syntheticGrant} from './fixtures/student-grant.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -15,6 +16,7 @@ const quote={provider_host:binding.provider_host,provider_label:binding.provider
 const input={confirmed:true,audio_data_uri:uri,request_id:'asr-fixture-id-0001',expected_provider:binding.provider,expected_upstream_model:binding.upstream_model,expected_binding_version:binding.binding_version};
 function hold(){let enter,release;const entered=new Promise(r=>enter=r),ready=new Promise(r=>release=r);return {entered,ready,enter,release};}
 test('真实main ASR：独立真实模型可用目录、固定IPC/音频pin/积分报价、当前project/epoch/gen、严格课堂和handoff、重复及在途结果拒绝',async t=>{
+ let deniedScopes=[];
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'kaka-asr-main-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
  let userId=7,limited=false,meetingLive=true,remaining=3,selectedBinding=binding,configHold=null,postHold=null;
  const handlers=new Map(),requests=[],billable=[],seen=new Set(),runtimes=[];
@@ -25,6 +27,7 @@ test('真实main ASR：独立真实模型可用目录、固定IPC/音频pin/积�
  fetch:async(url,opts)=>{const u=new URL(url);assert.equal(u.origin,'https://fixture.invalid');const p=u.pathname,b=opts.body?JSON.parse(opts.body):null;
    requests.push({p,method:opts.method,b,redirect:opts.redirect});
    if(p==='/api/auth/login')return Response.json({token:'synthetic-only-token'});
+   if(p==='/api/org/student-protection/me')return Response.json({data:syntheticGrant(deniedScopes)});
    if(p==='/api/auth/me')return Response.json({user:user(),org:{id:9,status:'active'},capabilities:user().capabilities});
    if(p==='/api/auth/logout')return Response.json({ok:true});
    if(p==='/api/org/ai/runtime-config'){if(configHold){const h=configHold;configHold=null;h.enter();await h.ready;}return Response.json({data:{mode:'demo',allow_demo_fallback:true,models:[],asr_model:selectedBinding}});}
@@ -51,6 +54,7 @@ test('真实main ASR：独立真实模型可用目录、固定IPC/音频pin/积�
  assert.equal(billable.length,0);
  assert.equal((await call('cloud:request',{method:'POST',path:pathAsr,body:input})).ok,false);assert.equal(billable.length,0);
  selectedBinding={...binding,binding_version:'b'.repeat(64),price_per_minute:60};assert.equal((await invoke()).error.code,'asr_model_changed');assert.equal(billable.length,0);selectedBinding=null;assert.equal((await invoke()).error.code,'model_not_configured');selectedBinding=binding;
+ deniedScopes=['media_upload'];assert.equal((await invoke()).error.code,'student_consent_required');assert.equal(billable.length,0);deniedScopes=['external_ai'];assert.equal((await invoke()).error.code,'student_consent_required');assert.equal(billable.length,0);deniedScopes=[];
  const first=await invoke();assert.equal(first.ok,true);assert.equal(first.data.usage.points,2);assert.equal(first.data.meeting,null);assert.equal(billable[0].p,pathAsr);assert.equal(Object.hasOwn(billable[0].b,'meeting_id'),false);assert.equal(billable[0].b.audio_data_uri,uri);
  const duplicate=await invoke();assert.equal(duplicate.ok,false);assert.equal(duplicate.error.code,'asr_already_processed');assert.equal(billable.length,1);
  const classroom=(await call('projects:create',{title:'课堂',meetingId:33,expectedEpoch})).meta;

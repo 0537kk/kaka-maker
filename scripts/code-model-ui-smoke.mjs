@@ -48,6 +48,8 @@ try{
  });
  await new Promise(resolve=>upstream.listen(0,'127.0.0.1',resolve));
  const upstreamBase='http://127.0.0.1:'+upstream.address().port;
+ const {grantSyntheticStudentConsents}=await import('../cloud-api/test/support/student-consent-fixtures.js');
+ grantSyntheticStudentConsents(db,null,['external_ai']);
  app=await buildApp({db,cloudDir:path.join(dir,'files')});
  const base=await app.listen({host:'127.0.0.1',port:0});
  const runtime=async()=>{const r=await app.inject({method:'GET',url:'/api/org/ai/runtime-config',headers:{authorization:'Bearer '+student.token}});assert.equal(r.statusCode,200);return r.json().data;};

@@ -1,3 +1,4 @@
+import {grantSyntheticStudentConsents} from './support/student-consent-fixtures.js';
 // DeepSeek 真实模型接入验收：本地 OpenAI-compatible 上游只验证协议、密钥保护、代理与积分台账，
 // 不使用任何真实供应商 Key，也不把测试密钥写入项目数据目录。
 import test from 'node:test';
@@ -62,7 +63,7 @@ test('DeepSeek 配置、密钥保护、真实协议代理与计费', async (t) =
   const upstream = await startMockUpstream();
   const db = openDb(path.join(dir, 'unit.sqlite'));
   const cloudDir = path.join(dir, 'cloud');
-  seedDatabase(db, cloudDir);
+  seedDatabase(db, cloudDir); grantSyntheticStudentConsents(db,null,['external_ai']);
   const app = await buildApp({ db, cloudDir });
   const base = await app.listen({ port: 0, host: '127.0.0.1' });
   t.after(async () => {

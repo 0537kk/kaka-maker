@@ -1,3 +1,4 @@
+import {grantSyntheticStudentConsents} from './support/student-consent-fixtures.js';
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -28,6 +29,7 @@ test('AI权限：停用模型、所属任务、课堂限额、非授权拒绝无
   insertRow(db,'ai_models',{name:'disabled-image',provider:'doubao',modality:'image',enabled:0});
   insertRow(db,'ai_models',{name:'disabled-chat',provider:'deepseek',modality:'chat',enabled:0});
   const job=insertRow(db,'ai_media_jobs',{org_id:org,user_id:student.id,provider:'doubao',upstream_task_id:'fake-task',model_name:'kaka-video',status:'submitted'});
+ grantSyntheticStudentConsents(db,null,['external_ai']);
   const app=await buildApp({db,cloudDir:path.join(dir,'cloud')});
   const realFetch=globalThis.fetch;let calls=0;
   globalThis.fetch=async function(url,opts){

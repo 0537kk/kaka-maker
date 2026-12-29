@@ -4,6 +4,7 @@ import { rows, row, run, now, tx, insertRow, addPoints, parseJson } from './db.j
 import { HttpError } from './crud.js';
 import { getMediaRuntime, upstreamUrl, upstreamErrorMessage, getProviderState } from './ai-provider.js';
 import { PROVIDER_DEFAULTS } from './ai-provider-catalog.js';
+import {assertStudentAiRequest} from './student-protection.js';
 
 const mask = (text, secret) => {
   let s = String(text || '').replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 300);
@@ -15,7 +16,7 @@ async function upstreamFetch(rt, suffix, { method = 'POST', body, timeout = 1800
   let res;
   try {
     res = await fetch(upstreamUrl(rt.baseUrl, suffix), {
-      method, headers: { Authorization: `Bearer ${rt.apiKey}`, 'Content-Type': 'application/json', Accept: 'application/json' },
+      method, redirect: 'error', headers: { Authorization: `Bearer ${rt.apiKey}`, 'Content-Type': 'application/json', Accept: 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(timeout),
     });
   } catch (e) {
@@ -104,6 +105,7 @@ export async function generateImage(db, { req, orgId, userId, prompt, model, mee
   const rt = getMediaRuntime(db, model); const points = pointsFor(model);
   const balance = row(db, 'SELECT balance_points FROM orgs WHERE id = ?', [orgId]);
   if (!balance || Number(balance.balance_points || 0) < points) throw new HttpError(402, '机构积分余额不足，请联系机构管理员充值后再试', 'insufficient_points');
+  assertStudentAiRequest(db,req,{text:prompt});
   const payload = await upstreamFetch(rt, '/images/generations', { body: { model: rt.upstreamModel, prompt, response_format: 'b64_json', sequential_image_generation: 'disabled', watermark: false } });
   const url = findMediaUrl(payload, 'image');
   if (!url) throw new HttpError(502, `${rt.label} 未返回图片数据，请检查 ${model.name} 绑定的模型是否支持图片生成；本次未扣积分`, 'upstream_bad_response');
@@ -112,10 +114,11 @@ export async function generateImage(db, { req, orgId, userId, prompt, model, mee
 }
 
 /** 豆包 Seedream/Seedance 任务创建。先预扣积分；上游未受理不扣。 */
-export async function submitVideo(db, { orgId, userId, prompt, model, meetingId }) {
+export async function submitVideo(db, { req, orgId, userId, prompt, model, meetingId }) {
   const rt = getMediaRuntime(db, model); const points = pointsFor(model);
   const before = row(db, 'SELECT balance_points FROM orgs WHERE id = ?', [orgId]);
   if (!before || Number(before.balance_points || 0) < points) throw new HttpError(402, '机构积分余额不足，请联系机构管理员充值后再试', 'insufficient_points');
+  assertStudentAiRequest(db,req,{text:prompt});
   const payload = await upstreamFetch(rt, '/contents/generations/tasks', { body: { model: rt.upstreamModel, content: [{ type: 'text', text: prompt }] }, timeout: 45000 });
   const upstreamTaskId = typeof payload?.id === 'string' ? payload.id.slice(0, 256) : '';
   if (!upstreamTaskId || !/^[A-Za-z0-9_.:-]+$/.test(upstreamTaskId)) throw new HttpError(502, `${rt.label} 未返回视频任务编号，本次未扣积分`, 'upstream_bad_response');
@@ -144,8 +147,13 @@ function refundVideo(db, job, reason) {
 
 /** 查询上游异步任务；只允许发起人在本机构查询自己的任务，课堂令牌也必须匹配课堂。失败只退一次积分。 */
 export async function pollVideo(db, { orgId, userId, meetingId=null, taskId }) {
-  const job = row(db, 'SELECT j.*, u.meeting_id FROM ai_media_jobs j LEFT JOIN usage_records u ON u.id=j.usage_id AND u.org_id=j.org_id AND u.user_id=j.user_id WHERE j.id=? AND j.org_id=? AND j.user_id=?', [Number(taskId), orgId,userId]);
+  const job = row(db, 'SELECT j.*, u.meeting_id,u.id AS proof_usage_id,u.model AS proof_model,u.modality AS proof_modality,u.source AS proof_source FROM ai_media_jobs j LEFT JOIN usage_records u ON u.id=j.usage_id AND u.org_id=j.org_id AND u.user_id=j.user_id WHERE j.id=? AND j.org_id=? AND j.user_id=?', [Number(taskId), orgId,userId]);
   if (!job || (meetingId!==null && Number(job.meeting_id)!==Number(meetingId))) throw new HttpError(404, '视频任务不存在', 'task_not_found');
+  // Reconciliation contains only the opaque task ID of an already accepted
+  // provider request. It is not a new upload and may proceed after consent
+  // is withdrawn, without duplicating the original charge.
+  const student=row(db,'SELECT role FROM users WHERE id=? AND org_id=?',[userId,orgId])?.role==='student';
+  if(typeof job.upstream_task_id!=='string'||!/^[A-Za-z0-9_.:-]{1,256}$/.test(job.upstream_task_id)||student&&(!job.settled||!job.proof_usage_id||job.proof_model!==job.model_name||job.proof_modality!=='video'||job.proof_source!==job.provider))throw new HttpError(404,'视频任务不存在或缺少已提交记录','task_not_found');
   // 查询已受理的任务只依赖提交时的供应商与任务编号。管理员之后改模型映射，
   // 不应让已预扣积分的任务失去查询与退款路径。
   const providerState = getProviderState(db, job.provider);
@@ -173,10 +181,11 @@ export async function pollVideo(db, { orgId, userId, meetingId=null, taskId }) {
 }
 
 /** SeedAudio 同步真实音频生成。 */
-export async function generateAudio(db, { orgId, userId, prompt, model, meetingId }) {
+export async function generateAudio(db, { req, orgId, userId, prompt, model, meetingId }) {
   const rt = getMediaRuntime(db, model); const points = pointsFor(model);
   const before = row(db, 'SELECT balance_points FROM orgs WHERE id = ?', [orgId]);
   if (!before || Number(before.balance_points || 0) < points) throw new HttpError(402, '机构积分余额不足，请联系机构管理员充值后再试', 'insufficient_points');
+  assertStudentAiRequest(db,req,{text:prompt});
   const payload = await upstreamFetch(rt, '/contents/generations', { body: { model: rt.upstreamModel, content: [{ type: 'text', text: prompt }] }, timeout: 240000 });
   const url = findMediaUrl(payload, 'audio');
   if (!url) throw new HttpError(502, `${rt.label} 未返回音频数据，请确认 ${model.name} 选择的是支持文生音频的 SeedAudio 模型；本次未扣积分`, 'upstream_bad_response');

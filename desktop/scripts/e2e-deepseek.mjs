@@ -141,6 +141,9 @@ try {
   let apiUp = false;
   for (let i = 0; i < 80 && !apiUp; i += 1) { await sleep(250); try { apiUp = (await fetch(`${API}/api/health`)).ok; } catch { /* starting */ } }
   if (!apiUp) throw new Error('临时云端 API 启动失败：' + apiLog);
+  // Explicit synthetic consent, only in this temporary mock-provider SQLite.
+  const {grantSyntheticStudentConsents}=await import('../../cloud-api/test/support/student-consent-fixtures.js');
+  const consentFixtureDb=new DatabaseSync(dbPath);try{grantSyntheticStudentConsents(consentFixtureDb,null,['external_ai']);}finally{consentFixtureDb.close();}
 
   // 1) 管理后台真实填 Key、设地址、启用并测试连接
   browser = await chromium.launch({ executablePath: CHROME, headless: true, args: ['--no-sandbox'] });
@@ -209,7 +212,7 @@ try {
   await browser.close(); browser = null;
   const orgBefore = readDb((db) => db.prepare('SELECT o.id, o.balance_points AS balance FROM orgs o JOIN users u ON u.org_id=o.id WHERE u.phone=?').get(studentAccount));
 
-  // 2) 打包桌面端：登录后自动从云端发现 DeepSeek 并重启 Hermes 网关
+  // 2) 打包桌面端：学生登录先使用本地演示，确认授权后主动选择 DeepSeek 并重启 Hermes 网关
   app = await electron.launch({
     executablePath: PACKAGED_EXE, args: [], cwd: path.dirname(PACKAGED_EXE),
     env: { ...process.env, KAKA_USER_DATA: dataDir, KAKA_NO_KEYCHAIN: '1', KAKA_CLOUD_API: API, KAKA_DEVTOOLS: '' }, timeout: 30000,
@@ -230,12 +233,21 @@ try {
   await win.locator('.demo-account', { hasText: '小满' }).click();
   await win.locator('.login-submit').click();
   await win.waitForSelector('.km-workspace', { timeout: 30000 });
+  await win.waitForFunction(() => document.querySelector('.km-model-btn')?.innerText.trim() === 'kaka-local', null, { timeout: 15000 });
+  const localStatus = await statusNow();
+  test('已授权学生首次登录仍默认本地演示，不自动选用收费 DeepSeek', localStatus?.model === 'kaka-local' && localStatus?.demo === true && chatRequests.length === 0, `model=${localStatus?.model}`);
+  await win.locator('.km-model-btn').click();
+  const realOption = win.locator('.km-model-option').filter({ hasText: 'deepseek-flash' });
+  const localOption = win.getByRole('option', { name: 'kaka-local', exact: true });
+  await realOption.waitFor({ timeout: 15000 });
+  test('学生已授权时本地演示与真实 DeepSeek 均可主动选择', (await localOption.count()) === 1 && (await localOption.getAttribute('aria-selected')) === 'true' && (await realOption.count()) === 1 && !(await realOption.isDisabled()));
+  await realOption.click();
   let deepStatus = null;
   for (let i = 0; i < 180; i += 1) {
     try { const s = await statusNow(); if (s?.ready && s?.state === 'ready' && s?.mode === 'deepseek' && s?.upstreamModel === 'deepseek-flash') { deepStatus = s; break; } } catch { /* 模型切换重启中 */ }
     await sleep(500);
   }
-  test('打包桌面端自动选用 kaka-chat 的实际模型 deepseek-flash，识别其思考能力并加载默认思考强度', Boolean(deepStatus) && deepStatus.engine === 'hermes-agent' && deepStatus.model === 'kaka-chat' && deepStatus.upstreamModel === 'deepseek-flash' && deepStatus.provider === 'deepseek' && deepStatus.supportsReasoning === true && deepStatus.reasoning?.thinking === true && deepStatus.reasoning?.effort === 'low', deepStatus ? `model=${deepStatus.model} upstream=${deepStatus.upstreamModel} reasoning=${JSON.stringify(deepStatus.reasoning)}` : '未就绪');
+  test('打包桌面端主动选择 kaka-chat 的实际模型 deepseek-flash，识别其思考能力并加载默认思考强度', Boolean(deepStatus) && deepStatus.engine === 'hermes-agent' && deepStatus.model === 'kaka-chat' && deepStatus.upstreamModel === 'deepseek-flash' && deepStatus.provider === 'deepseek' && deepStatus.supportsReasoning === true && deepStatus.reasoning?.thinking === true && deepStatus.reasoning?.effort === 'low', deepStatus ? `model=${deepStatus.model} upstream=${deepStatus.upstreamModel} reasoning=${JSON.stringify(deepStatus.reasoning)}` : '未就绪');
   await win.waitForTimeout(800);
   const modelBtn = await win.locator('.km-model-btn').innerText();
   const footer = await win.locator('.km-composer-foot').innerText();
@@ -245,7 +257,7 @@ try {
   await win.waitForTimeout(350);
   const options = await win.locator('.km-model-option').allInnerTexts();
   const levelTexts = await win.locator('.km-reasoning-levels button').allInnerTexts();
-  test('模型路由面板左侧可搜索真实模型，右侧可独立选择思考开关与五档推理强度', options.length === 1 && options[0].includes('deepseek-flash') && options[0].includes('低') && !options.join(' ').includes('kaka-local') && (await win.locator('.km-model-search input').getAttribute('placeholder')) === '搜索模型' && (await win.locator('.km-reasoning-switch').getAttribute('aria-checked')) === 'true' && levelTexts.join('/') === '最小/低/中/高/最高' && (await win.locator('.km-reasoning-levels button[aria-checked="true"]').innerText()).trim() === '低', `${options.join(' | ').replace(/\n/g, ' ')} · ${levelTexts.join('/')}`);
+  test('模型路由面板左侧可搜索真实模型，右侧可独立选择思考开关与五档推理强度', options.length === 2 && options.some(t => t.includes('deepseek-flash') && t.includes('低')) && options.some(t => t.trim() === 'kaka-local') && (await realOption.getAttribute('aria-selected')) === 'true' && (await win.locator('.km-model-search input').getAttribute('placeholder')) === '搜索模型' && (await win.locator('.km-reasoning-switch').getAttribute('aria-checked')) === 'true' && levelTexts.join('/') === '最小/低/中/高/最高' && (await win.locator('.km-reasoning-levels button[aria-checked="true"]').innerText()).trim() === '低', `${options.join(' | ').replace(/\n/g, ' ')} · ${levelTexts.join('/')}`);
   await shot('03b-model-menu-deepseek');
   // 自选“高”：保存偏好 → 重启 Hermes → 新进程拿到 agent.reasoning_effort: high。
   await win.locator('.km-reasoning-levels button').filter({ hasText: /^高$/ }).click();
@@ -255,7 +267,7 @@ try {
     await sleep(350);
   }
   await win.waitForTimeout(350);
-  test('桌面端选择「高」后偏好与运行状态生效，提示明确且按钮仍只显示模型名', Boolean(highStatus) && (await win.locator('.km-reasoning-levels button[aria-checked="true"]').innerText()).trim() === '高' && (await win.locator('.km-model-option').innerText()).includes('· 高') && (await win.locator('.km-model-btn').innerText()).trim() === 'deepseek-flash' && [...await win.locator('.toast.success').allInnerTexts()].some((t) => t.includes('思考已开启') && t.includes('推理强度：高')), `reasoning=${JSON.stringify(highStatus?.reasoning || null)}`);
+  test('桌面端选择「高」后偏好与运行状态生效，提示明确且按钮仍只显示模型名', Boolean(highStatus) && (await win.locator('.km-reasoning-levels button[aria-checked="true"]').innerText()).trim() === '高' && (await realOption.innerText()).includes('· 高') && (await win.locator('.km-model-btn').innerText()).trim() === 'deepseek-flash' && [...await win.locator('.toast.success').allInnerTexts()].some((t) => t.includes('思考已开启') && t.includes('推理强度：高')), `reasoning=${JSON.stringify(highStatus?.reasoning || null)}`);
   await shot('03c-model-reasoning-high');
   const fixturePaths=await fixtureAccountPaths(win,dataDir);
   const configText = fs.readFileSync(path.join(fixturePaths.hermesHome, 'config.yaml'), 'utf8');
@@ -268,7 +280,7 @@ try {
     await sleep(350);
   }
   const offConfig = fs.readFileSync(path.join(fixturePaths.hermesHome, 'config.yaml'), 'utf8');
-  test('关闭思考后状态与 Hermes 配置同步为 none，五档强度禁用且模型按钮保持纯名称', Boolean(offStatus) && /reasoning_effort: "none"/.test(offConfig) && (await win.locator('.km-reasoning-switch').getAttribute('aria-checked')) === 'false' && (await win.locator('.km-reasoning-levels button').evaluateAll((els) => els.every((el) => el.disabled && el.getAttribute('aria-checked') === 'false'))) && (await win.locator('.km-model-option').innerText()).trim().replace(/\s+/g, ' ').startsWith('deepseek-flash') && !(await win.locator('.km-model-option').innerText()).includes('· 高') && (await win.locator('.km-model-btn').innerText()).trim() === 'deepseek-flash', '关闭思考 → reasoning_effort none；界面不再显示强度后缀');
+  test('关闭思考后状态与 Hermes 配置同步为 none，五档强度禁用且模型按钮保持纯名称', Boolean(offStatus) && /reasoning_effort: "none"/.test(offConfig) && (await win.locator('.km-reasoning-switch').getAttribute('aria-checked')) === 'false' && (await win.locator('.km-reasoning-levels button').evaluateAll((els) => els.every((el) => el.disabled && el.getAttribute('aria-checked') === 'false'))) && (await realOption.innerText()).trim().replace(/\s+/g, ' ').startsWith('deepseek-flash') && !(await realOption.innerText()).includes('· 高') && (await win.locator('.km-model-btn').innerText()).trim() === 'deepseek-flash', '关闭思考 → reasoning_effort none；界面不再显示强度后缀');
   await shot('03d-model-reasoning-off');
   await win.locator('.km-reasoning-switch').click();
   let reenabled = null;

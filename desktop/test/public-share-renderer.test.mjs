@@ -1,3 +1,4 @@
+import {syntheticGrant} from './fixtures/student-grant.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -18,7 +19,7 @@ const link='https://fixture.invalid/share/'+'t'.repeat(43);
 const list=(shares=[],w=work)=>({ok:true,data:{work:w,shares,total:shares.length,page:1,page_size:20}});
 test('真实 Workspace DOM：仅本人作品显式申请、匿名字段/截图去元数据、审核后单次链接、复制/轮换/撤销、切换项目丢弃、无交接入口',{skip:!chromium||!fs.existsSync(chrome)},async()=>{
  const bundle=await build({stdin:{contents:`import React,{useState} from 'react';import {createRoot} from 'react-dom/client';import Workspace from './src/pages/Workspace.jsx';
- function Fixture(){const [request,setRequest]=useState(null),[allowed,setAllowed]=useState(true);window.openFixtureProject=id=>setRequest({id,nonce:Date.now()});window.setShareCapability=setAllowed;return React.createElement(Workspace,{user:{id:7,name:'私人真实姓名'},session:{epoch:4,user:{id:7,org_id:9,role:'student',status:'active'},org:{id:9,status:'active'},capabilities:['meeting.read','work.manage','work.read',...(allowed?['class.read','public_share.manage']:[])]},access:{ai:true,workManage:true,workRead:true},notify:msg=>window.notices.push(msg),engine:{model:'kaka-local',state:'ready',ready:true,demo:true},openRequest:request});}
+ function Fixture(){const [request,setRequest]=useState(null),[allowed,setAllowed]=useState(true);window.openFixtureProject=id=>setRequest({id,nonce:Date.now()});window.setShareCapability=setAllowed;return React.createElement(Workspace,{user:{id:7,name:'私人真实姓名'},session:{epoch:4,user:{id:7,org_id:9,role:'student',status:'active'},org:{id:9,status:'active'},studentProtection:${JSON.stringify(syntheticGrant())},capabilities:['meeting.read','work.manage','work.read',...(allowed?['class.read','public_share.manage']:[])]},access:{ai:true,workManage:true,workRead:true},notify:msg=>window.notices.push(msg),engine:{model:'kaka-local',state:'ready',ready:true,demo:true},openRequest:request});}
  createRoot(document.getElementById('root')).render(React.createElement(Fixture));`,sourcefile:'share-fixture.jsx',resolveDir:desktop,loader:'jsx'},bundle:true,write:false,format:'iife',platform:'browser',outfile:'fixture.js',define:{'process.env.NODE_ENV':'"production"'}});
  const browser=await chromium.launch({headless:true,executablePath:chrome,args:['--no-sandbox']});
  try{

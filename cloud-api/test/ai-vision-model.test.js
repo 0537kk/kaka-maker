@@ -1,3 +1,4 @@
+import {grantSyntheticStudentConsents} from './support/student-consent-fixtures.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import zlib from 'node:zlib';
@@ -38,6 +39,7 @@ async function fixture(t,{factory=false}={}){
  const cls=insertRow(db,'classes',{org_id:org,teacher_id:teacher,name:'Class'}),series=insertRow(db,'course_series',{source:'official',title:'Course'}),lesson=insertRow(db,'lessons',{series_id:series,title:'Lesson'});
  const meeting=insertRow(db,'meetings',{org_id:org,class_id:cls,lesson_id:lesson,opened_by:teacher,state:'live',cap_per_student:1});
  insertRow(db,'class_members',{class_id:cls,user_id:student});insertRow(db,'meeting_members',{meeting_id:meeting,user_id:student});
+ grantSyntheticStudentConsents(db,null,['external_ai','media_upload']);
  const app=await buildApp({db,cloudDir:path.join(dir,'cloud')});
  const requests=[],old=globalThis.fetch;
  globalThis.fetch=async(url,opts)=>{
@@ -159,4 +161,17 @@ test('vision slot cannot be generically enabled, renamed or deleted; explicit un
  await f.call(f.admin,'PUT','/api/admin/ai-models/'+id+'/integration',{provider:'doubao',upstream_model:'vision-in-name-only',enabled:true},400);
  await f.call(f.admin,'PUT','/api/admin/ai-models/'+id+'/integration',{provider:'doubao',upstream_model:'vision-in-name-only',enabled:true,confirm_vision_compatible:true});
  assert.equal(runtimeConfigForClient(f.db).vision_model.upstream_model,'vision-in-name-only');
+});
+
+test('student vision needs independent media and external consent before provider or ledger',async t=>{
+ const f=await fixture(t);await f.bind();const req=f.request();
+ const actor=row(f.db,"SELECT id FROM users WHERE role='org_admin' AND org_id=?",[f.org]).id;
+ const P='/api/org/student-protection/'+f.peer+'/consent';
+ await f.call(actor,'POST',P,{scope:'media_upload',granted:false,confirm:true});
+ const e=await f.call(f.peer,'POST',URL,req,403);assert.equal(e.error.code,'student_consent_required');assert.equal(f.requests.length,0);assert.equal(row(f.db,'SELECT COUNT(*) n FROM usage_records').n,0);assert.equal(row(f.db,'SELECT balance_points FROM orgs WHERE id=?',[f.org]).balance_points,1000);
+ grantSyntheticStudentConsents(f.db,[f.peer],['media_upload']);
+ await f.call(actor,'POST',P,{scope:'external_ai',granted:false,confirm:true});
+ const e2=await f.call(f.peer,'POST',URL,req,403);assert.equal(e2.error.code,'student_consent_required');assert.equal(f.requests.length,0);
+ grantSyntheticStudentConsents(f.db,[f.peer],['external_ai']);
+ await f.call(f.peer,'POST',URL,req);assert.equal(f.requests.length,1);
 });

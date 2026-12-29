@@ -1,3 +1,4 @@
+import {syntheticGrant} from './fixtures/student-grant.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
@@ -33,6 +34,7 @@ test('原生图片请求政策强制确认、绑定目标、无元数据PNG、�
  for(const p of [{...payload,confirmed:false},{...payload,image_data_uri:'https://fixture.invalid/picture.png'},{...payload,image_data_uri:'data:image/png;base64,'+withMeta.toString('base64')},{...payload,image_data_uri:'data:image/png;base64,'+png(2049,1).toString('base64')},{...payload,path:'/Users/private.png'},{...payload,expected_binding_version:undefined}])assert.throws(()=>validateVisionPayload(p));
 });
 test('真实主进程 IPC：图片确认及project/epoch必填，严格课堂与pin验证，跨身份不上传',async t=>{
+ let deniedScopes=[];
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'kaka-vision-gate-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
  let currentBinding=binding,userId=7,meetingLive=true,defer=null;const requests=[],handlers=new Map();
  const user=()=>({id:userId,org_id:9,role:'student',status:'active',capabilities:['class.read','meeting.read','work.read','work.manage','ai.use']});
@@ -43,6 +45,7 @@ test('真实主进程 IPC：图片确认及project/epoch必填，严格课堂与
  fetch:async(url,opts)=>{
    const p=new URL(url).pathname;requests.push({p,method:opts.method,b:opts.body?JSON.parse(opts.body):null});
    if(p==='/api/auth/login')return Response.json({token:'fixture-token-only-123456789'});
+   if(p==='/api/org/student-protection/me')return Response.json({data:syntheticGrant(deniedScopes)});
    if(p==='/api/auth/me')return Response.json({user:user(),org:{id:9,status:'active'},capabilities:user().capabilities});
    if(p==='/api/auth/logout')return Response.json({ok:true});
    if(p==='/api/org/ai/runtime-config'){if(defer){const d=defer;defer=null;d.enter();await d.ready;}return Response.json({data:{mode:'demo',models:[],vision_model:currentBinding}});}
@@ -60,6 +63,7 @@ test('真实主进程 IPC：图片确认及project/epoch必填，严格课堂与
  for(const args of [{expectedEpoch:undefined},{projectId:undefined},{body:{...payload,confirmed:false}},{body:{...payload,image_data_uri:'https://fixture.invalid'}}]){
    assert.equal((await invoke(args)).ok,false);assert.equal(count(),0);
  }
+ deniedScopes=['media_upload'];assert.equal((await invoke()).error.code,'student_consent_required');assert.equal(count(),0);deniedScopes=['external_ai'];assert.equal((await invoke()).error.code,'student_consent_required');assert.equal(count(),0);deniedScopes=[];
  assert.equal((await invoke()).ok,true);assert.equal(count(),1);assert.equal(requests.filter(x=>x.p.startsWith(pathVision)).at(-1).p,pathVision);
  assert.equal((await invoke({projectId:classroom.meta.id})).ok,true);let last=requests.filter(x=>x.p.startsWith(pathVision)).at(-1);assert.equal(last.p,pathVision+'/meetings/33');assert.equal(last.b.meeting_id,33);
  assert.equal((await invoke({projectId:classroom.meta.id,path:pathVision+'/meetings/34'})).ok,false);assert.equal(count(),2);

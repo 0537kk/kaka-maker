@@ -1,3 +1,4 @@
+import {GuardianProtectionPanel} from './StudentProtectionPage.jsx';
 import {GuardianNoticePanel} from './GuardianNoticePage.jsx';
 import React,{useEffect,useRef,useState} from 'react';
 import {AlertTriangle,Clipboard,Info,LogOut,RefreshCw,ShieldCheck,Users} from 'lucide-react';
@@ -171,7 +172,7 @@ export function GuardianPortal(){
  {!secure&&<Notice error>家长摘要需 HTTPS 安全连接（仅本机 localhost、127.0.0.1 或 ::1 安全上下文可用于测试）。本页面不会在远程 HTTP 上传递密码、关联码或会话凭据。请使用机构提供的可信 HTTPS 入口。</Notice>}{error&&<Notice error>{error}</Notice>}
  {session?<><div className="card" style={{marginTop:16}}><div className="row between wrap"><b>独立授权会话 · 只读</b><Button type="button" variant="outline" data-testid="guardian-refresh-summary" icon={RefreshCw} loading={reading} disabled={!available} onClick={()=>void refresh()}>重新核对学习摘要</Button></div><div className="small muted">会话有效截止：{fmtTime(session.expires_at)}。刷新或关闭页面后需重新登录，授权撤销后无法继续读取。</div>
  {newId&&<Notice>认领成功，请立即安全记录你的独立家长登录ID（不是学员号或手机号），以后用它及自行设置的密码登录。<br/><b data-testid="guardian-login-id-once" className="mono" style={{overflowWrap:'anywhere',userSelect:'all'}}>{newId}</b><br/><Button type="button" size="sm" variant="outline" icon={Clipboard} onClick={copyId}>复制本人登录ID</Button>{copyInfo&&<span className="small muted"> {copyInfo}</span>}</Notice>}
- </div>{reading?<Loading text="正在核验授权与最新汇总…"/>:me&&summary&&available?<GuardianSummary me={me} summary={summary}/>:<Notice error>学习摘要暂未通过核对，不显示旧内容。请刷新服务状态或重新核对授权。</Notice>}{available&&<GuardianNoticePanel session={session} onInvalid={(p,message)=>{if(sessionRef.current===p)clearSession(message);}}/>}</>:available?<section className="card" style={{maxWidth:500,margin:'18px auto',padding:20}}>
+ </div>{reading?<Loading text="正在核验授权与最新汇总…"/>:me&&summary&&available?<GuardianSummary me={me} summary={summary}/>:<Notice error>学习摘要暂未通过核对，不显示旧内容。请刷新服务状态或重新核对授权。</Notice>}{available&&<><GuardianProtectionPanel session={session} onInvalid={(p,message)=>{if(sessionRef.current===p)clearSession(message);}}/><GuardianNoticePanel session={session} onInvalid={(p,message)=>{if(sessionRef.current===p)clearSession(message);}}/></>}</>:available?<section className="card" style={{maxWidth:500,margin:'18px auto',padding:20}}>
  <div className="row wrap mb16"><Button type="button" variant={mode==='login'?'primary':'outline'} data-testid="guardian-login-tab" disabled={busy} onClick={()=>switchMode('login')}>家长登录</Button><Button type="button" variant={mode==='claim'?'primary':'outline'} data-testid="guardian-claim-tab" disabled={busy} onClick={()=>switchMode('claim')}>使用关联码认领</Button></div>
  <form onSubmit={submit}>
  {mode==='claim'?<><h3>认领本人监护授权</h3><p className="small muted">关联码仅使用一次、24小时有效。请只使用机构当面核验并交给你的原码，不上传到其它网站或发送给他人。</p>

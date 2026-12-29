@@ -24,6 +24,8 @@ try{
  }
  const staff=user('org_admin',a),student=user('student',a),foreign=user('student',b);
  const appApi=async(u,method,url,payload,expected=200)=>{const r=await app.inject({method,url,payload,headers:{authorization:'Bearer '+u.token}});assert.equal(r.statusCode,expected,r.body);return r.json().data;};
+ const {grantSyntheticStudentConsents}=await import('../cloud-api/test/support/student-consent-fixtures.js');
+ grantSyntheticStudentConsents(db,null,['external_ai']);
  app=await buildApp({db,cloudDir:path.join(dir,'files')});
  const base=await app.listen({port:0,host:'127.0.0.1'});
  upstream=http.createServer(async(req,res)=>{

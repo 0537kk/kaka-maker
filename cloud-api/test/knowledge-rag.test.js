@@ -1,3 +1,4 @@
+import {grantSyntheticStudentConsents} from './support/student-consent-fixtures.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
@@ -17,6 +18,7 @@ async function fixture(t){
  insertRow(db,'class_members',{class_id:cls,user_id:student});insertRow(db,'meeting_members',{meeting_id:meeting,user_id:student});
  const oldKb=insertRow(db,'knowledge_bases',{org_id:a,name:'Legacy staff materials',status:'published'});
  insertRow(db,'knowledge_docs',{kb_id:oldKb,title:'Legacy private teacher guide',content:'创意课程 teacher private contact'});
+ grantSyntheticStudentConsents(db,null,['external_ai']);
  const app=await buildApp({db,cloudDir:path.join(dir,'cloud')});
  const call=async(uid,method,url,body,c=200,scope)=>{const r=await app.inject({method,url,payload:body,headers:{authorization:'Bearer '+signToken(row(db,'SELECT * FROM users WHERE id=?',[uid]),scope)}});assert.equal(r.statusCode,c,r.body);return r.json();};
  const make=async(uid,url,orgId,name,content,{studentVisible=false,status='published'}={})=>{
@@ -95,6 +97,10 @@ test('answer is one-shot no-tool with current refs and pinned actual model, stri
  const body={confirmed:true,question:'What is this lesson?',references:[ref],model:bind.id,expected_provider:bind.provider,expected_upstream_model:bind.upstream_model,expected_binding_version:bind.binding_version};
  globalThis.fetch=async(url,opts)=>{assert.equal(url,local+'/chat/completions');assert.equal(opts.redirect,'error');calls++;const b=JSON.parse(opts.body);assert.equal(b.tools,undefined);assert.equal(b.stream,false);assert.equal(b.messages.length,2);assert.ok(JSON.stringify(b.messages).includes('创意课程'));assert.ok(!JSON.stringify(b.messages).includes('fixture-rag-key-only'));return Response.json({choices:[{message:{content:'The lesson is creative.'}}],usage:{prompt_tokens:1000,completion_tokens:500}});};
  const strict=answer+'/meetings/'+f.meeting;
+ const protection='/api/org/student-protection/'+f.student+'/consent';
+ await f.call(f.admin,'POST',protection,{scope:'external_ai',granted:false,confirm:true});
+ const blocked=await f.call(f.student,'POST',strict,body,403);assert.equal(blocked.error.code,'student_consent_required');assert.equal(calls,0);assert.equal(row(f.db,'SELECT COUNT(*) n FROM usage_records').n,0);
+ grantSyntheticStudentConsents(f.db,[f.student],['external_ai']);
  await f.call(f.student,'POST',strict,{...body,tools:[{type:'function'}]},400);
  await f.call(f.student,'POST',strict,{...body,expected_binding_version:'0'.repeat(64)},409);
  const r=(await f.call(f.student,'POST',strict,body)).data;assert.equal(r.text,'The lesson is creative.');assert.equal(r.references[0].ref.content_hash,ref.content_hash);assert.equal(calls,1);
@@ -120,7 +126,7 @@ test('v3 migration preserves real old documents, gives them default-off permissi
  db.exec('DROP INDEX IF EXISTS idx_knowledge_scope; DROP INDEX IF EXISTS idx_knowledge_docs_kb;');
  for(const col of ['agent_enabled','student_visible','student_approved_at','student_approved_by','revision'])db.exec('ALTER TABLE knowledge_bases DROP COLUMN '+col);
  db.exec('ALTER TABLE knowledge_docs DROP COLUMN revision; PRAGMA user_version=3');db.close();
- db=openDb(file);assert.equal(row(db,'PRAGMA user_version').user_version,14);
+ db=openDb(file);assert.equal(row(db,'PRAGMA user_version').user_version,15);
  assert.deepEqual([row(db,'SELECT agent_enabled FROM knowledge_bases WHERE id=?',[kb]).agent_enabled,row(db,'SELECT student_visible FROM knowledge_bases WHERE id=?',[kb]).student_visible,row(db,'SELECT content FROM knowledge_docs WHERE id=?',[doc]).content],[0,0,'Unchanged original text']);
  db.exec("UPDATE knowledge_bases SET agent_enabled=1,student_visible=1,student_approved_at='unverified',student_approved_by=999; PRAGMA user_version=3");db.close();
  db=openDb(file);assert.equal(row(db,'SELECT agent_enabled FROM knowledge_bases WHERE id=?',[kb]).agent_enabled,0);assert.equal(row(db,'SELECT student_visible FROM knowledge_bases WHERE id=?',[kb]).student_visible,0);assert.equal(row(db,'SELECT content FROM knowledge_docs WHERE id=?',[doc]).content,'Unchanged original text');db.close();

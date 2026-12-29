@@ -22,6 +22,7 @@ const {listCheckpoints,createCheckpoint,previewCheckpoint,restoreCheckpoint,hasP
 const {EDUCATION_LIMITS,NATIVE_LIMITS,readBoundedSource,buildPythonLaunch,minimalPythonEnv,ManagedPythonRun}=require('./python-execution.cjs');
 const {CHAT_ARCHIVE_LIMITS,encodeCurrentMessages,currentChatState,readCurrentChat,listChatArchives,readChatArchive,startNewChat,hasPendingChatArchive,recoverChatArchive,recoverAccountChatArchives}=require('./chat-archives.cjs');
 const recovery=require('./password-recovery.cjs');
+const protection=require('./student-protection.cjs');
 
 const APP_ROOT = path.join(__dirname, '..');
 const RENDERER_DIST = path.join(APP_ROOT, 'dist');
@@ -74,6 +75,7 @@ let projectsRoot = null;
 let activeAccount=null;
 let session = { token: null, user: null, org: null };
 let sessionVerified = false;
+let studentProtection=null,studentProtectionRead=null,studentRealSelected=false;
 let sessionEpoch=0;
 let authOperation=0;
 const loginTransitions=new Set();
@@ -385,6 +387,7 @@ function restoreSession() {
 }
 function clearSession() {
   recoveryChallenge=null;
+  studentProtection=null;studentProtectionRead=null;studentRealSelected=false;
   sessionVerified = false;
   activeAccount=null;projectsRoot=null;
   sessionEpoch+=1;activeRunProject=null;activationSequence++;activationPending=null;usedRunIds.clear();
@@ -705,6 +708,40 @@ async function cloudFetch(method, apiPath, body, timeoutMs = 20000, authToken = 
   return { ok: true, status: res.status, data: parsed };
 }
 
+// The only protection route exposed by this bridge is exact self status.
+// Every sensitive native dispatch performs a fresh backend read; failures do
+// not erase an otherwise verified account or promote another paid model.
+const isStudent=()=>signedIn()&&session.user?.role==='student';
+async function refreshStudentProtection(epoch=sessionEpoch){
+  if(epoch!==sessionEpoch)return changedSession();
+  if(!isStudent()){studentProtection=null;return {ok:false,status:403,error:{code:'forbidden',message:'仅本人学生账号可查询监护授权状态。'}};}
+  if(studentProtectionRead?.epoch===epoch)return studentProtectionRead.promise;
+  const read={epoch,token:session.token};studentProtectionRead=read;
+  read.promise=(async()=>{
+    let r;
+    try{r=await cloudFetch('GET',protection.STATUS_PATH,undefined,5000,undefined,{noRedirect:true});}catch{r=null;}
+    if(epoch!==sessionEpoch||read.token!==session.token||!isStudent())return changedSession();
+    studentProtection=r?.ok?protection.normalizeStudentProtection(r.data?.data):null;
+    if(!protection.studentScopeGranted(studentProtection,'external_ai')&&studentRealSelected){
+      studentRealSelected=false;runtimeMeetingId=null;
+      // Detach the old real runtime now. A local demo remains available by
+      // explicitly selecting it, but no real preference resumes on regrant.
+      await restartRuntimePipeline({start:false}).catch(()=>{});
+    }
+    if(epoch!==sessionEpoch||read.token!==session.token||!isStudent())return changedSession();
+    return studentProtection?{ok:true,status:200,data:{data:studentProtection}}:
+      {ok:false,status:503,error:{code:'student_protection_unavailable',message:'暂无法核实监护授权状态，请刷新或联系机构管理员。'}};
+  })();
+  try{return await read.promise;}finally{if(studentProtectionRead===read)studentProtectionRead=null;}
+}
+async function requireStudentScopes(epoch,...scopes){
+  if(epoch!==sessionEpoch)throw Object.assign(new Error('登录会话已变更。'),{code:'session_changed',status:409});
+  if(!isStudent())return;
+  const r=await refreshStudentProtection(epoch);
+  if(epoch!==sessionEpoch||!isStudent())throw Object.assign(new Error('登录会话已变更。'),{code:'session_changed',status:409});
+  if(!r.ok||!scopes.every(key=>protection.studentScopeGranted(studentProtection,key)))throw protection.consentError();
+}
+
 // ---------------------------------------------------------------------------
 // Anonymous SMS password recovery. These fixed endpoints are separate from
 // authenticated cloud IPC. Capture both anonymous session and login sequence;
@@ -824,6 +861,7 @@ async function asrTranscribe(envelope={}){
     op={projectId,epoch:expectedEpoch,generation:expectedGeneration};asrOperation=op;
     if(source)await validateProjectClassroom(source,expectedEpoch,{needsQuota:true});
     asrProject(projectId,expectedEpoch,expectedGeneration);
+    await requireStudentScopes(expectedEpoch,'external_ai','media_upload');
     const binding=await readAsrBinding(projectId,expectedEpoch,expectedGeneration);
     if(!binding)throw asrError('语音转写服务尚未配置或已停用，不会回退到其他模型。','model_not_configured',503);
     if(!matchesAsrBinding(parsed.body,binding))throw asrError('语音转写模型的服务商、模型或计费绑定已变化，请刷新并重新确认。','asr_model_changed');
@@ -926,6 +964,7 @@ async function sharingRequest(operation,envelope={}){
       data={work:sharingWorkDto(work),shares:r.data.map(v=>normalizeShareDto(v,work.id,undefined,session.user)),total:r.total,page,page_size:20};
     }else if(operation==='request'){
       const body=prepareShareRequest(input,work);
+      await requireStudentScopes(expectedEpoch,'public_share');
       sharingProject(projectId,expectedEpoch,work.id);
       const r=await shareCloud('POST',SHARE_ROOT,body);
       const share=normalizeShareDto(r?.data,work.id,undefined,session.user);
@@ -937,6 +976,7 @@ async function sharingRequest(operation,envelope={}){
       if(operation==='preview')data=await readSharePreview(share,work,projectId,expectedEpoch,expectedImageHash);
       else if(operation==='issue'){
         const body=prepareShareIssue(input,share,work);
+        await requireStudentScopes(expectedEpoch,'public_share');
         sharingProject(projectId,expectedEpoch,work.id);
         // No raw link can be restored from list/detail. The server returns a
         // one-time random token path only after an explicit issue/rotation.
@@ -1050,7 +1090,7 @@ const REASONING_EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh'];
 const DEFAULT_REASONING = Object.freeze({ thinking: true, effort: 'low' });
 const REAL_PROVIDER_LABELS = Object.freeze({ deepseek: 'DeepSeek', doubao: '豆包' });
 const isRealProviderMode = (mode) => typeof mode === 'string' && Object.prototype.hasOwnProperty.call(REAL_PROVIDER_LABELS, mode);
-const realModelLabel = (cfg) => cfg?.unavailable?'kaka-code · 编程模型（不可用）':isRealProviderMode(cfg?.mode) ? `${REAL_PROVIDER_LABELS[cfg.mode]} · ${cfg.upstreamModel || cfg.id}` : 'kaka-local 本地演示模型';
+const realModelLabel = (cfg) => cfg?.unavailable?cfg.label:isRealProviderMode(cfg?.mode) ? `${REAL_PROVIDER_LABELS[cfg.mode]} · ${cfg.upstreamModel || cfg.id}` : 'kaka-local 本地演示模型';
 const LOCAL_MODEL_OPTION = Object.freeze({
   id: 'kaka-local', label: 'kaka-local · 本地离线演示', provider: 'local', demo: true,
   supportsReasoning: false, reasoningEfforts: [],
@@ -1202,9 +1242,21 @@ function markCodeSelectionRequired(){
   if(preferredModelId!==CODE_MODEL_ID||namedSelectionRequired)return;
   namedSelectionRequired=true;savePreferredModel(CODE_MODEL_ID);
 }
+function unavailableStudentConfig(id){
+  const item=cloudModelCatalog.models.find(m=>m.id===id);
+  const error=!protection.studentScopeGranted(studentProtection,'external_ai')?protection.CONSENT_MESSAGE:
+    '监护授权已确认，请主动重新选择可用的真实模型。不会自动发送本机草稿或切换收费模型。';
+  return {mode:'model-unavailable',id,label:id+'（不可用）',provider:item?.provider||null,upstreamModel:item?.upstream_model||null,supportsReasoning:false,reasoning:null,gatewayBaseUrl:null,token:null,unavailable:true,protectionRequired:true,error};
+}
 function effectiveModelConfig() {
   if(!signedIn('ai.use'))return demoModelConfig();
-  const wanted=preferredModelId||cloudModelCatalog.default_model;
+  const student=isStudent();
+  const wanted=preferredModelId||(student?LOCAL_MODEL_OPTION.id:cloudModelCatalog.default_model);
+  if(student){
+    if(wanted===LOCAL_MODEL_OPTION.id)return demoModelConfig();
+    if(!studentRealSelected||!protection.studentScopeGranted(studentProtection,'external_ai')||
+       cloudModelCatalog.source!=='cloud'||cloudModelCatalog.error||!cloudModelCatalog.models.some(m=>m.id===wanted&&!m.demo))return unavailableStudentConfig(wanted);
+  }
   let opt;
   if(wanted===CODE_MODEL_ID){
     opt=cloudModelCatalog.models.find(m=>m.named&&m.id===CODE_MODEL_ID);
@@ -1231,7 +1283,7 @@ function effectiveModelConfig() {
 }
 
 function modelDisplayMeta(cfg) {
-  if(cfg.unavailable)return {model:cfg.id,modelLabel:cfg.label,upstreamModel:cfg.upstreamModel,mode:cfg.mode,modeLabel:'编程模型暂不可用',provider:cfg.provider,demo:false,routing:'unavailable',modelUnavailable:true,modelError:cfg.error,supportsReasoning:false,reasoning:null};
+  if(cfg.unavailable)return {model:cfg.id,modelLabel:cfg.label,upstreamModel:cfg.upstreamModel,mode:cfg.mode,modeLabel:cfg.protectionRequired?'真实模型需本人重新选择':'编程模型暂不可用',provider:cfg.provider,demo:false,routing:'unavailable',modelUnavailable:true,modelError:cfg.error,supportsReasoning:false,reasoning:null};
   if (isRealProviderMode(cfg.mode)) {
     const supportsReasoning = cfg.mode === 'deepseek' && cfg.supportsReasoning === true;
     const providerLabel = REAL_PROVIDER_LABELS[cfg.mode];
@@ -1250,15 +1302,16 @@ function modelDisplayMeta(cfg) {
 
 function publicModelCatalog() {
   const c = cloudModelCatalog;
+  const studentModels=isStudent()&&!c.models.some(m=>m.id===LOCAL_MODEL_OPTION.id)?[...c.models,{...LOCAL_MODEL_OPTION}]:c.models;
   return {
-    models: c.models.filter(m=>!m.named||!c.error).map(m => ({
+    models: studentModels.filter(m=>!m.named||!c.error).map(m => ({
       id: m.id, label: m.label, provider: m.provider, demo: !!m.demo, upstream_model: m.upstream_model || null,named:m.named===true,modality:m.modality||'chat',
       supportsReasoning: m.supportsReasoning === true, reasoningEfforts: m.supportsReasoning ? [...(m.reasoningEfforts || [])] : [],
       description: m.description,
     })),
     modelCatalogMode: c.mode, modelCatalogSource: c.source, modelCatalogError: c.error || null,
     visionModel:c.error?null:c.vision_model||null,asrModel:c.error?null:c.asr_model||null,knowledgeModels:c.error?[]:c.knowledge_models||[],
-    allowDemoFallback: isRealProviderMode(c.mode) ? !!c.allow_demo_fallback : true,
+    allowDemoFallback: isStudent()||!isRealProviderMode(c.mode)||!!c.allow_demo_fallback,
     providerConfigured: !!c.provider_configured,
   };
 }
@@ -1287,6 +1340,7 @@ async function refreshCloudModelCatalog() {
     if (cloudModelCatalog.source==='cloud') cloudModelCatalog={...cloudModelCatalog,error:message};
     else cloudModelCatalog=localModelCatalog('unavailable',message);
   }
+  if(isStudent()&&preferredModelId&&preferredModelId!==LOCAL_MODEL_OPTION.id&&(cloudModelCatalog.error||cloudModelCatalog.source!=='cloud'||!cloudModelCatalog.models.some(m=>m.id===preferredModelId&&!m.demo)))studentRealSelected=false;
   if(preferredModelId===CODE_MODEL_ID&&(cloudModelCatalog.error||!cloudModelCatalog.models.some(m=>m.named&&m.id===CODE_MODEL_ID)))markCodeSelectionRequired();
   return cloudModelCatalog;
 }
@@ -1504,10 +1558,12 @@ function registerIpc() {
     const [,pythonClosed]=await Promise.all([stopped,stoppedPython]);
     if(!current()||session.token!==token||!sessionVerified)return changedSession();
     if(!pythonClosed.ok){clearSession();return {ok:false,status:409,error:{code:pythonClosed.code||'run_exit_unconfirmed',message:pythonClosed.error||'无法确认旧 Python 进程退出。'}};}
+    if(isStudent())await refreshStudentProtection(epoch);
+    if(!current())return changedSession();
     try{await applyModelRouting({forceRestart:true});}catch{/* 模型服务异常不阻止其他功能 */}
     if(!current()||session.token!==token||!sessionVerified)return changedSession();
     const selected=effectiveModelConfig();
-    return {ok:true,user:session.user,org:session.org,capabilities:session.user.capabilities,session_epoch:epoch,storage:storageSummary(),mode:selected.mode,model:selected.id,modelLabel:realModelLabel(selected)};
+    return {ok:true,user:session.user,org:session.org,capabilities:session.user.capabilities,session_epoch:epoch,storage:storageSummary(),student_protection:isStudent()?studentProtection:null,mode:selected.mode,model:selected.id,modelLabel:realModelLabel(selected)};
     }finally{loginTransitions.delete(operation);}
   });
   ipcMain.handle('auth:me', async () => {
@@ -1524,6 +1580,9 @@ function registerIpc() {
     }
     persistSession();
     if(first){preferredModelId=loadPreferredModel();reasoningPreferences=loadReasoningPreferences();}
+    if(isStudent())await refreshStudentProtection(epoch);
+    else{studentProtection=null;studentRealSelected=false;}
+    if(!current())return changedSession();
     if(first||beforeAI!==signedIn('ai.use')){
       try{await applyModelRouting({forceRestart:true});}catch{/* 模型服务异常不阻止其他功能 */}
     }else if(preferredModelId===CODE_MODEL_ID&&signedIn('ai.use')&&!projectRuns.size&&!checkpointOperation&&!engineStartOperation&&!modelSelectionOperation&&!hermesRuntime?.active&&!refreshingModels){
@@ -1535,7 +1594,7 @@ function registerIpc() {
       finally{if(epoch===sessionEpoch)refreshingModels=false;}
     }
     if(!current()||!sessionVerified)return changedSession();
-    return {ok:true,user:session.user,org:session.org,capabilities:session.user.capabilities,session_epoch:epoch,storage:storageSummary()};
+    return {ok:true,user:session.user,org:session.org,capabilities:session.user.capabilities,session_epoch:epoch,storage:storageSummary(),student_protection:isStudent()?studentProtection:null};
   });
   ipcMain.handle('auth:logout', async () => {
     const oldToken=session.token;
@@ -1557,6 +1616,11 @@ function registerIpc() {
     catch{return {ok:false,status:400,error:{code:'invalid_path',message:'接口地址不正确。'}};}
     // URL canonicalization can resolve encoded dot segments outside /api/org/.
     if(!endpoint.startsWith('/api/org/')||endpoint.split('/').some(part=>part==='.'||part==='..')||endpoint.includes('\\'))return {ok:false,status:403,error:{code:'forbidden',message:'桌面云端代理仅允许机构接口。'}};
+    if(endpoint===protection.ROOT||endpoint.startsWith(protection.ROOT+'/')){
+      if(!isStudent()||apiPath!==protection.STATUS_PATH||String(method).toUpperCase()!=='GET'||expectedEpoch!==sessionEpoch||body!==undefined||projectId!==undefined||lockId!==undefined||expectedGeneration!==undefined)
+        return {ok:false,status:403,error:{code:'forbidden',message:'桌面仅能查询当前学生本人的监护授权状态。'}};
+      return refreshStudentProtection(expectedEpoch);
+    }
     if(String(method).toUpperCase()==='POST'&&(endpoint===WORK_ROOT||/^\/api\/org\/cloud\/works\/[1-9]\d*\/(?:revisions|publish|unpublish)$/.test(endpoint)))
       return leasedCloudWrite(endpoint,body,projectId,expectedEpoch,lockId);
     // RAG answers must use the project/session-bound agent bridge, not a
@@ -1583,6 +1647,8 @@ function registerIpc() {
         if((endpoint!==VISION_PATH&&endpoint!==canonical)||(clean.meeting_id!==undefined&&clean.meeting_id!==source?.meetingId))throw Object.assign(new Error('图片请求必须使用当前项目的课堂来源。'),{status:403,code:'forbidden'});
         // Validate classroom first; if ended, no image can fall back to personal charging.
         if(source)await validateProjectClassroom(source,epoch,{needsQuota:true});
+        ensureSameSession(epoch,'ai.use','work.manage');
+        await requireStudentScopes(epoch,'external_ai','media_upload');
         ensureSameSession(epoch,'ai.use','work.manage');
         const r=await cloudFetch('GET','/api/org/ai/runtime-config',undefined,3500);
         ensureSameSession(epoch,'ai.use','work.manage');
@@ -1617,12 +1683,18 @@ function registerIpc() {
         const source=classroomSource(requireExistingProject(projectId));write=registerPendingWrite(projectId);
         if(source)await validateProjectClassroom(source,epoch,{needsQuota:true});
         ensureSameSession(epoch,'work.manage','ai.use');projectWriter(projectId,epoch,expectedGeneration);requireExistingProject(projectId);
+        await requireStudentScopes(epoch,'external_ai');
+        ensureSameSession(epoch,'work.manage','ai.use');projectWriter(projectId,epoch,expectedGeneration);
         body={...body};delete body.meeting_id;
         if(source)body.meeting_id=source.meetingId;
         return await cloudFetch(method,apiPath,body);
       }catch(e){return epoch!==sessionEpoch?changedSession():classroomFailure(e);}
       finally{if(write)pendingProjectWrites.delete(write);}
     }
+    // No generic renderer write can bypass the purpose-bound native AI
+    // gateways above. Explicit local demo remains entirely local.
+    if(isStudent()&&endpoint.startsWith('/api/org/ai/')&&String(method).toUpperCase()!=='GET')
+      return {ok:false,status:403,error:{code:'forbidden',message:'学生 AI 只能使用当前作品的专用操作。'}};
     return cloudFetch(method,apiPath,body);
   });
 
@@ -1938,6 +2010,8 @@ function registerIpc() {
     const fail=(r)=>({ok:false,code:r.error?.code||'knowledge_request_failed',error:r.error?.message||'引用问答未能完成，请稍后核对。',status:r.status,engineStatus:currentEngineStatus()});
     try{
       const input=validateKnowledgeSend({instruction,refs,confirmed,confirmedModel});
+      await requireStudentScopes(epoch,'external_ai');
+      if(!current())return stopped();
       requireProject('work.manage','ai.use','knowledge.search');
       const source=classroomSource(requireExistingProject(projectId));
       // Explicitly confirm the actual selected real provider/slot and binding;
@@ -1981,7 +2055,7 @@ function registerIpc() {
   ipcMain.handle('engine:start', async (_e, { projectId,instruction,requestId,expectedEpoch,expectedGeneration } = {}) => {
     if(expectedEpoch!=null&&expectedEpoch!==sessionEpoch)return {ok:false,code:'session_changed',error:'登录会话已变更，已停止操作。'};
     if(!signedIn('ai.use')||!signedIn('work.manage'))return aiDenied();
-    if(cloudModelCatalog.source==='unavailable'&&preferredModelId!==CODE_MODEL_ID)return {ok:false,code:'models_unavailable',error:'尚未取得云端模型权限配置，刷新模型后重试。'};
+    if(cloudModelCatalog.source==='unavailable'&&preferredModelId!==CODE_MODEL_ID&&!(isStudent()&&(!preferredModelId||preferredModelId===LOCAL_MODEL_OPTION.id)))return {ok:false,code:'models_unavailable',error:'尚未取得云端模型权限配置，刷新模型后重试。'};
     if(checkpointOperation||projectRuns.size||asrOperation||engineStartOperation||refreshingModels||modelSelectionOperation||hermesRuntime?.active)return {ok:false,code:'engine_busy',error:'阿飞正在处理上一个创作任务，请稍等。'};
     try{projectWriter(projectId,expectedEpoch,expectedGeneration);}catch(e){return {ok:false,code:e.code||'project_unavailable',error:e.message};}
     if(requestId!==undefined&&(typeof requestId!=='string'||!/^[-A-Za-z0-9._:]{1,120}$/.test(requestId)))return {ok:false,code:'request_invalid',error:'创作请求标识不合法。'};
@@ -1992,6 +2066,14 @@ function registerIpc() {
     try {
       const rid=safeProjectId(projectId),meta=requireExistingProject(rid),source=classroomSource(meta);
       const desired=source?.meetingId??null;
+      if(isStudent()&&preferredModelId&&preferredModelId!==LOCAL_MODEL_OPTION.id){
+        await requireStudentScopes(op.epoch,'external_ai');
+        if(!current())return stopped();
+        await refreshCloudModelCatalog();
+        if(!current())return stopped();
+        const cfg=effectiveModelConfig();
+        if(cfg.unavailable){if(runtimeSignature(cfg)!==appliedModelSignature)await restartRuntimePipeline({start:false});if(!current())return stopped();return {ok:false,code:'model_unavailable',error:cfg.error,status:currentEngineStatus()};}
+      }
       if(preferredModelId===CODE_MODEL_ID){
         await refreshCloudModelCatalog();
         if(!current())return stopped();
@@ -2002,7 +2084,9 @@ function registerIpc() {
           return {ok:false,code:'model_unavailable',error:cfg.error,status:currentEngineStatus()};
         }
       }
-      const real=isRealProviderMode(effectiveModelConfig().mode);
+      const config=effectiveModelConfig();
+      if(config.unavailable)return {ok:false,code:'model_unavailable',error:config.error,status:currentEngineStatus()};
+      const real=isRealProviderMode(config.mode);
       if(source)await validateProjectClassroom(source,op.epoch,{needsQuota:real});
       if(!current())return stopped();
       const changed=runtimeMeetingId!==desired;runtimeMeetingId=desired;
@@ -2030,11 +2114,12 @@ function registerIpc() {
       }
       const runtime=hermesRuntime,epoch=sessionEpoch;
       // 不接受启动中途的模型替换或错误的旧网关配置。
+      if(real&&isStudent()&&(!studentRealSelected||!protection.studentScopeGranted(studentProtection,'external_ai')))throw protection.consentError();
       if(runtimeSignature(effectiveModelConfig())!==appliedModelSignature)return {ok:false,code:'runtime_not_ready',error:'课堂网关尚未就绪，请稍候重试。'};
       const workdir=assertCleanTree(activeAccount,projectDir(rid));
       op.pipeline=pipelineGeneration;
       const context={projectId:rid,epoch:op.epoch,generation:op.generation,requestId:op.requestId};
-      const result=await runtime.submit({...context,projectPath:workdir,title:meta.title,text:instruction,shouldContinue:()=>current()&&runtime===hermesRuntime});
+      const result=await runtime.submit({...context,projectPath:workdir,title:meta.title,text:instruction,shouldContinue:()=>current()&&runtime===hermesRuntime&&(!real||!isStudent()||(studentRealSelected&&protection.studentScopeGranted(studentProtection,'external_ai')))});
       if(!current()||epoch!==sessionEpoch||runtime!==hermesRuntime){
         if(result?.taskId)runtime.interrupt(result.taskId).catch(()=>{});
         return stopped();
@@ -2042,7 +2127,7 @@ function registerIpc() {
       if(result?.ok&&typeof result.taskId==='string'&&!op.terminal&&!engineTaskBindings.has(result.taskId))
         engineTaskBindings.set(result.taskId,{...context,pipeline:op.pipeline});
       return result?.ok?{...result,...context}:result;
-    } catch(e) {return current()?{ok:false,code:e.code||'engine_error',error:e.message}:stopped();}
+    } catch(e) {return current()?{ok:false,code:e.code||'engine_error',error:e.message,status:e.status}:stopped();}
     finally{if(engineStartOperation===op)engineStartOperation=null;}
   });
   ipcMain.handle('engine:cancel', async (_e,{taskId,requestId,expectedEpoch,projectId,expectedGeneration}={})=>{
@@ -2086,25 +2171,28 @@ function registerIpc() {
       if(epoch!==sessionEpoch)return changedSession();
       if(!signedIn('ai.use'))return aiDenied();
       if(engineStartOperation||hermesRuntime?.active)return {ok:false,code:'engine_busy',error:'请先停止正在进行的创作。'};
-      if(cloudModelCatalog.source==='unavailable')return {ok:false,code:'models_unavailable',error:'无法确认云端模型权限配置，请稍后重试。'};
-      const option = cloudModelCatalog.models.find(m => m.id === modelId);
+      const student=isStudent();
+      if(student&&modelId!==LOCAL_MODEL_OPTION.id){await requireStudentScopes(epoch,'external_ai');if(epoch!==sessionEpoch)return changedSession();}
+      if(cloudModelCatalog.source==='unavailable'&&!(student&&modelId===LOCAL_MODEL_OPTION.id))return {ok:false,code:'models_unavailable',error:'无法确认云端模型权限配置，请稍后重试。'};
+      const option = student&&modelId===LOCAL_MODEL_OPTION.id?LOCAL_MODEL_OPTION:cloudModelCatalog.models.find(m => m.id === modelId);
       if (!option||modelId===CODE_MODEL_ID&&cloudModelCatalog.error) {
         if(preferredModelId===CODE_MODEL_ID&&effectiveModelConfig().unavailable&&runtimeSignature(effectiveModelConfig())!==appliedModelSignature)await restartRuntimePipeline();
         if(epoch!==sessionEpoch)return changedSession();
         return {ok:false,code:'model_unavailable',error:'这个模型当前不可用，请刷新模型列表或检查管理后台配置。',status:currentEngineStatus()};
       }
-      if (option.demo && isRealProviderMode(cloudModelCatalog.mode) && !cloudModelCatalog.allow_demo_fallback) return { ok: false, code: 'demo_disabled', error: `平台管理员未开放离线演示模型，请选择 ${REAL_PROVIDER_LABELS[cloudModelCatalog.mode]} 模型。` };
-      const previous=preferredModelId,previousRequired=namedSelectionRequired;
+      if (!student && option.demo && isRealProviderMode(cloudModelCatalog.mode) && !cloudModelCatalog.allow_demo_fallback) return { ok: false, code: 'demo_disabled', error: `平台管理员未开放离线演示模型，请选择 ${REAL_PROVIDER_LABELS[cloudModelCatalog.mode]} 模型。` };
+      const previous=preferredModelId,previousRequired=namedSelectionRequired,previousStudentSelected=studentRealSelected;
+      if(student)studentRealSelected=!option.demo;
       runtimeMeetingId=null;
       preferredModelId=modelId;namedSelectionRequired=false;
       savePreferredModel(modelId);
       try { await applyModelRouting({ forceRestart: true }); }
-      catch (e) { if(epoch!==sessionEpoch)return changedSession(); preferredModelId=previous;namedSelectionRequired=previousRequired;savePreferredModel(previous); return { ok: false, error: String(e?.message || e) }; }
+      catch (e) { if(epoch!==sessionEpoch)return changedSession(); preferredModelId=previous;namedSelectionRequired=previousRequired;studentRealSelected=previousStudentSelected&&protection.studentScopeGranted(studentProtection,'external_ai');savePreferredModel(previous); return { ok: false, error: String(e?.message || e) }; }
       if(epoch!==sessionEpoch)return changedSession();
       const cfg = effectiveModelConfig();
       if(cfg.unavailable)return {ok:false,code:'model_unavailable',error:cfg.error,status:currentEngineStatus()};
       return { ok: true, model: cfg.id, mode: cfg.mode, modelLabel: realModelLabel(cfg) };
-    } catch (e) { return { ok: false, error: String(e?.message || e) }; }
+    } catch (e) { return { ok: false, code:e.code,status:e.status,error: String(e?.message || e) }; }
     finally{if(modelSelectionOperation===selection)modelSelectionOperation=null;}
   });
   ipcMain.handle('engine:set-reasoning', async (_e, { thinking, effort } = {}) => {

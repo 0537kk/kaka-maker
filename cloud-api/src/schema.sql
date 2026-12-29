@@ -490,3 +490,77 @@ BEGIN
  UPDATE guardian_notices SET status='cancelled',cancelled_ms=MAX(created_ms,NEW.revoked_ms)
  WHERE org_id=NEW.org_id AND link_id=NEW.id AND status='unread';
 END;
+
+-- v15 all student accounts are protected, independent offline-verified scopes.
+-- No age, identity document, guardian name, contact or supporting material.
+CREATE TABLE IF NOT EXISTS student_safety_consents (
+ org_id INTEGER NOT NULL,student_id INTEGER NOT NULL,scope TEXT NOT NULL CHECK(scope IN ('external_ai','media_upload','public_share')),
+ status TEXT NOT NULL CHECK(status IN ('granted','revoked','expired')),revision INTEGER NOT NULL CHECK(revision>=1),
+ verified_by INTEGER,verified_ms INTEGER,expires_ms INTEGER,revoked_by INTEGER,revoked_ms INTEGER,updated_ms INTEGER NOT NULL,
+ PRIMARY KEY(org_id,student_id,scope),
+ CHECK((verified_by IS NULL AND verified_ms IS NULL AND expires_ms IS NULL) OR (verified_by IS NOT NULL AND verified_ms IS NOT NULL AND expires_ms=verified_ms+31536000000)),
+ CHECK((status='granted' AND verified_ms IS NOT NULL AND revoked_ms IS NULL AND revoked_by IS NULL)
+ OR (status='expired' AND verified_ms IS NOT NULL AND revoked_ms IS NULL AND revoked_by IS NULL)
+ OR (status='revoked' AND revoked_ms IS NOT NULL))
+);
+CREATE INDEX IF NOT EXISTS idx_student_safety_student ON student_safety_consents(student_id,status,scope);
+CREATE TABLE IF NOT EXISTS student_safety_consent_events (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,org_id INTEGER NOT NULL,student_id INTEGER NOT NULL,
+ scope TEXT NOT NULL CHECK(scope IN ('external_ai','media_upload','public_share')),
+ action TEXT NOT NULL CHECK(action IN ('grant','renew','revoke','expire','identity_revoked')),
+ status TEXT NOT NULL CHECK(status IN ('granted','revoked','expired')),actor_id INTEGER,occurred_ms INTEGER NOT NULL,revision INTEGER NOT NULL,
+ UNIQUE(org_id,student_id,scope,revision)
+);
+CREATE TRIGGER IF NOT EXISTS safety_event_no_update BEFORE UPDATE ON student_safety_consent_events
+BEGIN SELECT RAISE(ABORT,'student safety evidence is immutable'); END;
+CREATE TRIGGER IF NOT EXISTS safety_event_no_delete BEFORE DELETE ON student_safety_consent_events
+BEGIN SELECT RAISE(ABORT,'student safety evidence is retained'); END;
+CREATE TRIGGER IF NOT EXISTS safety_event_no_replace BEFORE INSERT ON student_safety_consent_events
+WHEN EXISTS(SELECT 1 FROM student_safety_consent_events WHERE id=NEW.id OR (org_id=NEW.org_id AND student_id=NEW.student_id AND scope=NEW.scope AND revision=NEW.revision))
+BEGIN SELECT RAISE(ABORT,'student safety evidence conflict'); END;
+CREATE TRIGGER IF NOT EXISTS safety_consent_identity_immutable BEFORE UPDATE ON student_safety_consents
+WHEN NEW.org_id IS NOT OLD.org_id OR NEW.student_id IS NOT OLD.student_id OR NEW.scope IS NOT OLD.scope OR NEW.revision<=OLD.revision
+BEGIN SELECT RAISE(ABORT,'student safety consent revision conflict'); END;
+-- Public links never survive consent retirement or a newly recorded public
+-- verification. Source works and earlier review evidence remain unchanged.
+CREATE TRIGGER IF NOT EXISTS safety_public_share_retire_update AFTER UPDATE ON student_safety_consents
+WHEN NEW.scope='public_share'
+BEGIN UPDATE public_work_shares SET status='revoked',token_digest=NULL,revoked_at=datetime('now'),revoked_by=NEW.revoked_by,revocation_reason='学生公开分享监护许可已变更，须重新申请',revision=revision+1
+ WHERE org_id=NEW.org_id AND owner_id=NEW.student_id AND owner_role='student' AND status IN ('pending','approved'); END;
+CREATE TRIGGER IF NOT EXISTS safety_public_share_retire_insert AFTER INSERT ON student_safety_consents
+WHEN NEW.scope='public_share'
+BEGIN UPDATE public_work_shares SET status='revoked',token_digest=NULL,revoked_at=datetime('now'),revoked_by=NEW.revoked_by,revocation_reason='学生公开分享监护许可需独立审核',revision=revision+1
+ WHERE org_id=NEW.org_id AND owner_id=NEW.student_id AND owner_role='student' AND status IN ('pending','approved'); END;
+CREATE TRIGGER IF NOT EXISTS safety_revoke_student_change AFTER UPDATE OF status,role,org_id ON users WHEN NEW.status IS NOT OLD.status OR NEW.role IS NOT OLD.role OR NEW.org_id IS NOT OLD.org_id
+BEGIN
+ INSERT INTO student_safety_consent_events(org_id,student_id,scope,action,status,actor_id,occurred_ms,revision)
+ SELECT org_id,student_id,scope,'identity_revoked','revoked',NULL,MAX(updated_ms,CAST(strftime('%s','now') AS INTEGER)*1000),revision+1 FROM student_safety_consents WHERE student_id=OLD.id AND status='granted';
+ UPDATE student_safety_consents SET status='revoked',revoked_by=NULL,revoked_ms=MAX(updated_ms,CAST(strftime('%s','now') AS INTEGER)*1000),updated_ms=MAX(updated_ms,CAST(strftime('%s','now') AS INTEGER)*1000),revision=revision+1 WHERE student_id=OLD.id AND status='granted';
+END;
+CREATE TRIGGER IF NOT EXISTS safety_revoke_student_delete AFTER DELETE ON users
+BEGIN
+ INSERT INTO student_safety_consent_events(org_id,student_id,scope,action,status,actor_id,occurred_ms,revision)
+ SELECT org_id,student_id,scope,'identity_revoked','revoked',NULL,MAX(updated_ms,CAST(strftime('%s','now') AS INTEGER)*1000),revision+1 FROM student_safety_consents WHERE student_id=OLD.id AND status='granted';
+ UPDATE student_safety_consents SET status='revoked',revoked_by=NULL,revoked_ms=MAX(updated_ms,CAST(strftime('%s','now') AS INTEGER)*1000),updated_ms=MAX(updated_ms,CAST(strftime('%s','now') AS INTEGER)*1000),revision=revision+1 WHERE student_id=OLD.id AND status='granted';
+END;
+CREATE TRIGGER IF NOT EXISTS safety_revoke_org_change AFTER UPDATE OF status ON orgs WHEN NEW.status IS NOT OLD.status
+BEGIN
+ INSERT INTO student_safety_consent_events(org_id,student_id,scope,action,status,actor_id,occurred_ms,revision)
+ SELECT org_id,student_id,scope,'identity_revoked','revoked',NULL,MAX(updated_ms,CAST(strftime('%s','now') AS INTEGER)*1000),revision+1 FROM student_safety_consents WHERE org_id=OLD.id AND status='granted';
+ UPDATE student_safety_consents SET status='revoked',revoked_by=NULL,revoked_ms=MAX(updated_ms,CAST(strftime('%s','now') AS INTEGER)*1000),updated_ms=MAX(updated_ms,CAST(strftime('%s','now') AS INTEGER)*1000),revision=revision+1 WHERE org_id=OLD.id AND status='granted';
+END;
+CREATE TRIGGER IF NOT EXISTS safety_revoke_org_delete AFTER DELETE ON orgs
+BEGIN
+ INSERT INTO student_safety_consent_events(org_id,student_id,scope,action,status,actor_id,occurred_ms,revision)
+ SELECT org_id,student_id,scope,'identity_revoked','revoked',NULL,MAX(updated_ms,CAST(strftime('%s','now') AS INTEGER)*1000),revision+1 FROM student_safety_consents WHERE org_id=OLD.id AND status='granted';
+ UPDATE student_safety_consents SET status='revoked',revoked_by=NULL,revoked_ms=MAX(updated_ms,CAST(strftime('%s','now') AS INTEGER)*1000),updated_ms=MAX(updated_ms,CAST(strftime('%s','now') AS INTEGER)*1000),revision=revision+1 WHERE org_id=OLD.id AND status='granted';
+END;
+
+-- SQLite REPLACE deletes implicitly when recursive triggers are disabled.
+-- Never erase/replace the current decision row; its history is independently
+-- immutable and its latest evidence revision must still match at runtime.
+CREATE TRIGGER IF NOT EXISTS safety_consent_no_replace BEFORE INSERT ON student_safety_consents
+WHEN EXISTS(SELECT 1 FROM student_safety_consents WHERE org_id=NEW.org_id AND student_id=NEW.student_id AND scope=NEW.scope)
+BEGIN SELECT RAISE(ABORT,'student safety consent history conflict'); END;
+CREATE TRIGGER IF NOT EXISTS safety_consent_no_delete BEFORE DELETE ON student_safety_consents
+BEGIN SELECT RAISE(ABORT,'student safety consent retained'); END;
