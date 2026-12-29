@@ -399,7 +399,7 @@ export default async function aiRoutes(app, { db }) {
     if(!rt.active)throw new HttpError(503,'图像理解入口尚未配置或已停用，请联系平台管理员','model_not_configured');
     if(b.expected_provider!==rt.provider||b.expected_upstream_model!==rt.upstreamModel||b.expected_binding_version!==rt.bindingVersion)
       throw new HttpError(409,'视觉模型或共享连接已变更，请重新确认后再发送图片','vision_model_changed');
-    assertStudentAiRequest(db,req,{media:true});
+    assertStudentAiRequest(db,req,{media:true,text:b.question});
     const image=validateVisionImage(b.image_data_uri);
     const question=b.question.trim(),modelRow=rt.modelRow,outputLimit=1024;
     // Different providers tokenize images differently. Reserve a conservative
@@ -408,7 +408,7 @@ export default async function aiRoutes(app, { db }) {
     const maxCost=Math.max(1,Math.ceil((estimatedInput/1000)*Number(modelRow.input_price)+(outputLimit/1000)*Number(modelRow.output_price)));
     const release=reserve(req,orgId,meeting,maxCost);
     try{
-      assertStudentAiRequest(db,req,{media:true});
+      assertStudentAiRequest(db,req,{media:true,text:b.question});
       let upstream;
       try{
         upstream=await fetch(upstreamUrl(rt.baseUrl),{method:'POST',redirect:'error',

@@ -8,6 +8,8 @@ import {
 } from 'lucide-react';
 import { AuthContext, api, auth } from './api.js';
 import { canAccessRoute, filteredNav, firstAllowedRoute, normalizeSessionUser } from './permissions.js';
+import {guardianSecureTransport} from './pages/guardian-policy.js';
+import {OrgSafetyReports,AdminSafetyReports,SafetyReportSecureRequired} from './pages/SafetyReportsPage.jsx';
 import {OrgStudentProtection} from './pages/StudentProtectionPage.jsx';
 import {AdminWechatNotify} from './pages/GuardianNoticePage.jsx';
 import {OrgGuardianLinks,GuardianPortal,AdminGuardianSummary} from './pages/GuardianPages.jsx';
@@ -44,6 +46,7 @@ const NAV_ORG = [
       { to: '/org/accounts', label: '账号管理', icon: UserCog },
       { to: '/org/guardian-links', label: '家长学习摘要授权', icon: ShieldCheck },
       { to: '/org/student-protection', label: '学生保护许可', icon: ShieldCheck },
+      { to: '/org/safety-reports', label: '安全反馈处理', icon: ShieldCheck },
       { to: '/org/courses', label: '课程中心', icon: BookOpen, end: false },
       { to: '/org/assignments', label: '作业监督', icon: ClipboardCheck },
       { to: '/org/knowledge-bases', label: '知识库', icon: Library },
@@ -124,6 +127,7 @@ const NAV_ADMIN = [
     items: [
       { to: '/admin/login-logs', label: '登录日志', icon: ScrollText },
       { to: '/admin/permission-audit-logs', label: '权限审计日志', icon: ShieldCheck },
+      { to: '/admin/safety-reports', label: '安全反馈全局统计', icon: ShieldCheck },
       { to: '/admin/mp-visitors', label: '历史访客登记', icon: Smartphone },
       { to: '/admin/wechat-mini', label: '微信通道状态', icon: Globe2 },
       { to: '/admin/region-watch', label: '区域预警', icon: AlertTriangle },
@@ -218,7 +222,10 @@ import { Outlet } from 'react-router-dom';
 export default function App() {
   const location=useLocation();
   // Parent/guardian entry never mounts the administrator authentication provider.
-  if(location.pathname.replace(/\/+$/,'')==='/guardian')return <GuardianPortal/>;
+  const sensitivePath=location.pathname.replace(/\/+$/,'');
+  if(sensitivePath==='/guardian')return <GuardianPortal/>;
+  // Do not mount regular bearer-backed auth for a direct sensitive-report entry over remote HTTP.
+  if(['/org/safety-reports','/admin/safety-reports'].includes(sensitivePath)&&!guardianSecureTransport(window.location,window.isSecureContext))return <SafetyReportSecureRequired/>;
   return (
     <ToastProvider>
       <ConfirmProvider>
@@ -231,6 +238,7 @@ export default function App() {
               <Route path="accounts" element={<OrgAccounts />} />
               <Route path="guardian-links" element={<OrgGuardianLinks />} />
               <Route path="student-protection" element={<OrgStudentProtection />} />
+              <Route path="safety-reports" element={<OrgSafetyReports />} />
               <Route path="assignments" element={<OrgAssignmentOverview />} />
               <Route path="knowledge-bases" element={<OrgKnowledge />} />
               <Route path="teaching-tools" element={<OrgTeachingTools />} />
@@ -260,6 +268,7 @@ export default function App() {
               <Route index element={<SuperDashboard />} />
               <Route path="orgs" element={<SuperOrgs />} />
               <Route path="guardian-links" element={<AdminGuardianSummary />} />
+              <Route path="safety-reports" element={<AdminSafetyReports />} />
               <Route path="orgs/:id" element={<SuperOrgDetail />} />
               <Route path="org-region-accounts" element={<SuperOrgRegionAccounts />} />
               <Route path="users" element={<SuperUsers />} />

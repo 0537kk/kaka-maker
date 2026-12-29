@@ -101,6 +101,10 @@ test('answer is one-shot no-tool with current refs and pinned actual model, stri
  await f.call(f.admin,'POST',protection,{scope:'external_ai',granted:false,confirm:true});
  const blocked=await f.call(f.student,'POST',strict,body,403);assert.equal(blocked.error.code,'student_consent_required');assert.equal(calls,0);assert.equal(row(f.db,'SELECT COUNT(*) n FROM usage_records').n,0);
  grantSyntheticStudentConsents(f.db,[f.student],['external_ai']);
+ const risk=await f.call(f.student,'POST',strict,{...body,question:'Contact learner@example.invalid'},422);assert.equal(risk.error.code,'student_content_protected');assert.equal(calls,0);assert.equal(row(f.db,'SELECT COUNT(*) n FROM usage_records').n,0);
+ const sensitive=await f.make(f.admin,O,f.a,'Approved synthetic test','木星设计例子 contact learner@example.invalid',{studentVisible:true});
+ const sensitiveRef=(await f.call(f.student,'POST',query,{query:'木星设计例子'})).data.results.find(x=>x.doc_id===sensitive.doc.id).ref;
+ const refRisk=await f.call(f.student,'POST',strict,{...body,references:[sensitiveRef]},422);assert.equal(refRisk.error.code,'student_content_protected');assert.equal(calls,0);assert.equal(row(f.db,'SELECT COUNT(*) n FROM usage_records').n,0);
  await f.call(f.student,'POST',strict,{...body,tools:[{type:'function'}]},400);
  await f.call(f.student,'POST',strict,{...body,expected_binding_version:'0'.repeat(64)},409);
  const r=(await f.call(f.student,'POST',strict,body)).data;assert.equal(r.text,'The lesson is creative.');assert.equal(r.references[0].ref.content_hash,ref.content_hash);assert.equal(calls,1);
@@ -126,7 +130,7 @@ test('v3 migration preserves real old documents, gives them default-off permissi
  db.exec('DROP INDEX IF EXISTS idx_knowledge_scope; DROP INDEX IF EXISTS idx_knowledge_docs_kb;');
  for(const col of ['agent_enabled','student_visible','student_approved_at','student_approved_by','revision'])db.exec('ALTER TABLE knowledge_bases DROP COLUMN '+col);
  db.exec('ALTER TABLE knowledge_docs DROP COLUMN revision; PRAGMA user_version=3');db.close();
- db=openDb(file);assert.equal(row(db,'PRAGMA user_version').user_version,15);
+ db=openDb(file);assert.equal(row(db,'PRAGMA user_version').user_version,16);
  assert.deepEqual([row(db,'SELECT agent_enabled FROM knowledge_bases WHERE id=?',[kb]).agent_enabled,row(db,'SELECT student_visible FROM knowledge_bases WHERE id=?',[kb]).student_visible,row(db,'SELECT content FROM knowledge_docs WHERE id=?',[doc]).content],[0,0,'Unchanged original text']);
  db.exec("UPDATE knowledge_bases SET agent_enabled=1,student_visible=1,student_approved_at='unverified',student_approved_by=999; PRAGMA user_version=3");db.close();
  db=openDb(file);assert.equal(row(db,'SELECT agent_enabled FROM knowledge_bases WHERE id=?',[kb]).agent_enabled,0);assert.equal(row(db,'SELECT student_visible FROM knowledge_bases WHERE id=?',[kb]).student_visible,0);assert.equal(row(db,'SELECT content FROM knowledge_docs WHERE id=?',[doc]).content,'Unchanged original text');db.close();

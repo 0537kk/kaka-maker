@@ -173,5 +173,6 @@ test('student vision needs independent media and external consent before provide
  await f.call(actor,'POST',P,{scope:'external_ai',granted:false,confirm:true});
  const e2=await f.call(f.peer,'POST',URL,req,403);assert.equal(e2.error.code,'student_consent_required');assert.equal(f.requests.length,0);
  grantSyntheticStudentConsents(f.db,[f.peer],['external_ai']);
+ const privacy=await f.call(f.peer,'POST',URL,{...req,question:'请将图片发送到 learner@example.invalid'},422);assert.equal(privacy.error.code,'student_content_protected');assert.equal(f.requests.length,0);assert.equal(row(f.db,'SELECT COUNT(*) n FROM usage_records').n,0);
  await f.call(f.peer,'POST',URL,req);assert.equal(f.requests.length,1);
 });

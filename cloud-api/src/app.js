@@ -23,6 +23,7 @@ import { registerContractRoutes } from './routes/contracts.js';
 import { registerGuardianRoutes,guardianSecureRequest } from './routes/guardians.js';
 import { registerGuardianNoticeRoutes } from './routes/guardian-notices.js';
 import { registerStudentProtectionRoutes } from './routes/student-protection.js';
+import { registerSafetyReportRoutes } from './routes/safety-reports.js';
 import { registerCourseRoutes } from './routes/courses.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -94,6 +95,7 @@ export async function buildApp({ db, cloudDir = CLOUD_DIR, logger = false, payme
     await registerGuardianRoutes(instance,{db:database});
     await registerGuardianNoticeRoutes(instance,{db:database});
     await registerStudentProtectionRoutes(instance,{db:database});
+    await registerSafetyReportRoutes(instance,{db:database});
     await worksRoutes(instance, { db: database, cloudDir });
     await assignmentRoutes(instance, { db: database, cloudDir });
     await knowledgeRoutes(instance,{db:database});

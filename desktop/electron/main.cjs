@@ -23,6 +23,7 @@ const {EDUCATION_LIMITS,NATIVE_LIMITS,readBoundedSource,buildPythonLaunch,minima
 const {CHAT_ARCHIVE_LIMITS,encodeCurrentMessages,currentChatState,readCurrentChat,listChatArchives,readChatArchive,startNewChat,hasPendingChatArchive,recoverChatArchive,recoverAccountChatArchives}=require('./chat-archives.cjs');
 const recovery=require('./password-recovery.cjs');
 const protection=require('./student-protection.cjs');
+const safetyReport=require('./safety-report-policy.cjs');
 
 const APP_ROOT = path.join(__dirname, '..');
 const RENDERER_DIST = path.join(APP_ROOT, 'dist');
@@ -1616,6 +1617,19 @@ function registerIpc() {
     catch{return {ok:false,status:400,error:{code:'invalid_path',message:'接口地址不正确。'}};}
     // URL canonicalization can resolve encoded dot segments outside /api/org/.
     if(!endpoint.startsWith('/api/org/')||endpoint.split('/').some(part=>part==='.'||part==='..')||endpoint.includes('\\'))return {ok:false,status:403,error:{code:'forbidden',message:'桌面云端代理仅允许机构接口。'}};
+    if(endpoint===safetyReport.ROOT||endpoint.startsWith(safetyReport.ROOT+'/')){
+      try{
+        const fixed=safetyReport.prepare({apiPath,method:String(method).toUpperCase(),body,role:session.user?.role,can:signedIn,epoch:sessionEpoch,expectedEpoch,projectId,lockId,expectedGeneration});
+        // Do not transmit a sensitive report or its bearer to a remote
+        // clear-text API. Only the isolated loopback development exception.
+        if(!recovery.transport(API_BASE,app.isPackaged,process.env.NODE_ENV).safe)
+          return {ok:false,status:403,error:{code:'safety_https_required',message:'安全反馈必须使用 HTTPS 云端服务，请联系机构管理员配置安全连接。'}};
+        const epoch=sessionEpoch,handoff=session.user?.role==='student'&&!signedIn('class.read');
+        const result=await cloudFetch(fixed.method,fixed.path,fixed.body,20000,undefined,{noRedirect:true});
+        if(epoch!==sessionEpoch)return changedSession();
+        return handoff?safetyReport.handoffReceipt(result):result;
+      }catch(e){return {ok:false,status:e.status||400,error:{code:e.code||'invalid_safety_report',message:e.message||'安全反馈操作未完成。'}};}
+    }
     if(endpoint===protection.ROOT||endpoint.startsWith(protection.ROOT+'/')){
       if(!isStudent()||apiPath!==protection.STATUS_PATH||String(method).toUpperCase()!=='GET'||expectedEpoch!==sessionEpoch||body!==undefined||projectId!==undefined||lockId!==undefined||expectedGeneration!==undefined)
         return {ok:false,status:403,error:{code:'forbidden',message:'桌面仅能查询当前学生本人的监护授权状态。'}};

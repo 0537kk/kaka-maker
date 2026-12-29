@@ -61,7 +61,7 @@ function migrateRbac(db) {
   db.exec('BEGIN IMMEDIATE');
   try {
     const version = Number(db.prepare('PRAGMA user_version').get().user_version);
-    if (version > 15) throw new Error('数据库版本超出当前服务端支持范围');
+    if (version > 16) throw new Error('数据库版本超出当前服务端支持范围');
     db.exec(fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8'));
     if (version === 0) {
       const columns = new Set(db.prepare('PRAGMA table_info(handoffs)').all().map(c => c.name));
@@ -220,6 +220,14 @@ function migrateRbac(db) {
       }
       db.exec("UPDATE public_work_shares SET status='revoked',token_digest=NULL,revoked_at=datetime('now'),revocation_reason='学生公开分享须重新核实监护许可',revision=revision+1 WHERE owner_role='student' AND status IN ('pending','approved')");
       db.exec('PRAGMA user_version = 15');
+    }
+    if(version<16){
+      // No report history or child sharing permission can be inferred from
+      // legacy learning data. An unexplained partial import fails closed.
+      for(const t of ['safety_reports','safety_report_actions']){
+        if(Number(db.prepare("SELECT COUNT(*) AS n FROM "+t).get().n)>0)throw new Error('学生安全报告迁移发现未验证历史，请先人工核对备份：'+t);
+      }
+      db.exec('PRAGMA user_version = 16');
     }
     db.exec('COMMIT');
   } catch (err) {

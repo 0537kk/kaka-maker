@@ -2,6 +2,7 @@
 // No evidence documents, guardian identity, age or free-text personal data.
 import {row,rows,run,tx,insertRow} from './db.js';
 import {HttpError} from './crud.js';
+import {assertStudentContentSafe} from './student-content-safety.js';
 import {auditAction,identityError,hasPermission} from './permissions.js';
 import {verifyGuardianOrgAdmin,guardianStudentLabel} from './guardian-accounts.js';
 
@@ -152,6 +153,7 @@ export function assertStudentAiRequest(db,req,{media=false,text,hermesBody}={}){
   const flags=hermesBody?hermesFlags(hermesBody):outboundTextFlags(text);
   if(media||flags.media)assertStudentConsent(db,a.org_id,a.id,'media_upload');
   if(flags.raw)throw err(403,'学生的图片、音频和文件不能通过普通对话直接上传，请使用专用、逐次确认的图片理解或语音转写入口','student_media_gateway_required');
+  assertStudentContentSafe(hermesBody??text);
  };
  // Both independent permissions and current tenant/role are checked against
  // one SQLite snapshot. Do not hold the transaction across external I/O.

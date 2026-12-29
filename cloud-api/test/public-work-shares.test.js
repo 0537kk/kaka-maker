@@ -113,7 +113,7 @@ test('v5 upgrade adds closed-default public-share storage without changing an ex
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'academy-share-migrate-')),file=path.join(dir,'old.sqlite');t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
  let db=openDb(file),org=insertRow(db,'orgs',{name:'Legacy organization'}),uid=insertRow(db,'users',{org_id:org,role:'student',name:'Legacy owner',phone:'13912345678',password_hash:'fixture',status:'active'}),work=insertRow(db,'works',{org_id:org,user_id:uid,title:'Existing private work'});
  db.exec('DROP TABLE public_work_shares; PRAGMA user_version=5');db.close();
- db=openDb(file);assert.equal(row(db,'PRAGMA user_version').user_version,15);assert.equal(row(db,'SELECT title FROM works WHERE id=?',[work]).title,'Existing private work');assert.equal(row(db,'SELECT COUNT(*) n FROM public_work_shares').n,0);db.close();
+ db=openDb(file);assert.equal(row(db,'PRAGMA user_version').user_version,16);assert.equal(row(db,'SELECT title FROM works WHERE id=?',[work]).title,'Existing private work');assert.equal(row(db,'SELECT COUNT(*) n FROM public_work_shares').n,0);db.close();
 });
 test('public share path does not enter application request logs even with logger enabled',async t=>{
  const {Writable}=await import('node:stream');let output='';

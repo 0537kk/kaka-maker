@@ -107,7 +107,7 @@ test('daily org quota counts all notices, idempotency persists even after cancel
 test('v13 migration leaves prior unverified notify settings unchanged, no inferred guardian opt-in',async t=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'notices-migrate-')),file=path.join(dir,'x.sqlite');t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
  let db=openDb(file);const org=insertRow(db,'orgs',{name:'Old',code:'OLDN'});insertRow(db,'org_notify_settings',{org_id:org,master_enabled:1,bound:1,schedule_time:'19:00'});db.exec('PRAGMA user_version=13');db.close();db=openDb(file);
- assert.equal(row(db,'PRAGMA user_version').user_version,15);assert.equal(row(db,'SELECT bound FROM org_notify_settings WHERE org_id=?',[org]).bound,1);
+ assert.equal(row(db,'PRAGMA user_version').user_version,16);assert.equal(row(db,'SELECT bound FROM org_notify_settings WHERE org_id=?',[org]).bound,1);
  for(const table of ['guardian_notice_org_settings','guardian_notice_preferences','guardian_notices'])assert.equal(row(db,'SELECT COUNT(*) n FROM '+table).n,0);
  db.close();
 });

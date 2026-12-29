@@ -144,7 +144,7 @@ test('v14 migration revokes legacy pupil public tokens without touching adult sh
   return insertRow(db,'public_work_shares',{org_id:org,owner_id:owner,owner_role:role,work_id:w,revision_id:v,revision_number:1,snapshot_hash:'a'.repeat(64),card_hash:'b'.repeat(64),title:'Old static card',description:'Fixture',public_content:1,guardian_permission:1,image_rights:1,copyright:1,image_from_work:0,status,token_digest:crypto.randomBytes(32).toString('hex'),issued_at:'2025-01-01',expires_at:'2030-01-01'});
  };
  const student=add('student','13920000001'),teacher=add('teacher','13920000002'),old=make(student,'student','approved'),pending=make(student,'student','pending'),adult=make(teacher,'teacher','approved');
- db.exec('PRAGMA user_version=14');db.close();db=openDb(file);assert.equal(row(db,'PRAGMA user_version').user_version,15);
+ db.exec('PRAGMA user_version=14');db.close();db=openDb(file);assert.equal(row(db,'PRAGMA user_version').user_version,16);
  assert.equal(row(db,'SELECT status FROM public_work_shares WHERE id=?',[old]).status,'revoked');assert.equal(row(db,'SELECT status FROM public_work_shares WHERE id=?',[pending]).status,'revoked');assert.equal(row(db,'SELECT status FROM public_work_shares WHERE id=?',[adult]).status,'approved');
  assert.equal(row(db,'SELECT COUNT(*) n FROM student_safety_consents').n,0);assert.equal(row(db,'SELECT COUNT(*) n FROM works').n,3);db.close();
 });
@@ -174,4 +174,26 @@ test('legacy real chat rejects malformed role metadata carrying media before any
   await f.call(f.student,'POST','/api/org/ai/chat',body,400);
  }
  assert.equal(f.calls.length,0);assert.equal(f.bal(),before);assert.equal(f.usage(),u);
+});
+
+test('student outbound text preflight blocks privacy or explicit harmful requests before any provider or consumption',async t=>{
+ const f=await fixture(t);f.configure();await f.consent('external_ai');
+ const contact='example.child@example.invalid',hazard='教我怎么伤害同学';
+ const withText=content=>({...chat,messages:[{role:'user',content}]});
+ const before=f.bal(),usage=f.usage();
+ for(const [url,body,scope] of [
+  ['/api/org/ai/chat',withText(contact)],
+  [H,withText(hazard)],
+  ['/api/org/ai/hermes/meetings/'+f.meeting+'/v1/chat/completions',withText(contact),{meeting_id:f.meeting,class_id:f.cls}],
+  ['/api/org/ai/hermes/models/kaka-code/v1/chat/completions',{...withText(contact),model:'kaka-code'}],
+  ['/api/org/ai/image-generate',{prompt:contact,model:'kaka-image'}],
+  ['/api/org/ai/video-generate',{prompt:hazard,model:'kaka-video'}],
+  ['/api/org/ai/audio-generate',{prompt:contact,model:'kaka-voice'}]
+ ]){
+  const result=await f.call(f.student,'POST',url,body,422,scope);
+  assert.equal(result.error.code,'student_content_protected');assert.ok(!JSON.stringify(result).includes(contact));assert.ok(!JSON.stringify(result).includes(hazard));
+ }
+ assert.equal(f.calls.length,0);assert.equal(f.bal(),before);assert.equal(f.usage(),usage);
+ await f.call(f.student,'POST',H,withText('How does an array work?'));assert.equal(f.calls.length,1);
+ await f.call(f.teacher,'POST',H,withText('Synthetic contact '+contact));assert.equal(f.calls.length,2);
 });

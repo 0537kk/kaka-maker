@@ -564,3 +564,94 @@ WHEN EXISTS(SELECT 1 FROM student_safety_consents WHERE org_id=NEW.org_id AND st
 BEGIN SELECT RAISE(ABORT,'student safety consent history conflict'); END;
 CREATE TRIGGER IF NOT EXISTS safety_consent_no_delete BEFORE DELETE ON student_safety_consents
 BEGIN SELECT RAISE(ABORT,'student safety consent retained'); END;
+
+-- v16 private in-app student safety reports. No attachment, delivery address
+-- or external communication. Original submission and response history retained.
+CREATE TABLE IF NOT EXISTS safety_reports (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,org_id INTEGER NOT NULL,student_id INTEGER NOT NULL,student_name TEXT NOT NULL,
+ request_digest TEXT NOT NULL,category TEXT NOT NULL CHECK(category IN ('ai_safety','privacy','community','bullying','staff_behavior','classroom','technical','other')),
+ audience TEXT NOT NULL CHECK(audience IN ('org_only','org_and_class_teacher')),
+ class_id INTEGER,class_name TEXT,teacher_id INTEGER,teacher_access_revoked_ms INTEGER,teacher_access_revocation_reason TEXT,
+ description TEXT NOT NULL DEFAULT '' CHECK(length(description)<=500),
+ status TEXT NOT NULL CHECK(status IN ('submitted','handling','replied','closed')),revision INTEGER NOT NULL CHECK(revision>=1),
+ created_ms INTEGER NOT NULL,updated_ms INTEGER NOT NULL,
+ UNIQUE(org_id,student_id,request_digest),
+ CHECK((class_id IS NULL AND class_name IS NULL) OR (class_id IS NOT NULL AND class_name IS NOT NULL)),
+ CHECK((audience='org_only' AND teacher_id IS NULL AND teacher_access_revoked_ms IS NULL AND teacher_access_revocation_reason IS NULL)
+ OR (audience='org_and_class_teacher' AND category IN ('classroom','technical') AND class_id IS NOT NULL AND teacher_id IS NOT NULL)),
+ CHECK((teacher_access_revoked_ms IS NULL AND teacher_access_revocation_reason IS NULL) OR (teacher_access_revoked_ms IS NOT NULL AND teacher_access_revocation_reason IS NOT NULL))
+);
+CREATE INDEX IF NOT EXISTS idx_safety_report_org ON safety_reports(org_id,status,id);
+CREATE INDEX IF NOT EXISTS idx_safety_report_student ON safety_reports(org_id,student_id,id);
+CREATE INDEX IF NOT EXISTS idx_safety_report_teacher ON safety_reports(org_id,teacher_id,class_id,teacher_access_revoked_ms,id);
+CREATE INDEX IF NOT EXISTS idx_safety_report_period ON safety_reports(created_ms,status);
+CREATE TABLE IF NOT EXISTS safety_report_actions (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,report_id INTEGER NOT NULL,org_id INTEGER NOT NULL,actor_id INTEGER NOT NULL,
+ actor_role TEXT NOT NULL CHECK(actor_role IN ('student','teacher','org_admin')),
+ action TEXT NOT NULL CHECK(action IN ('submit','acknowledge','reply','close')),
+ message TEXT CHECK(message IS NULL OR length(message) BETWEEN 1 AND 500),
+ report_revision INTEGER NOT NULL CHECK(report_revision>=1),created_ms INTEGER NOT NULL,
+ UNIQUE(report_id,report_revision),
+ CHECK((action='submit' AND actor_role='student' AND message IS NULL AND report_revision=1)
+ OR (action IN ('acknowledge','reply') AND actor_role IN ('teacher','org_admin') AND report_revision>1)
+ OR (action='close' AND actor_role='org_admin' AND report_revision>1)),
+ CHECK(action<>'reply' OR message IS NOT NULL)
+);
+CREATE INDEX IF NOT EXISTS idx_safety_report_actions ON safety_report_actions(report_id,org_id,report_revision);
+-- Workflow status/revision are the only mutable report content. Teacher
+-- visibility is independently and permanently retired on relationship loss.
+CREATE TRIGGER IF NOT EXISTS safety_report_immutable BEFORE UPDATE ON safety_reports
+WHEN NEW.id IS NOT OLD.id OR NEW.org_id IS NOT OLD.org_id OR NEW.student_id IS NOT OLD.student_id OR NEW.student_name IS NOT OLD.student_name
+ OR NEW.request_digest IS NOT OLD.request_digest OR NEW.category IS NOT OLD.category OR NEW.audience IS NOT OLD.audience
+ OR NEW.class_id IS NOT OLD.class_id OR NEW.class_name IS NOT OLD.class_name OR NEW.teacher_id IS NOT OLD.teacher_id
+ OR NEW.description IS NOT OLD.description OR NEW.created_ms IS NOT OLD.created_ms
+ OR (OLD.teacher_access_revoked_ms IS NOT NULL AND (NEW.teacher_access_revoked_ms IS NOT OLD.teacher_access_revoked_ms OR NEW.teacher_access_revocation_reason IS NOT OLD.teacher_access_revocation_reason))
+ OR (NEW.revision=OLD.revision AND (NEW.status IS NOT OLD.status OR NEW.updated_ms IS NOT OLD.updated_ms))
+ OR (NEW.revision<>OLD.revision AND (NEW.revision<>OLD.revision+1 OR NEW.updated_ms<OLD.updated_ms OR NOT
+   ((OLD.status='submitted' AND NEW.status IN ('handling','replied','closed')) OR
+    (OLD.status IN ('handling','replied') AND NEW.status IN ('replied','closed')))))
+BEGIN SELECT RAISE(ABORT,'immutable safety report'); END;
+CREATE TRIGGER IF NOT EXISTS safety_report_no_delete BEFORE DELETE ON safety_reports
+BEGIN SELECT RAISE(ABORT,'safety report retained'); END;
+CREATE TRIGGER IF NOT EXISTS safety_report_no_replace BEFORE INSERT ON safety_reports
+WHEN EXISTS(SELECT 1 FROM safety_reports WHERE id=NEW.id OR (org_id=NEW.org_id AND student_id=NEW.student_id AND request_digest=NEW.request_digest))
+BEGIN SELECT RAISE(ABORT,'safety report history conflict'); END;
+CREATE TRIGGER IF NOT EXISTS safety_report_action_immutable BEFORE UPDATE ON safety_report_actions
+BEGIN SELECT RAISE(ABORT,'immutable safety report response'); END;
+CREATE TRIGGER IF NOT EXISTS safety_report_action_no_delete BEFORE DELETE ON safety_report_actions
+BEGIN SELECT RAISE(ABORT,'safety report response retained'); END;
+CREATE TRIGGER IF NOT EXISTS safety_report_action_no_replace BEFORE INSERT ON safety_report_actions
+WHEN EXISTS(SELECT 1 FROM safety_report_actions WHERE id=NEW.id OR (report_id=NEW.report_id AND report_revision=NEW.report_revision))
+BEGIN SELECT RAISE(ABORT,'safety report response history conflict'); END;
+CREATE TRIGGER IF NOT EXISTS safety_report_retire_class_change AFTER UPDATE OF org_id,teacher_id,status ON classes WHEN NEW.org_id IS NOT OLD.org_id OR NEW.teacher_id IS NOT OLD.teacher_id OR NEW.status IS NOT OLD.status
+BEGIN UPDATE safety_reports SET teacher_access_revoked_ms=MAX(created_ms,CAST(strftime('%s','now') AS INTEGER)*1000),teacher_access_revocation_reason='class_relationship_changed'
+ WHERE class_id=OLD.id AND audience='org_and_class_teacher' AND teacher_access_revoked_ms IS NULL;
+END;
+CREATE TRIGGER IF NOT EXISTS safety_report_retire_class_delete AFTER DELETE ON classes
+BEGIN UPDATE safety_reports SET teacher_access_revoked_ms=MAX(created_ms,CAST(strftime('%s','now') AS INTEGER)*1000),teacher_access_revocation_reason='class_relationship_changed'
+ WHERE class_id=OLD.id AND audience='org_and_class_teacher' AND teacher_access_revoked_ms IS NULL;
+END;
+CREATE TRIGGER IF NOT EXISTS safety_report_retire_membership_delete AFTER DELETE ON class_members
+BEGIN UPDATE safety_reports SET teacher_access_revoked_ms=MAX(created_ms,CAST(strftime('%s','now') AS INTEGER)*1000),teacher_access_revocation_reason='student_membership_changed'
+ WHERE class_id=OLD.class_id AND student_id=OLD.user_id AND audience='org_and_class_teacher' AND teacher_access_revoked_ms IS NULL;
+END;
+CREATE TRIGGER IF NOT EXISTS safety_report_retire_membership_change AFTER UPDATE OF class_id,user_id ON class_members WHEN NEW.class_id IS NOT OLD.class_id OR NEW.user_id IS NOT OLD.user_id
+BEGIN UPDATE safety_reports SET teacher_access_revoked_ms=MAX(created_ms,CAST(strftime('%s','now') AS INTEGER)*1000),teacher_access_revocation_reason='student_membership_changed'
+ WHERE class_id=OLD.class_id AND student_id=OLD.user_id AND audience='org_and_class_teacher' AND teacher_access_revoked_ms IS NULL;
+END;
+CREATE TRIGGER IF NOT EXISTS safety_report_retire_user_change AFTER UPDATE OF org_id,role,status ON users WHEN NEW.org_id IS NOT OLD.org_id OR NEW.role IS NOT OLD.role OR NEW.status IS NOT OLD.status
+BEGIN UPDATE safety_reports SET teacher_access_revoked_ms=MAX(created_ms,CAST(strftime('%s','now') AS INTEGER)*1000),teacher_access_revocation_reason='participant_identity_changed'
+ WHERE (student_id=OLD.id OR teacher_id=OLD.id) AND audience='org_and_class_teacher' AND teacher_access_revoked_ms IS NULL;
+END;
+CREATE TRIGGER IF NOT EXISTS safety_report_retire_user_delete AFTER DELETE ON users
+BEGIN UPDATE safety_reports SET teacher_access_revoked_ms=MAX(created_ms,CAST(strftime('%s','now') AS INTEGER)*1000),teacher_access_revocation_reason='participant_identity_changed'
+ WHERE (student_id=OLD.id OR teacher_id=OLD.id) AND audience='org_and_class_teacher' AND teacher_access_revoked_ms IS NULL;
+END;
+CREATE TRIGGER IF NOT EXISTS safety_report_retire_org_change AFTER UPDATE OF status ON orgs WHEN NEW.status IS NOT OLD.status
+BEGIN UPDATE safety_reports SET teacher_access_revoked_ms=MAX(created_ms,CAST(strftime('%s','now') AS INTEGER)*1000),teacher_access_revocation_reason='org_status_changed'
+ WHERE org_id=OLD.id AND audience='org_and_class_teacher' AND teacher_access_revoked_ms IS NULL;
+END;
+CREATE TRIGGER IF NOT EXISTS safety_report_retire_org_delete AFTER DELETE ON orgs
+BEGIN UPDATE safety_reports SET teacher_access_revoked_ms=MAX(created_ms,CAST(strftime('%s','now') AS INTEGER)*1000),teacher_access_revocation_reason='org_status_changed'
+ WHERE org_id=OLD.id AND audience='org_and_class_teacher' AND teacher_access_revoked_ms IS NULL;
+END;

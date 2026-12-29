@@ -14,6 +14,7 @@ import TeacherClassroom from './pages/TeacherClassroom.jsx';
 import StudentClassroom from './pages/StudentClassroom.jsx';
 import TeacherAssignments from './pages/TeacherAssignments.jsx';
 import StudentAssignments from './pages/StudentAssignments.jsx';
+import SafetyReports from './pages/SafetyReports.jsx';
 
 const NAV = [
   { key: 'studentClassroom', label: '我的课堂', icon: 'book' },
@@ -25,7 +26,7 @@ const NAV = [
   { key: 'hackathon', label: '黑客松', icon: 'rocket' },
   { key: 'courses', label: '课程中心', icon: 'book' },
 ];
-const PAGE_META = { studentAssignments:'我的作业',teacherAssignments:'作业管理',studentClassroom:'我的课堂', teacherPrep: '教师工作台', teacherClassroom: '课堂管理', workspace: '创意工坊', community: '作品社区', hackathon: '黑客松', courses: '课程中心' };
+const PAGE_META = { safetyReports:'安全反馈',studentAssignments:'我的作业',teacherAssignments:'作业管理',studentClassroom:'我的课堂', teacherPrep: '教师工作台', teacherClassroom: '课堂管理', workspace: '创意工坊', community: '作品社区', hackathon: '黑客松', courses: '课程中心' };
 const PROVIDER_LABELS = { deepseek: 'DeepSeek', doubao: '豆包' };
 const isCloudModel = (engine) => ['deepseek', 'doubao'].includes(engine?.mode) && engine?.demo !== true;
 const providerLabel = (engine) => PROVIDER_LABELS[engine?.provider || engine?.mode] || '云端';
@@ -37,7 +38,7 @@ function formatMb(bytes) {
 
 // 首次启动与运行环境损坏时，主进程会从咔咔镜像自动下载/补全 Hermes 运行时。
 // 这里显示真实的检查、下载、校验、解压与网关启动进度；准备完成前不进入工坊。
-function RuntimeSplash({ engine, onRetry }) {
+function RuntimeSplash({ engine, onRetry, onSafetyReport }) {
   if (!engine || engine.ready || engine.modelUnavailable) return null;
   const state = engine.state || 'starting';
   if (state === 'idle' || state === 'stopping') return null;
@@ -54,6 +55,7 @@ function RuntimeSplash({ engine, onRetry }) {
         <div className="km-runtime-glow" />
         <div className="km-runtime-mascot"><Mascot size={96} /></div>
         <div className="km-runtime-kicker">KAKA LOCAL RUNTIME</div>
+        {onSafetyReport&&<button type="button" className="km-btn safety-entry" onClick={onSafetyReport}>安全反馈（无需 AI）</button>}
         <h2>{failed ? '本机运行环境没有准备好' : '正在准备本机创作环境'}</h2>
         {failed ? (
           <>
@@ -274,6 +276,7 @@ export default function App() {
             <div className="km-brand-copy"><div className="km-brand-name">咔咔创客</div><div className="km-brand-slogan">跟阿飞一起做出游戏和动画</div></div>
           </div>
           <div className="km-hi">Hi，{user.name || '小创客'}！一起创作吧！</div>
+          {access.safetyReports&&<button type="button" className={'km-side-link safety-entry'+(activePage==='safetyReports'?' active':'')} data-testid="safety-report-entry" onClick={()=>{setPage('safetyReports');setUserMenuOpen(false);}}><Icon name="lock" size={17}/><span>{user.role==='teacher'?'教学反馈处理':'安全反馈'}</span></button>}
           {user.role==='student'&&<StudentProtectionStatus session={session} onRefresh={()=>refreshSessionRef.current?.()}/>}
           {info?.legacy_projects_pending&&access.workspace&&<div role="status" className="km-hi" title="历史共同目录保留，需获得明确授权后才可迁移到账号">历史本机作品待授权迁移，原文件未动。</div>}
 
@@ -325,6 +328,7 @@ export default function App() {
           {access.workspace&&<div className="km-workspace-holder" style={{display:activePage==='workspace'?'flex':'none'}}>
             <Workspace key={String(sessionId)+':'+String(sessionEpoch)} session={session} access={access} user={user} notify={notify} engine={engine} onModelChange={setEngine} onOpenCommunity={access.community?()=>setPage('community'):null} onProjectsChange={(list,cid)=>{setProjects(list);setCurrentId(cid);}} newSessionNonce={newSessionNonce} openRequest={openRequest}/>
           </div>}
+          {access.safetyReports&&<div className="km-legacy-page" style={{display:activePage==='safetyReports'?'flex':'none'}}><SafetyReports key={`${sessionId}:${sessionEpoch}:${user.role}:${access.classroomOnly}`} session={session} visible={activePage==='safetyReports'} notify={notify}/></div>}
           {activePage==='teacherAssignments'&&access.teacherAssignments&&<div className="km-legacy-page"><TeacherAssignments key={`${sessionId}:${sessionEpoch}`} session={session} notify={notify}/></div>}
           {activePage==='studentAssignments'&&access.studentAssignments&&<div className="km-legacy-page"><StudentAssignments key={`${sessionId}:${sessionEpoch}`} session={session} notify={notify} onGoWorkspace={access.workspace?()=>setPage('workspace'):null}/></div>}
           {activePage==='studentClassroom'&&access.studentClassroom&&<div className="km-legacy-page"><StudentClassroom key={`${sessionId}:${sessionEpoch}`} session={session} notify={notify} onCreateClassroomWork={access.workspace?createClassroomWork:null}/></div>}
@@ -402,7 +406,7 @@ export default function App() {
         </div>
       )}
 
-      {access.ai && !aboutOpen && <RuntimeSplash engine={engine} onRetry={restartEngine} />}
+      {access.ai && !aboutOpen && activePage!=='safetyReports' && <RuntimeSplash engine={engine} onRetry={restartEngine} onSafetyReport={access.safetyReports?()=>setPage('safetyReports'):undefined} />}
     </div>
   );
 }

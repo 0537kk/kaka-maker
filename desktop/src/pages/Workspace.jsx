@@ -1,3 +1,4 @@
+import {protectedContentMessage} from '../safety-reports.mjs';
 import {protectionAccess,CONSENT_MESSAGE} from '../student-protection.mjs';
 import React, { useEffect, useRef, useState } from 'react';
 import { Icon } from '../components/Icons.jsx';
@@ -902,10 +903,10 @@ export default function Workspace({ user, session, access, notify, engine, onMod
       return;
     }
     if (evt.type === 'error') {
-      const partial = liveRef.current.trim(); const msg = evt.message || '刚才卡了一下，再试一次吧。';
+      const partial = liveRef.current.trim(); const blocked=protectedContentMessage(evt.code,evt.message);const msg = blocked||evt.message || '刚才卡了一下，再试一次吧。';
       runningRef.current = null; setRunning(null); setStatusText(''); setToolInfo(null); setLiveAssistantText('');
       commitAssistant(run, partial ? `${partial}\n\n⚠️ ${msg}` : `⚠️ ${msg}`, { error: true, modelLabel: run.modelLabel || modelShort });
-      notify('这次没有完成，看看阿飞说了什么', 'error');
+      if(blocked){setDraft(old=>old.trim()?old:run.instruction);notify(blocked,'info');}else notify('这次没有完成，看看阿飞说了什么', 'error');
       refreshAfterEngineFile(run.projectId, 'index.html',false,run.generation).catch(() => {});
       return;
     }
@@ -947,7 +948,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
     if(res?.ok&&(res.projectId!==run.projectId||res.epoch!==run.epoch||res.generation!==run.generation||res.requestId!==run.requestId||run.taskId&&run.taskId!==res.taskId||run.sessionId&&run.sessionId!==res.sessionId)){
       k.engine.cancel(engineCancelPayload({...run,taskId:res.taskId})).catch(()=>{});res={ok:false,error:'创作回执与当前会话不一致，已请求停止。'};
     }
-    if(!res?.ok){const msg=typeof res?.error==='string'?res.error:res?.error?.message||'Hermes 引擎暂时不可用，请稍后再试。';runningRef.current=null;setRunning(null);setStatusText('');setToolInfo(null);commitAssistant(run,`⚠️ 哎呀，阿飞现在开不了工：${msg}`,{error:true,modelLabel:run.modelLabel||modelShort});if(res?.code==='student_consent_required')setDraft(text);if(res?.code==='model_unavailable'){if(res.status?.models)onModelChange?.(res.status);setDraft(text);setModelOpen(true);}if(cur.meta.classroom&&['meeting_unavailable','meeting_ended','meeting_cap_reached','meeting_usage_unknown','not_in_class','not_joined','invalid_classroom'].includes(res?.code))setDraft(text);notify(msg,'error');return;}
+    if(!res?.ok){const raw=typeof res?.error==='string'?res.error:res?.error?.message||'Hermes 引擎暂时不可用，请稍后再试。';const blocked=protectedContentMessage(res?.code||res?.error?.code,raw);const msg=blocked||raw;runningRef.current=null;setRunning(null);setStatusText('');setToolInfo(null);commitAssistant(run,`⚠️ 哎呀，阿飞现在开不了工：${msg}`,{error:true,modelLabel:run.modelLabel||modelShort});if(res?.code==='student_consent_required'||blocked)setDraft(old=>old.trim()?old:text);if(res?.code==='model_unavailable'){if(res.status?.models)onModelChange?.(res.status);setDraft(text);setModelOpen(true);}if(cur.meta.classroom&&['meeting_unavailable','meeting_ended','meeting_cap_reached','meeting_usage_unknown','not_in_class','not_joined','invalid_classroom'].includes(res?.code))setDraft(text);notify(msg,'error');return;}
     run.taskId=res.taskId;run.sessionId=res.sessionId||null;run.modelLabel=res.modelLabel||modelShort;setRunning({projectId:c.projectId,taskId:res.taskId,sessionId:run.sessionId});
   }
 

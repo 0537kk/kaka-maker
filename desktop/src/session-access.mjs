@@ -1,4 +1,5 @@
 import {studentProtectionView} from './student-protection.mjs';
+import {safetyAccess} from './safety-reports.mjs';
 
 const ORG_ROLES=new Set(['org_admin','teacher','student']);
 const IDENTITY_ERRORS=new Set(['session_revoked','token_expired','unauthorized','account_disabled','org_disabled','invalid_identity','no_org']);
@@ -26,7 +27,7 @@ export function desktopAccess(session){
   // Existing classroom handoff grants meeting.read/work.read but not general class.read.
   const classroomOnly=has('meeting.read')&&!has('class.read');
   return {
-    platform,workspace,ai:workspace&&has('ai.use'),courses:has('course.read')&&!classroomOnly,
+    platform,workspace,safetyReports:safetyAccess(session).allowed,ai:workspace&&has('ai.use'),courses:has('course.read')&&!classroomOnly,
     classroomOnly,studentClassroom:role==='student'&&has('meeting.read'),
     teacherAssignments:role==='teacher'&&!classroomOnly&&has('assignment.read'),
     studentAssignments:role==='student'&&!classroomOnly&&(has('assignment.read')||has('learning.read')),
@@ -47,5 +48,5 @@ export function sessionFailure(result,path=''){
 }
 export function firstPage(access){
   if(access?.studentClassroom&&access.classroomOnly)return 'studentClassroom';
-  return ['workspace','studentClassroom','teacherPrep','teacherClassroom','studentAssignments','teacherAssignments','community','courses','hackathon'].find(k=>access?.[k]===true)||'unavailable';
+  return ['workspace','studentClassroom','teacherPrep','teacherClassroom','studentAssignments','teacherAssignments','community','courses','hackathon','safetyReports'].find(k=>access?.[k]===true)||'unavailable';
 }
