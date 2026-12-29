@@ -98,6 +98,7 @@ const coursePaths=new Set(['/api/org/courses','/api/org/courses/:id','/api/org/l
 const aiPaths=new Set(['/api/org/ai/chat','/api/org/ai/hermes/v1/chat/completions','/api/org/ai/hermes/meetings/:meetingId/v1/chat/completions',
  '/api/org/ai/hermes/models/kaka-code/v1/chat/completions','/api/org/ai/hermes/models/kaka-code/meetings/:meetingId/v1/chat/completions',
  '/api/org/ai/vision-analyze','/api/org/ai/vision-analyze/meetings/:meetingId','/api/org/ai/asr-transcribe','/api/org/ai/asr-transcribe/meetings/:meetingId',
+ '/api/org/ai/reference-media/image','/api/org/ai/reference-media/video','/api/org/ai/reference-media/image/meetings/:meetingId','/api/org/ai/reference-media/video/meetings/:meetingId',
  '/api/org/ai/image-generate','/api/org/ai/video-generate','/api/org/ai/audio-generate','/api/org/knowledge/answer','/api/org/knowledge/answer/meetings/:meetingId']);
 const publishPaths=new Set(['/api/org/cloud/works/:id/publish','/api/org/public-shares','/api/org/public-shares/:id/issue']);
 export function installOrgRateRoutes(app,db){

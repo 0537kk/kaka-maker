@@ -37,6 +37,9 @@ const safetyReport=require('./safety-report-policy.cjs');
 const courseAssets=require('./course-assets.cjs');
 const materials=require('./creative-materials.cjs');
 const privacyPolicy=require('./privacy-policy.cjs');
+const referenceMedia=require('./reference-media-policy.cjs');
+const {createMicPermission}=require('./mic-policy.cjs');
+const {pathToFileURL}=require('node:url');
 
 const APP_ROOT = path.join(__dirname, '..');
 const RENDERER_DIST = path.join(APP_ROOT, 'dist');
@@ -77,6 +80,7 @@ let runtimeMeetingId=null; // 全部真实模型续轮使用检查过的课堂�
 let engineStartOperation=null;
 let visionOperation=null;
 let asrOperation=null;
+let referenceOperation=null,referenceReceipt=null;
 let teachingOperation=null;
 let sharingOperation=null;
 let refreshingModels = false;
@@ -114,6 +118,12 @@ protocol.registerSchemesAsPrivileged([
   { scheme: 'kaka', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
 ]);
 
+const trustedRendererUrl=()=>!app.isPackaged&&process.env.KAKA_DEV_URL?new URL(process.env.KAKA_DEV_URL).href:pathToFileURL(path.join(RENDERER_DIST,'index.html')).href;
+const micPermit=createMicPermission({owner:()=>mainWindow?.webContents,trustedUrl:trustedRendererUrl,
+  isCurrent:c=>Boolean(c&&sameRunProject(c.projectId,c.expectedEpoch,c.expectedGeneration)&&c.expectedEpoch===sessionEpoch&&signedIn('ai.use')&&signedIn('work.manage')&&signedIn('work.read')),
+  onStop:id=>{try{mainWindow?.webContents.send('mic:stopped',{recordId:id});}catch{}}
+});
+function retireLocalMultimodal(){micPermit.revoke();referenceReceipt=null;}
 // ---------------------------------------------------------------------------
 // 安全路径工具
 // ---------------------------------------------------------------------------
@@ -174,6 +184,7 @@ function mimeOf(file) {
 // ---------------------------------------------------------------------------
 const nowIso = () => new Date().toISOString();
 function invalidateRecoveredProject(id){
+  retireLocalMultimodal();
   projectGenerations.set(id,generationFor(id)+1);
   if(activeRunProject?.id===id)activeRunProject=null;
   // A recovered journal may have committed a tree or conversation change.
@@ -311,7 +322,7 @@ async function activateRunProject(envelope={}){
     if(sameRunProject(id,expectedEpoch,expectedGeneration)&&!activationPending)return {ok:true,projectId:id,generation:expectedGeneration};
     operation={seq:++activationSequence,epoch:expectedEpoch,id};activationPending=operation;
     if(creativeTransferOperation?.action==='import'&&creativeTransferOperation.req.projectId!==id)creativeTransferOperation.controller.abort();
-    activeRunProject=null; // discard old output immediately
+    retireLocalMultimodal();activeRunProject=null; // discard old output immediately
     const stopped=await stopProjectRunsForProject(null,'activation_changed');
     if(activationPending!==operation||operation.seq!==activationSequence||expectedEpoch!==sessionEpoch)return runFailure('作品或登录会话已切换。','activation_changed');
     if(!stopped.ok||projectRuns.size)return runFailure(stopped.error||'尚未确认旧 Python 进程退出。','run_exit_unconfirmed');
@@ -406,6 +417,7 @@ function restoreSession() {
   } catch { try { fs.rmSync(sessionFile(), { force: true }); } catch { /* ignore */ } }
 }
 function clearSession() {
+  retireLocalMultimodal();referenceOperation=null;
   pendingLogin=null;pendingLoginBusy=false;accountSecurityOperation=null;
   recoveryChallenge=null;
   if(courseAssetOperation){courseAssetOperation.controller.abort();courseAssetOperation=null;}
@@ -463,7 +475,7 @@ function requireFileGeneration(id,expected){
 }
 function checkpointIdle({allowOwn=null}={}){
   return (!checkpointOperation||checkpointOperation===allowOwn)&&!activationPending&&!projectRuns.size&&!engineStartOperation&&!hermesRuntime?.active&&
-    !modelSelectionOperation&&!refreshingModels&&!visionOperation&&!asrOperation&&!pendingProjectWrites.size&&!syncLeases.size;
+    !modelSelectionOperation&&!refreshingModels&&!visionOperation&&!asrOperation&&!referenceOperation&&!micPermit.busy()&&!pendingProjectWrites.size&&!syncLeases.size;
 }
 function requireCheckpointIdle(options){
   if(!checkpointIdle(options))throw checkpointError('请先停止运行/创作，完成文件保存、媒体生成或云同步，再进行检查点操作。');
@@ -692,8 +704,9 @@ function applyVerifiedMe(me) {
   activeAccount=sessionVerified&&activeAccount?.root===nextStorage?.root?activeAccount:nextStorage;projectsRoot=activeAccount?.projects||null;
   session.user=nextUser;session.org=nextOrg;sessionVerified=true;
   if(!signedIn('work.manage')||!signedIn('work.read')||[...projectRuns.values()].some(r=>r.mode==='native'&&(!['teacher','org_admin'].includes(session.user?.role)||!signedIn('class.read')))){
-    activeRunProject=null;activationSequence++;activationPending=null;pythonRunDrain=stopProjectRunsForProject(null,'session_revoked');
+    retireLocalMultimodal();activeRunProject=null;activationSequence++;activationPending=null;pythonRunDrain=stopProjectRunsForProject(null,'session_revoked');
   }
+  if(!signedIn('ai.use'))retireLocalMultimodal();
   if(!signedIn('ai.use')||session.user?.role!=='student')runtimeMeetingId=null;
   return true;
 }
@@ -1028,6 +1041,100 @@ async function mediaReviewRequest(envelope={}){
   return {ok:true,data:{...saved,review:record}};
  }catch(e){return c&&c.epoch!==sessionEpoch?changedSession():classroomFailure(e);}
  finally{if(pending)pendingProjectWrites.delete(pending);}
+}
+// Explicit local microphone and adult reference-tool bridges. No arbitrary
+// renderer URL, source path, token, classroom, provider or task supplied.
+function micBegin(event,envelope={}){
+ try{
+  const {projectId,expectedEpoch,expectedGeneration,recordId}=envelope;
+  if(!envelope||Object.keys(envelope).some(k=>!['projectId','expectedEpoch','expectedGeneration','recordId'].includes(k))||
+     typeof recordId!=='string'||!(/^[a-zA-Z0-9_-]{16,128}$/).test(recordId)||!chatIdle())throw asrError('请先结束其他作品操作，再开始录音。','mic_busy');
+  asrProject(projectId,expectedEpoch,expectedGeneration);
+  micPermit.begin(event,recordId,{projectId,expectedEpoch,expectedGeneration});return {ok:true};
+ }catch(e){return asrFailure(e);}
+}
+function micEnd(event,envelope={}){
+ if(event?.sender!==mainWindow?.webContents||event?.senderFrame!==mainWindow?.webContents?.mainFrame||!envelope||Object.keys(envelope).sort().join(',')!=='recordId')return {ok:false};
+ micPermit.end(envelope.recordId);return {ok:true};
+}
+function referenceProject(e){
+ if(!e||typeof e!=='object'||Array.isArray(e))throw asrError('参考图请求无效。','invalid_reference_media',400);
+ if(!['teacher','org_admin'].includes(session.user?.role)||!signedIn('class.read'))throw asrError('参考图生成暂未接入学生逐用途媒体审核。','student_media_review_unsupported',403);
+ if(!recovery.transport(API_BASE,app.isPackaged,process.env.NODE_ENV).safe)throw asrError('参考图必须使用 HTTPS 安全通道。','reference_https_required',403);
+ return asrProject(e.projectId,e.expectedEpoch,e.expectedGeneration);
+}
+async function readReferenceModels(e){
+ referenceProject(e);
+ const r=await cloudFetch('GET','/api/org/ai/runtime-config',undefined,3500,undefined,{noRedirect:true});
+ referenceProject(e);
+ if(!r.ok)throw asrError(r.error?.message||'无法确认最新参考模型。',r.error?.code||'model_not_configured',r.status||503);
+ const entitlement=normalizePackageEntitlement(r.data?.data?.package_entitlement);
+ return referenceMedia.normalizeReferenceModels(r.data?.data?.reference_media_models).filter(x=>!packageModelProblem(entitlement,x.id));
+}
+const referenceKeys=['projectId','expectedEpoch','expectedGeneration'];
+async function referenceConfig(e={}){
+ try{if(Object.keys(e).some(k=>!referenceKeys.includes(k)))throw asrError('参考模型查询参数无效。','invalid_reference_media',400);return {ok:true,data:await readReferenceModels(e)};}
+ catch(error){return asrFailure(error);}
+}
+function sameReferenceScope(receipt,e){
+ return receipt&&receipt.projectId===e.projectId&&receipt.epoch===e.expectedEpoch&&receipt.generation===e.expectedGeneration&&e.receiptId===receipt.id;
+}
+function referenceView(r){
+ return {receiptId:r.id,kind:r.kind,status:r.status,points:r.points,taskId:r.taskId??null,model:r.binding.upstream_model,provider_label:r.binding.provider_label,
+   ...(r.kind==='image'&&r.url?{preview:r.url}:{}),...(r.refunded?{refunded:true}:{}),canSave:r.status==='succeeded'&&!!r.url};
+}
+async function referenceGenerate(e={}){
+ let op;
+ try{
+  if(Object.keys(e).some(k=>![...referenceKeys,'kind','input','expectedImageHash'].includes(k))||!chatIdle())throw asrError('请完成其他作品操作，再明确生成。','reference_busy');
+  const meta=referenceProject(e),source=classroomSource(meta),body=referenceMedia.prepareReferenceInput(e.input,e.expectedImageHash),endpoint=referenceMedia.referencePath(e.kind,source?.meetingId??null);
+  if(referenceReceipt&&sameRunProject(referenceReceipt.projectId,referenceReceipt.epoch,referenceReceipt.generation)&&!['failed','expired','succeeded'].includes(referenceReceipt.status))throw asrError('已有参考视频任务，请先核对其状态。','reference_busy');
+  op={projectId:e.projectId,epoch:e.expectedEpoch,generation:e.expectedGeneration};referenceOperation=op;
+  if(source)await validateProjectClassroom(source,e.expectedEpoch,{needsQuota:true});
+  const binding=(await readReferenceModels(e)).find(x=>x.id==='kaka-'+e.kind);
+  if(!referenceMedia.referenceBindingMatches(body,binding))throw asrError('真实参考模型、方式或积分已变化，请刷新并重新确认。','reference_model_changed');
+  const latest=classroomSource(referenceProject(e));
+  if((source?.meetingId??null)!==(latest?.meetingId??null))throw asrError('当前课堂来源已变化。','invalid_classroom');
+  const r=await cloudFetch('POST',endpoint,{...body,...(source?{meeting_id:source.meetingId}:{})},200000,undefined,{noRedirect:true});
+  referenceProject(e);if(referenceOperation!==op)throw asrError('会话已变化，结果不展示。','session_changed');
+  if(!r.ok)return r;
+  const checked=referenceMedia.checkReferenceResult(r.data,binding,body.request_id);
+  referenceReceipt={...op,...checked,binding,id:crypto.randomBytes(24).toString('hex')};
+  return {ok:true,data:referenceView(referenceReceipt)};
+ }catch(error){return e.expectedEpoch!==sessionEpoch?changedSession():asrFailure(error);}
+ finally{if(referenceOperation===op)referenceOperation=null;}
+}
+async function referenceFollow(action,e={}){
+ let op,write;
+ try{
+  if(Object.keys(e).some(k=>![...referenceKeys,'receiptId'].includes(k)))throw asrError('参考任务参数不合法。','invalid_reference_media',400);
+  referenceProject(e);const receipt=referenceReceipt;
+  if(!sameReferenceScope(receipt,e))throw asrError('参考任务不属于当前项目和会话。','reference_receipt_changed',409);
+  if(action==='discard'){referenceReceipt=null;return {ok:true};}
+  if(!chatIdle())throw asrError('请先完成其他作品操作。','reference_busy');
+  op={projectId:e.projectId,epoch:e.expectedEpoch,generation:e.expectedGeneration};referenceOperation=op;
+  if(action==='poll'){
+    if(receipt.kind!=='video'||!receipt.taskId)throw asrError('没有可查询的真实视频任务。','invalid_reference_media',400);
+    if(['succeeded','failed','expired'].includes(receipt.status))return {ok:true,data:referenceView(receipt)};
+    const r=await cloudFetch('GET','/api/org/ai/video-generate/'+receipt.taskId,undefined,40000,undefined,{noRedirect:true});
+    referenceProject(e);if(referenceReceipt!==receipt||referenceOperation!==op)throw asrError('作品或会话已变化。','session_changed');
+    if(!r.ok)return r;
+    Object.assign(receipt,referenceMedia.checkReferencePoll(r.data,receipt));return {ok:true,data:referenceView(receipt)};
+  }
+  if(action==='save'){
+    if(receipt.status!=='succeeded'||!receipt.url)throw asrError('实际生成结果尚未就绪。','invalid_reference_media',409);
+    if(receipt.saved)return {ok:true,data:receipt.saved};
+    write=registerPendingWrite(e.projectId);
+    const asset=receipt.kind==='image'?decodeMediaDataUrl('image',receipt.url):await downloadMediaUrl('video',receipt.url,{localTest:false});
+    const meta=referenceProject(e);if(referenceReceipt!==receipt||referenceOperation!==op)throw asrError('作品或会话已变化。','session_changed');
+    projectWriter(e.projectId,e.expectedEpoch,e.expectedGeneration);
+    const root=projectDir(e.projectId);projectPath(path.join(root,'assets'));
+    const saved=saveMediaAsset(root,receipt.kind,asset);meta.updatedAt=nowIso();writeMeta(e.projectId,meta);
+    receipt.saved=saved;return {ok:true,data:saved};
+  }
+  throw asrError('无效的参考操作。','invalid_reference_media',400);
+ }catch(error){return e.expectedEpoch!==sessionEpoch?changedSession():asrFailure(error);}
+ finally{if(write)pendingProjectWrites.delete(write);if(referenceOperation===op)referenceOperation=null;}
 }
 
 // Owner-only reviewed public showcase. No renderer-selected work ID, arbitrary
@@ -2022,6 +2129,7 @@ function registerIpc() {
       return leasedCloudWrite(endpoint,body,projectId,expectedEpoch,lockId);
     // RAG answers must use the project/session-bound agent bridge, not a
     // generic cloud request that could bypass the explicit model/refs consent.
+    if(endpoint===referenceMedia.ROOT||endpoint.startsWith(referenceMedia.ROOT+'/'))return {ok:false,status:403,error:{code:'reference_ipc_required',message:'参考生成必须经当前作品专用确认入口。'}};
     if(endpoint===ASR_PATH||endpoint.startsWith(ASR_PATH+'/'))return {ok:false,status:403,error:{code:'asr_ipc_required',message:'语音转写必须使用当前作品专用的音频确认操作。'}};
     if(endpoint===studentMediaReview.ROOT||endpoint.startsWith(studentMediaReview.ROOT+'/'))return {ok:false,status:403,error:{code:'media_review_ipc_required',message:'学生媒体审核须使用本人当前作品专用入口。'}};
     if(endpoint===SHARE_ROOT||endpoint.startsWith(SHARE_ROOT+'/'))return {ok:false,status:403,error:{code:'share_ipc_required',message:'公开分享必须从已验证的本人作品操作。'}};
@@ -2034,7 +2142,7 @@ function registerIpc() {
       if(String(method).toUpperCase()!=='POST'||!Number.isSafeInteger(expectedEpoch))return {ok:false,status:400,error:{code:'invalid_vision_request',message:'图片理解必须使用当前登录会话确认。'}};
       if(typeof projectId!=='string'||!/^[a-z0-9][a-z0-9-]{0,63}$/.test(projectId))return {ok:false,status:400,error:{code:'project_required',message:'请先打开本人作品，再使用图片理解。'}};
       if(checkpointOperation||projectRuns.size)return checkpointFailure(checkpointError('检查点恢复或 Python 运行正在进行，暂不可调用图片理解。'));
-      if(asrOperation)return asrFailure(asrError('语音转写正在进行，请稍候。','asr_busy'));
+      if(asrOperation||referenceOperation||micPermit.busy())return asrFailure(asrError('语音转写正在进行，请稍候。','asr_busy'));
       if(visionOperation)return {ok:false,status:409,error:{code:'vision_busy',message:'上一张图片仍在分析，请勿重复提交。'}};
       const epoch=sessionEpoch,op={epoch,projectId};visionOperation=op;
       try{
@@ -2075,7 +2183,7 @@ function registerIpc() {
     }
     const mediaCreate=['/api/org/ai/image-generate','/api/org/ai/video-generate','/api/org/ai/audio-generate'].includes(endpoint)&&String(method).toUpperCase()==='POST';
     if(mediaCreate){
-      if(asrOperation)return asrFailure(asrError('语音转写正在进行，请稍候。','asr_busy'));
+      if(asrOperation||referenceOperation||micPermit.busy())return asrFailure(asrError('语音转写正在进行，请稍候。','asr_busy'));
       if(typeof projectId!=='string'||!/^[a-z0-9][a-z0-9-]{0,63}$/.test(projectId))return {ok:false,status:400,error:{code:'project_required',message:'请先打开合法的作品，再生成媒体。'}};
       const epoch=sessionEpoch;let write;
       try{
@@ -2382,6 +2490,13 @@ function registerIpc() {
   for(const action of ['current','list','read','startNew'])ipcMain.handle('chats:'+action,(_e,envelope)=>chatRequest(action,envelope));
 
   ipcMain.handle('media-review:request',(_e,envelope)=>mediaReviewRequest(envelope));
+  ipcMain.handle('mic:begin',(event,e)=>micBegin(event,e));
+  ipcMain.handle('mic:end',(event,e)=>micEnd(event,e));
+  ipcMain.handle('reference:config',(_e,e)=>referenceConfig(e));
+  ipcMain.handle('reference:generate',(_e,e)=>referenceGenerate(e));
+  ipcMain.handle('reference:poll',(_e,e)=>referenceFollow('poll',e));
+  ipcMain.handle('reference:save',(_e,e)=>referenceFollow('save',e));
+  ipcMain.handle('reference:discard',(_e,e)=>referenceFollow('discard',e));
   ipcMain.handle('asr:config',(_e,envelope)=>asrConfig(envelope));
   ipcMain.handle('asr:transcribe',(_e,envelope)=>asrTranscribe(envelope));
 
@@ -2446,7 +2561,7 @@ function registerIpc() {
     if(!Number.isSafeInteger(expectedEpoch)||expectedEpoch!==sessionEpoch)return {ok:false,code:'session_changed',error:'登录会话已变更，请重新确认引用。'};
     if(!signedIn('knowledge.search')||!signedIn('ai.use')||!signedIn('work.manage'))return {ok:false,code:'forbidden',error:'当前账号未开通知识引用或 AI 创作权限。'};
     if(typeof projectId!=='string'||!/^[a-z0-9][a-z0-9-]{0,63}$/.test(projectId)||typeof requestId!=='string'||!/^[-A-Za-z0-9._:]{1,120}$/.test(requestId))return {ok:false,code:'project_required',error:'请在当前作品中明确选择引用。'};
-    if(checkpointOperation||projectRuns.size||asrOperation||engineStartOperation||refreshingModels||modelSelectionOperation||hermesRuntime?.active)return {ok:false,code:'engine_busy',error:'请先完成正在进行的创作或模型切换。'};
+    if(checkpointOperation||projectRuns.size||asrOperation||referenceOperation||micPermit.busy()||engineStartOperation||refreshingModels||modelSelectionOperation||hermesRuntime?.active)return {ok:false,code:'engine_busy',error:'请先完成正在进行的创作或模型切换。'};
     try{requireFileGeneration(projectId,expectedGeneration);}catch(e){return {ok:false,code:e.code,error:e.message};}
     const epoch=sessionEpoch,op={epoch,projectId,requestId,cancelled:false,kind:'knowledge'};engineStartOperation=op;
     const current=()=>engineStartOperation===op&&!op.cancelled&&epoch===sessionEpoch&&signedIn('knowledge.search')&&signedIn('ai.use')&&signedIn('work.manage');
@@ -2500,7 +2615,7 @@ function registerIpc() {
   ipcMain.handle('engine:start', async (_e, { projectId,instruction,requestId,expectedEpoch,expectedGeneration } = {}) => {
     if(expectedEpoch!=null&&expectedEpoch!==sessionEpoch)return {ok:false,code:'session_changed',error:'登录会话已变更，已停止操作。'};
     if(!signedIn('ai.use')||!signedIn('work.manage'))return aiDenied();
-    if(checkpointOperation||projectRuns.size||asrOperation||engineStartOperation||refreshingModels||modelSelectionOperation||hermesRuntime?.active)return {ok:false,code:'engine_busy',error:'阿飞正在处理上一个创作任务，请稍等。'};
+    if(checkpointOperation||projectRuns.size||asrOperation||referenceOperation||micPermit.busy()||engineStartOperation||refreshingModels||modelSelectionOperation||hermesRuntime?.active)return {ok:false,code:'engine_busy',error:'阿飞正在处理上一个创作任务，请稍等。'};
     try{projectWriter(projectId,expectedEpoch,expectedGeneration);}catch(e){return {ok:false,code:e.code||'project_unavailable',error:e.message};}
     if(requestId!==undefined&&(typeof requestId!=='string'||!/^[-A-Za-z0-9._:]{1,120}$/.test(requestId)))return {ok:false,code:'request_invalid',error:'创作请求标识不合法。'};
     const op={epoch:sessionEpoch,projectId,generation:generationFor(projectId),requestId:requestId||'request-native-'+crypto.randomBytes(16).toString('hex'),cancelled:false,pipeline:null,terminal:false};
@@ -2769,8 +2884,16 @@ function createWindow() {
     },
   });
   mainWindow.once('ready-to-show', () => mainWindow.show());
-  mainWindow.on('closed', () => { if(courseAssetOperation)courseAssetOperation.controller.abort();if(creativeTransferOperation)creativeTransferOperation.controller.abort();mainWindow = null;activeRunProject=null;activationSequence++;activationPending=null;pythonRunDrain=stopProjectRunsForProject(null,'activation_changed'); });
-  const devUrl = process.env.KAKA_DEV_URL;
+  mainWindow.on('closed', () => { if(courseAssetOperation)courseAssetOperation.controller.abort();if(creativeTransferOperation)creativeTransferOperation.controller.abort();retireLocalMultimodal();mainWindow = null;activeRunProject=null;activationSequence++;activationPending=null;pythonRunDrain=stopProjectRunsForProject(null,'activation_changed'); });
+  const devUrl = app.isPackaged?null:process.env.KAKA_DEV_URL;
+  // The only media permission path is a short main-process microphone
+  // lease for the current trusted top-level workbench. No camera/screens.
+  const wc=mainWindow.webContents;
+  wc.session.setPermissionCheckHandler((contents,permission,origin,details)=>micPermit.check(contents,permission,origin,details));
+  wc.session.setPermissionRequestHandler((contents,permission,callback,details)=>callback(micPermit.request(contents,permission,details)));
+  wc.session.setDisplayMediaRequestHandler?.((_request,callback)=>callback({}));
+  wc.on('did-start-navigation',(_event,_url,_sameDocument,isMainFrame)=>{if(isMainFrame)retireLocalMultimodal();});
+  wc.on('render-process-gone',()=>retireLocalMultimodal());
   if (devUrl) mainWindow.loadURL(devUrl);
   else mainWindow.loadFile(path.join(RENDERER_DIST, 'index.html'));
   const appOrigin = devUrl ? new URL(devUrl).origin : 'file://';
@@ -2812,6 +2935,7 @@ app.whenReady().then(async () => {
 });
 
 app.on('before-quit', (event) => {
+  retireLocalMultimodal();
   if(projectRuns.size){
     event.preventDefault();
     if(!quitRunDrainPending){

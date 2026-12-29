@@ -12,6 +12,7 @@ import {
   upstreamUrl, upstreamErrorMessage, chargeChatUsage, normalizeThinkingOptions, estimateTokens as roughTokens,
 } from '../ai-provider.js';
 import { generateImage, submitVideo, pollVideo, generateAudio } from '../ai-media.js';
+import {REFERENCE_ROOT,referenceModels,assertReferenceAdult,prepareReference,executeReference} from '../reference-media.js';
 import {validateInputReview,assertStudentMediaPolicy,generationReceipt} from '../student-media-review.js';
 import { validateVisionImage } from '../vision-input.js';
 import {assertStudentAiRequest,studentConsentGranted} from '../student-protection.js';
@@ -184,7 +185,8 @@ export default async function aiRoutes(app, { db }) {
   // 桌面端拿到的是“能用哪些模型”和本地代理路径，得到的不是 API Key，也不暴露上游 Base URL。
   app.get('/api/org/ai/runtime-config', { preHandler: orgAny }, async (req) => {
     orgOf(req);
-    return {data:entitledCatalog(runtimeConfigForClient(db),getPackageEntitlement(db,req.user.id),asrModelForClient(db))};
+    const access=getPackageEntitlement(db,req.user.id);
+    return {data:{...entitledCatalog(runtimeConfigForClient(db),access,asrModelForClient(db)),reference_media_models:referenceModels(db,req,access)}};
   });
 
   const codeGateway='/api/org/ai/hermes/models/kaka-code';
@@ -641,6 +643,33 @@ export default async function aiRoutes(app, { db }) {
   };
   app.post('/api/org/knowledge/answer',{preHandler:knowledgeAnswerGuard},knowledgeAnswer);
   app.post('/api/org/knowledge/answer/meetings/:meetingId',{preHandler:knowledgeAnswerGuard},knowledgeAnswer);
+
+  // Explicit reference modes cannot reuse the image-understanding review or
+  // legacy prompt-only generation. Students/handoff stop before any reserve.
+  for(const kind of ['image','video']){
+    const handle=async req=>{
+      assertReferenceAdult(req);
+      const userId=req.user.id,orgId=orgOf(req),b=req.body;
+      assertPackageModel(db,userId,'kaka-'+kind);
+      const r=prepareReference(db,kind,b),scoped=classroomRouteBody(req,b),meeting=contextMeeting(req,scoped),meetingId=meeting?.id??null;
+      const revalidate=({delivery=false}={})=>{
+        const current=row(db,'SELECT * FROM users WHERE id=?',[userId]);
+        if(!current||current.role!==req.user.role||current.org_id!==orgId||Number(current.token_version||0)!==req.auth.tv||req.auth.exp<=Math.floor(Date.now()/1000)||identityError(db,current)||!hasPermission(current,'ai.use'))
+          throw new HttpError(401,'会话已失效','session_revoked');
+        assertPackageModel(db,userId,'kaka-'+kind);
+        const active=contextMeeting(req,scoped,meetingId,delivery);
+        if((active?.id??null)!==meetingId)throw new HttpError(409,'课堂已变化，需重新核对','meeting_changed');
+        if(!delivery){
+          prepareReference(db,kind,b);
+          if(Number(row(db,'SELECT balance_points FROM orgs WHERE id=?',[orgId])?.balance_points||0)<(pendingOrg.get(orgId)||0))
+            throw new HttpError(402,'机构积分余额不足','insufficient_points');
+        }
+      };
+      return {data:await withBudget(req,orgId,meeting,r.rt.points,'kaka-'+kind,()=>executeReference(db,r,{orgId,userId,meetingId,revalidate,authTv:req.auth.tv}))};
+    };
+    app.post(REFERENCE_ROOT+'/'+kind,{preHandler:orgAny,bodyLimit:8*1024*1024,logLevel:'silent'},handle);
+    app.post(REFERENCE_ROOT+'/'+kind+'/meetings/:meetingId',{preHandler:orgAny,bodyLimit:8*1024*1024,logLevel:'silent'},handle);
+  }
 
   app.post('/api/org/ai/image-generate', { preHandler: orgAny }, async (req) => {
     const orgId = orgOf(req); const b = req.body || {};

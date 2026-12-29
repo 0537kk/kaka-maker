@@ -12,7 +12,8 @@ function crc32(buf){
 }
 const invalid=()=>{throw new HttpError(400,'请提交单张经重新编码的有效 PNG 图片（最长边2048，最大5MB）','invalid_image');};
 const safeAncillary=new Set(['gAMA','cHRM','sRGB','sBIT','pHYs','tRNS']);
-export function validateVisionImage(dataUri){
+export function validateVisionImage(dataUri,{generated=false}={}){
+  const MAX_BYTES=generated?8*1024*1024:5*1024*1024,MAX_SIDE=generated?4096:2048;
   if(typeof dataUri!=='string'||!dataUri.startsWith(prefix)||dataUri.length>prefix.length+Math.ceil(MAX_BYTES/3)*4)invalid();
   const encoded=dataUri.slice(prefix.length);
   // Node Buffer accepts malformed base64 by default; require a canonical representation.

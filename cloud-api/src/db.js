@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const DATA_DIR = process.env.KAKA_DATA_DIR || path.resolve(__dirname, '..', 'data');
 export const CLOUD_DIR = path.join(DATA_DIR, 'cloud');
-export const CURRENT_SCHEMA_VERSION = 27;
+export const CURRENT_SCHEMA_VERSION = 28;
 
 export function openDb(dbPath = process.env.KAKA_DB || path.join(DATA_DIR, 'kaka.sqlite')) {
   fs.mkdirSync(path.dirname(dbPath), { recursive: true });
@@ -396,6 +396,10 @@ function migrateRbac(db) {
        BEGIN UPDATE works SET privacy_draft_proof=0 WHERE id=NEW.work_id AND privacy_draft_proof=1; END;
        CREATE TRIGGER IF NOT EXISTS privacy_reference_${table}_update AFTER UPDATE OF work_id ON ${table}
        WHEN NEW.work_id IS NOT OLD.work_id BEGIN UPDATE works SET privacy_draft_proof=0 WHERE id=NEW.work_id AND privacy_draft_proof=1; END;`);
+    }
+    if(version<28){
+      if(Number(db.prepare('SELECT COUNT(*) n FROM reference_media_requests').get().n)>0)throw new Error('参考媒体迁移发现未经核对的历史请求');
+      db.exec('PRAGMA user_version = 28');
     }
     db.exec('COMMIT');
   } catch (err) {

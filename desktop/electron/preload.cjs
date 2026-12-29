@@ -72,6 +72,8 @@ contextBridge.exposeInMainWorld('kaka', {
   },
   checkpoints:{list:invoke('checkpoints:list'),create:invoke('checkpoints:create'),preview:invoke('checkpoints:preview'),restore:invoke('checkpoints:restore')},
   chats:{current:invoke('chats:current'),list:invoke('chats:list'),read:invoke('chats:read'),startNew:invoke('chats:startNew')},
+  mic:{begin:invoke('mic:begin'),end:invoke('mic:end'),onStopped(handler){if(typeof handler!=='function')return ()=>{};const listener=(_event,data)=>handler(data);ipcRenderer.on('mic:stopped',listener);return ()=>ipcRenderer.removeListener('mic:stopped',listener);}},
+  referenceMedia:{config:invoke('reference:config'),generate:invoke('reference:generate'),poll:invoke('reference:poll'),save:invoke('reference:save'),discard:invoke('reference:discard')},
   asr:{config:invoke('asr:config'),transcribe:invoke('asr:transcribe')},
   mediaReview:{request:invoke('media-review:request')},
   agent: { send: invoke('agent:send') },

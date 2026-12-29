@@ -129,3 +129,5 @@ test('dependency copy includes only valid wheel RECORD inventory, never external
  }
  fs.unlinkSync(path.join(site,dist,'RECORD'));assert.throws(()=>planDependencyRecords(site));
 });
+
+test('Windows tracked renderer includes the reviewed local audio worklet but no other public or private file',async()=>{const {selectTrackedDesktopFiles}=await policy();const entry=(p,mode='100644')=>mode+' '+('a'.repeat(40))+' 0\t'+p+'\0';const records=entry('desktop/index.html')+entry('desktop/brand.json')+entry('desktop/src/main.jsx')+entry('desktop/electron/main.cjs')+entry('desktop/public/local-speech-processor.js')+entry('desktop/public/private.json');assert.deepEqual(selectTrackedDesktopFiles(records),['brand.json','electron/main.cjs','index.html','public/local-speech-processor.js','src/main.jsx']);assert.throws(()=>selectTrackedDesktopFiles(entry('desktop/index.html')+entry('desktop/public/local-speech-processor.js','120000')));});

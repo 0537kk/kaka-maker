@@ -1,5 +1,6 @@
 // 豆包（火山方舟）真实媒体生成：图片同步、视频异步、SeedAudio 音频同步。
 // 供应商 Key 只在云端使用；失败不扣分，视频失败/过期退回已预扣的积分。
+import {createHash} from 'node:crypto';
 import { rows, row, run, now, tx, insertRow, addPoints, parseJson } from './db.js';
 import { HttpError } from './crud.js';
 import { getMediaRuntime, upstreamUrl, upstreamErrorMessage, getProviderState } from './ai-provider.js';
@@ -14,7 +15,7 @@ const mask = (text, secret) => {
   return s.replace(/sk-[A-Za-z0-9_-]{8,}/g, 'sk-***').replace(/ark-[A-Za-z0-9_-]{8,}/g, 'ark-***');
 };
 
-async function upstreamFetch(rt, suffix, { method = 'POST', body, student=false, timeout = 180000, noChargeNote = '；本次未扣积分' } = {}) {
+async function upstreamFetch(rt, suffix, { method = 'POST', body, student=false, privateMedia=false, timeout = 180000, noChargeNote = '；本次未扣积分' } = {}) {
   let res;
   try {
     res = await fetch(upstreamUrl(rt.baseUrl, suffix), {
@@ -25,9 +26,9 @@ async function upstreamFetch(rt, suffix, { method = 'POST', body, student=false,
     const why = e?.name === 'TimeoutError' ? '响应超时' : '无法连接';
     throw new HttpError(502, `${rt.label} 媒体服务${why}，请稍后重试${noChargeNote}`, 'upstream_unreachable');
   }
-  if(student&&!res.ok){try{await res.body?.cancel();}catch{}throw new HttpError(res.status===429?429:502,'外部媒体服务请求未成功，请稍后重试或联系机构管理员。','upstream_error');}
+  if((student||privateMedia)&&!res.ok){try{await res.body?.cancel();}catch{}throw new HttpError(res.status===429?429:502,'外部媒体服务请求未成功，请稍后重试或联系机构管理员。','upstream_error');}
   let text;
-  if(student){const parts=[];let length=0;for await(const piece of res.body??[]){const b=Buffer.from(piece);length+=b.length;if(length>9*1024*1024)throw new HttpError(502,'媒体服务响应超出审核大小限制，未交付媒体','media_review_output_unavailable');parts.push(b);}try{text=new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(parts));}catch{throw new HttpError(502,'媒体服务返回无效响应','upstream_bad_response');}}
+  if(student||privateMedia){const parts=[];let length=0;for await(const piece of res.body??[]){const b=Buffer.from(piece);length+=b.length;if(length>9*1024*1024)throw new HttpError(502,'媒体服务响应超出审核大小限制，未交付媒体','media_review_output_unavailable');parts.push(b);}try{text=new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(parts));}catch{throw new HttpError(502,'媒体服务返回无效响应','upstream_bad_response');}}
   else text=await res.text();
   if (!res.ok) {
     const message = student?'外部媒体服务请求未成功，请稍后重试或联系机构管理员。':upstreamErrorMessage(res.status, mask(text, rt.apiKey), rt.apiKey, rt.provider);
@@ -72,7 +73,7 @@ function base64DataUrl(kind, value) {
   return mime ? `data:${mime};base64,${value}` : null;
 }
 
-function settleMedia(db, { model, rt, orgId, userId, meetingId, prompt, points, modality, detail = {} }) {
+export function settleMedia(db, { model, rt, orgId, userId, meetingId, prompt, points, modality, detail = {} }) {
   const label = rt.label; const stamp = now();
   const org = row(db, 'SELECT balance_points FROM orgs WHERE id = ?', [orgId]);
   if (!org || Number(org.balance_points || 0) < points) throw new HttpError(402, '机构积分余额不足，请联系机构管理员充值后再试', 'insufficient_points');
@@ -201,10 +202,13 @@ export async function pollVideo(db, { orgId, userId, meetingId=null, taskId,stud
   // 查询已受理的任务只依赖提交时的供应商与任务编号。管理员之后改模型映射，
   // 不应让已预扣积分的任务失去查询与退款路径。
   const providerState = getProviderState(db, job.provider);
+  const ref=row(db,'SELECT provider_fingerprint FROM reference_media_requests WHERE job_id=?',[job.id]);
+  if(ref&&ref.provider_fingerprint!==createHash('sha256').update(JSON.stringify([providerState.provider,providerState.base_url,providerState.api_key_enc])).digest('hex'))
+    throw new HttpError(409,'已提交参考视频的原供应商连接已改变，请管理员核对原任务；不会重新提交或重复扣费','reference_model_changed');
   if (!providerState.enabled || !providerState.apiKey || providerState.keyError) throw new HttpError(503, `${providerState.label} 凭据尚未就绪，暂时无法查询已提交的视频任务`, 'provider_not_configured');
   const rt = { provider: providerState.provider, label: providerState.label, apiKey: providerState.apiKey, baseUrl: providerState.base_url || PROVIDER_DEFAULTS[providerState.provider].baseUrl };
   const p = await upstreamFetch(rt, `/contents/generations/tasks/${encodeURIComponent(job.upstream_task_id)}`, {
-    method: 'GET', student, timeout: 30000, noChargeNote: '；任务仍在处理中，本次查询不重复扣积分',
+    method: 'GET', student, privateMedia:!!ref, timeout: 30000, noChargeNote: '；任务仍在处理中，本次查询不重复扣积分',
   });
   // Another authorized in-flight poll may already have settled a refund.
   const current=loadJob();
@@ -222,6 +226,10 @@ export async function pollVideo(db, { orgId, userId, meetingId=null, taskId,stud
     if(student){
       run(db,"UPDATE ai_media_jobs SET status='succeeded',updated_at=? WHERE id=?",[now(),job.id]);
       return withheld(job);
+    }
+    if(ref){
+      let valid=false;try{const u=new URL(url);valid=u.protocol==='https:'&&!u.username&&!u.password&&!u.hash&&(!u.port||u.port==='443')&&['.volces.com','.volcengine.com','.byteimg.com','.volccdn.com','.bytecdntp.com'].some(x=>u.hostname.endsWith(x));}catch{}
+      if(!valid)throw new HttpError(502,'参考视频返回的下载地址不属于受信任的官方存储域名，未交付','upstream_bad_response');
     }
     if (typeof url !== 'string' || !url) throw new HttpError(502, `${rt.label} 标记任务成功但未返回视频地址，请稍后重试`, 'upstream_bad_response');
     run(db, 'UPDATE ai_media_jobs SET status = ?, updated_at = ? WHERE id = ?', ['succeeded', now(), job.id]);

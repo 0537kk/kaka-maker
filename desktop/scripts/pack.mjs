@@ -210,6 +210,7 @@ const stagedIcon=brandIcon?stagePackIcon(packResourceTemp,brandIcon):null;
 appPaths = await packager({
   dir: DESKTOP, out: packOut, name: APP_NAME, platform: 'darwin', arch: 'arm64', electronVersion, ...packDownload,
   appVersion: pkg.version, appBundleId: brandPlan.appBundleId, appCategoryType: 'public.app-category.education', appCopyright: `Copyright © 2026 ${APP_NAME}`, ...(stagedIcon?{icon:stagedIcon}:{}), asar: true, prune: false, overwrite: true,
+  extendInfo:{NSMicrophoneUsageDescription:'仅在你主动点击语音录制后，用麦克风准备本机语音转写；上传需要再次确认。'},
   extraResource: [runtimeManifestPath, path.join(RELEASES, 'update.json'), ...(updateTrustResource?[updateTrustResource]:[])],
   ignore: [/^\/node_modules\/(?!ws(\/|$))/, /^\/scripts(\/|$)/, /^\/build(\/|$)/, /^\/vite\.config\.mjs$/, /^\/index\.html$/, /^\/src(\/|$)/],
   quiet: true,

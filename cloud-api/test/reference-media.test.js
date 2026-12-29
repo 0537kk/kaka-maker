@@ -1,0 +1,74 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import http from 'node:http';
+import {deflateSync} from 'node:zlib';
+import {openDb,row,run,rows,insertRow,now} from '../src/db.js';
+import {buildApp} from '../src/app.js';
+import {seedDatabase} from '../src/seed.js';
+import {grantSyntheticStudentConsents} from './support/student-consent-fixtures.js';
+const KEY='ark-synthetic-reference-never-real';
+process.env.NODE_ENV='test';
+process.env.KAKA_AI_ENC_KEY='synthetic-reference-test-secret-not-production';
+function png(w,h){
+ const crc=b=>{let c=0xffffffff;for(const x of b){c^=x;for(let i=0;i<8;i++)c=(c>>>1)^((c&1)?0xedb88320:0);}return (c^0xffffffff)>>>0;};
+ const ch=(n,data)=>{const head=Buffer.alloc(8);head.writeUInt32BE(data.length);head.write(n,4);const tail=Buffer.alloc(4);tail.writeUInt32BE(crc(Buffer.concat([head.subarray(4),data])));return Buffer.concat([head,data,tail]);};
+ const ih=Buffer.alloc(13);ih.writeUInt32BE(w);ih.writeUInt32BE(h,4);ih[8]=8;ih[9]=2;
+ return Buffer.concat([Buffer.from('89504e470d0a1a0a','hex'),ch('IHDR',ih),ch('IDAT',deflateSync(Buffer.alloc((w*3+1)*h))),ch('IEND',Buffer.alloc(0))]).toString('base64');
+}
+const input='data:image/png;base64,'+png(320,320),imageModel='doubao-seedream-5-5-261028',videoModel='doubao-seedance-2-0-260128';
+test('adult reference uses documented payloads, exact pin, one charge, actual task proof; student blocked before dispatch',async t=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'kaka-ref-'));const calls=[];let fail=false,videoNo=0;
+ const server=http.createServer(async(req,res)=>{let raw='';for await(const b of req)raw+=b;const body=raw?JSON.parse(raw):null;calls.push({p:req.url,body,method:req.method});assert.equal(req.headers.authorization,'Bearer '+KEY);
+  res.writeHead(200,{'Content-Type':'application/json'});
+  res.end(JSON.stringify(req.method==='GET'?(req.url.endsWith('task-1')?{id:'reference-test-task-1',status:'failed'}:{id:'reference-test-task-2',status:'succeeded',content:{video_url:'https://test.volces.com/synthetic.mp4'}}):req.url.endsWith('/images/generations')?{data:[{b64_json:fail?'broken':png(320,320)}]}:{id:'reference-test-task-'+(++videoNo)}));
+ });
+ await new Promise(r=>server.listen(0,'127.0.0.1',r));const base='http://127.0.0.1:'+server.address().port+'/ark/v3';
+ const db=openDb(path.join(dir,'test.sqlite')),cloudDir=path.join(dir,'cloud');seedDatabase(db,cloudDir);grantSyntheticStudentConsents(db,null,['external_ai','media_upload']);const app=await buildApp({db,cloudDir});
+ t.after(async()=>{await app.close();db.close();server.close();fs.rmSync(dir,{recursive:true,force:true});});
+ const call=async(method,url,token,payload)=>{const r=await app.inject({method,url,headers:token?{authorization:'Bearer '+token}:{},payload});return {status:r.statusCode,json:r.json()};};
+ const login=async(account,password)=>(await call('POST','/api/auth/login',null,{account,password})).json.token;
+ const admin=await login('13800000099','KakaDevOnlyFixture!2026'),teacher=await login('13800000002','teacher123'),student=await login('13800000003','student123');
+ assert.ok(admin&&teacher&&student);
+ for(const [slot,model] of [['kaka-image',imageModel],['kaka-video',videoModel]]){const id=row(db,'SELECT id FROM ai_models WHERE name=?',[slot]).id;const r=await call('PUT','/api/admin/ai-models/'+id+'/integration',admin,{provider:'doubao',base_url:base,api_key:KEY,upstream_model:model,enabled:true});assert.equal(r.status,200,JSON.stringify(r.json));}
+ const dirCfg=async token=>(await call('GET','/api/org/ai/runtime-config',token)).json.data.reference_media_models;
+ const slots=await dirCfg(teacher);assert.equal(slots?.length,2);assert.deepEqual(await dirCfg(student),[]);
+ const image=slots.find(x=>x.id==='kaka-image'),video=slots.find(x=>x.id==='kaka-video');assert.deepEqual(image.modes,['image_to_image']);assert.ok(video.modes.includes('first_frame'));
+ const req=(binding,mode,id)=>({confirmed:true,mode,prompt:'合成图形实验',image_data_uri:input,request_id:'reference-fixture-'+id,expected_provider:binding.provider,expected_upstream_model:binding.upstream_model,expected_binding_version:binding.binding_version,expected_points:binding.price_per_call});
+ const url='/api/org/ai/reference-media/';
+ const bal=()=>row(db,'SELECT balance_points FROM orgs WHERE id=1').balance_points;let before=bal();
+ const invoke=(type,body,token=teacher)=>call('POST',url+type,token,body);
+ const blocked=await invoke('image',req(image,'image_to_image','student'),student);assert.equal(blocked.status,403);assert.equal(blocked.json.error.code,'student_media_review_unsupported');assert.equal(calls.length,0);
+ for(const body of [{...req(image,'image_to_image','wrongpin'),expected_binding_version:'f'.repeat(64)},{...req(image,'image_to_image','url'),image_data_uri:'https://example.invalid/p.png'},{...req(image,'image_to_image','badfee'),expected_points:0},{...req(image,'first_frame','wrongmode')}])assert.ok((await invoke('image',body)).status>=400);
+ assert.equal(calls.length,0);assert.equal(bal(),before);
+ let r=await invoke('image',req(image,'image_to_image','success'));assert.equal(r.status,200,JSON.stringify(r.json));assert.equal(r.json.data.url,input);assert.equal(bal(),before-image.price_per_call);
+ assert.deepEqual(calls.at(-1).body,{model:imageModel,prompt:'合成图形实验',image:input,response_format:'b64_json',output_format:'png',size:'2K',watermark:true});
+ r=await invoke('image',req(image,'image_to_image','success'));assert.equal(r.status,409);assert.equal(calls.length,1);
+ before=bal();fail=true;r=await invoke('image',req(image,'image_to_image','bad-output'));assert.equal(r.status,502);assert.equal(bal(),before);fail=false;
+ r=await invoke('video',req(video,'first_frame','video'));assert.equal(r.status,200,JSON.stringify(r.json));
+ const task=r.json.data.task_id;assert.ok(task);assert.equal(bal(),before-video.price_per_call);
+ assert.deepEqual(calls.at(-1).body,{model:videoModel,content:[{type:'text',text:'合成图形实验'},{type:'image_url',image_url:{url:input},role:'first_frame'}]});
+ const poll=await call('GET','/api/org/ai/video-generate/'+task,teacher);assert.equal(poll.status,200,JSON.stringify(poll.json));assert.equal(poll.json.data.refunded,true);assert.equal(bal(),before);
+ assert.equal((await call('GET','/api/org/ai/video-generate/'+task,teacher)).json.data.refunded,true);assert.equal(bal(),before);
+ // Teacher-owned live classroom, strict URL/body consistency and actual
+ // original-task accounting; ended classroom may only reconcile accepted job.
+ const teacherId=row(db,"SELECT id FROM users WHERE role='teacher' AND org_id=1").id;
+ const classId=row(db,"SELECT id FROM classes WHERE teacher_id=? AND status='active'",[teacherId]).id;
+ const lessonId=row(db,"SELECT id FROM lessons WHERE status='published'").id;
+ const meeting=insertRow(db,'meetings',{org_id:1,class_id:classId,lesson_id:lessonId,title:'综合模拟课堂',state:'live',opened_by:teacherId,join_code:"SYNTHREF",cap_per_student:2,started_at:now()});
+ insertRow(db,'meeting_members',{meeting_id:meeting,user_id:teacherId});
+ const scoped=url+'video/meetings/'+meeting,wrong=await call('POST',scoped,teacher,{...req(video,'reference_image','wrong-room'),meeting_id:meeting+1});assert.equal(wrong.status,403);
+ const reference=await call('POST',scoped,teacher,{...req(video,'reference_image','class-video'),meeting_id:meeting});
+ assert.equal(reference.status,200,JSON.stringify(reference.json));assert.equal(calls.at(-1).body.content[1].role,'reference_image');
+ assert.equal(row(db,'SELECT meeting_id FROM usage_records WHERE id=?',[reference.json.data.usage_id]).meeting_id,meeting);
+ run(db,"UPDATE meetings SET state='ended' WHERE id=?",[meeting]);
+ const sentCount=calls.length;assert.equal((await call('POST',scoped,teacher,req(video,'first_frame','ended'))).status,409);assert.equal(calls.length,sentCount);
+ const done=await call('GET','/api/org/ai/video-generate/'+reference.json.data.task_id,teacher);assert.equal(done.status,200,JSON.stringify(done.json));assert.equal(done.json.data.url,'https://test.volces.com/synthetic.mp4');
+ const packageId=row(db,'SELECT package_id FROM users WHERE id=?',[teacherId]).package_id;
+ run(db,"UPDATE billing_packages SET allowed_models='[]' WHERE id=?",[packageId]);assert.deepEqual(await dirCfg(teacher),[]);assert.equal((await invoke('image',req(image,'image_to_image','blocked-pkg'))).status,403);
+ run(db,"UPDATE billing_packages SET allowed_models=NULL WHERE id=?",[packageId]);
+ const logs=rows(db,'SELECT detail FROM usage_records').map(x=>x.detail).join('');assert.ok(!logs.includes(input)&&!logs.includes('合成图形实验'));
+ run(db,"UPDATE ai_models SET upstream_model='ep-custom-unknown' WHERE name='kaka-image'");assert.equal((await dirCfg(teacher)).some(x=>x.id==='kaka-image'),false);
+});

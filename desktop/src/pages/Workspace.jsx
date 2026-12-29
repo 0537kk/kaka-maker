@@ -10,6 +10,7 @@ import VisionTool from './VisionTool.jsx';
 import StudentGeneratedMedia from './StudentGeneratedMedia.jsx';
 import AsrTool from './AsrTool.jsx';
 import CreativeMaterialLibrary from './CreativeMaterialLibrary.jsx';
+import ReferenceMediaTool from './ReferenceMediaTool.jsx';
 import KnowledgeTool from './KnowledgeTool.jsx';
 import TeachingTools from './TeachingTools.jsx';
 import PublicShare,{publicShareAccess} from './PublicShare.jsx';
@@ -98,6 +99,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
   const [mediaTool, setMediaTool] = useState(null);
   const [visionTool,setVisionTool]=useState(null);
   const [asrTool,setAsrTool]=useState(null);
+  const [referenceTool,setReferenceTool]=useState(null);
   const [knowledgeTool,setKnowledgeTool]=useState(null);
   const [teachingTool,setTeachingTool]=useState(null);
   const [sharingTool,setSharingTool]=useState(null);
@@ -229,7 +231,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
   function closeConversation(){conversationRef.current=null;setConversationTool(null);}
   function openConversation(mode){
     const cur=projectRef.current,c=chatContext(cur);
-    if(!conversationAllowed||!contextCurrent(c)||workspaceFileBusy()||codeDirtyRef.current||checkpointRef.current||conversationRef.current||sharingTool||visionTool||asrTool||knowledgeTool||teachingTool||mediaTool||materialsOpen||modelBusy)return;
+    if(!conversationAllowed||!contextCurrent(c)||workspaceFileBusy()||codeDirtyRef.current||checkpointRef.current||conversationRef.current||sharingTool||visionTool||asrTool||referenceTool||knowledgeTool||teachingTool||mediaTool||materialsOpen||modelBusy)return;
     const context={...c,mode,title:cur.meta.title,draftSnapshot:draft};conversationRef.current=context;setConversationTool(context);setPlusOpen(false);setModelOpen(false);
   }
   async function prepareConversation(c,retry=false){
@@ -257,7 +259,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
       if(fresh?.meta?.id!==c.projectId||fresh.fileGeneration!==r.fileGeneration||!Array.isArray(fresh.messages)||fresh.messages.length!==0||!Array.isArray(fresh.files))throw Error('新对话本机状态无法核对。');
       await activateRunProject(fresh,c.epoch);if(!conversationCurrent(c))return;
       chatWritesRef.current.delete(chatKey(c));setChatSaveView(null);runningRef.current=null;setRunning(null);setStatusText('');setToolInfo(null);setLiveAssistantText('');resetRunState();
-      mediaSeqRef.current++;setMediaTool(null);setVisionTool(null);setAsrTool(null);setKnowledgeTool(null);setTeachingTool(null);setSharingTool(null);setMaterialsOpen(false);setMediaBusy(false);setMediaResult(null);setPlusOpen(false);setModelOpen(false);
+      mediaSeqRef.current++;setMediaTool(null);setVisionTool(null);setAsrTool(null);setReferenceTool(null);setKnowledgeTool(null);setTeachingTool(null);setSharingTool(null);setMaterialsOpen(false);setMediaBusy(false);setMediaResult(null);setPlusOpen(false);setModelOpen(false);
       closeConversation();setCurrentProject(fresh);setDraft(draftChoice==='keep'?c.draftSnapshot:'');setStage('chat');setCode('');setCodeStale(false);setCodeError('');setPreviewVersion(v=>v+1);
       notify(archive?`已开启新对话，${archive.messageCount} 条旧消息已归档到本机。作品文件、云端作品和检查点保持不变。`:'已开启新对话，当前没有旧消息需要归档。','success');
     }catch(e){if(conversationCurrent(c)){setLoadError('新对话可能已开启，但未能重新核对本机状态，请重新加载作品，不要重复创建。');throw Error('新对话已请求成功，但重新核对失败，请重新加载作品，不要重复创建。');}}
@@ -268,7 +270,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
   function isCheckpointCurrent(context){return Boolean(mountedRef.current&&checkpointRef.current===context&&checkpointAccessRef.current&&sessionEpochRef.current===context.epoch&&identityRef.current===context.identity&&currentIdRef.current===context.projectId&&projectRef.current?.meta?.id===context.projectId);}
   function openCheckpointTool(){
     const cur=projectRef.current?.meta;
-    if(!checkpointAllowed||!cur||cur.id!==currentIdRef.current||workspaceFileBusy()||chatRecord(chatContext())?.pending||conversationRef.current||checkpointRef.current||sharingTool||visionTool||asrTool||knowledgeTool||teachingTool||mediaTool||materialsOpen)return;
+    if(!checkpointAllowed||!cur||cur.id!==currentIdRef.current||workspaceFileBusy()||chatRecord(chatContext())?.pending||conversationRef.current||checkpointRef.current||sharingTool||visionTool||asrTool||referenceTool||knowledgeTool||teachingTool||mediaTool||materialsOpen)return;
     const context={projectId:cur.id,epoch:session.epoch,identity:sessionIdentity,title:cur.title};
     checkpointRef.current=context;setCheckpointTool(context);setPlusOpen(false);setModelOpen(false);
   }
@@ -321,7 +323,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
 
   useEffect(()=>{
     if(access.ai)return;
-    mediaSeqRef.current+=1;setMediaTool(null);setVisionTool(null);setAsrTool(null);setModelOpen(false);setPlusOpen(false);setMaterialsOpen(false);setMediaBusy(false);
+    mediaSeqRef.current+=1;setMediaTool(null);setVisionTool(null);setAsrTool(null);setReferenceTool(null);setModelOpen(false);setPlusOpen(false);setMaterialsOpen(false);setMediaBusy(false);
     if(runningRef.current)stopActive(true).catch(()=>{});
   },[access.ai]);
 
@@ -655,7 +657,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
     if(checkpointRef.current||conversationRef.current)return;
     const cur=projectRef.current?.meta;
     if(!sharingAllowed||!cur?.cloudWorkId||bindingAccess[cur.id]!=='owner'||opening||loading||cur.id!==currentIdRef.current||!Number.isSafeInteger(session?.epoch)||mediaBusy)return;
-    mediaSeqRef.current++;setMediaTool(null);setVisionTool(null);setAsrTool(null);setKnowledgeTool(null);setTeachingTool(null);setPlusOpen(false);setModelOpen(false);setMaterialsOpen(false);
+    mediaSeqRef.current++;setMediaTool(null);setVisionTool(null);setAsrTool(null);setReferenceTool(null);setKnowledgeTool(null);setTeachingTool(null);setPlusOpen(false);setModelOpen(false);setMaterialsOpen(false);
     setSharingTool({projectId:cur.id,epoch:session.epoch});
   }
   function openTeachingTool(){
@@ -663,7 +665,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
     setSharingTool(null);
     const cur=projectRef.current?.meta;
     if(!teachingAllowed||!cur||opening||loading||cur.id!==currentIdRef.current||!Number.isSafeInteger(session?.epoch)||mediaBusy)return;
-    mediaSeqRef.current++;setMediaTool(null);setVisionTool(null);setAsrTool(null);setKnowledgeTool(null);setPlusOpen(false);setModelOpen(false);setMaterialsOpen(false);
+    mediaSeqRef.current++;setMediaTool(null);setVisionTool(null);setAsrTool(null);setReferenceTool(null);setKnowledgeTool(null);setPlusOpen(false);setModelOpen(false);setMaterialsOpen(false);
     setTeachingTool({projectId:cur.id,projectTitle:cur.title,epoch:session.epoch,classroom:classroomDisplay(cur)});
   }
   function insertTeachingDraft(template){
@@ -679,7 +681,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
     setSharingTool(null);
     const cur=projectRef.current?.meta;
     if(!knowledgeAllowed||!cur||opening||loading||cur.id!==currentIdRef.current||!Number.isSafeInteger(session?.epoch)||mediaBusy)return;
-    mediaSeqRef.current++;setMediaTool(null);setVisionTool(null);setAsrTool(null);setTeachingTool(null);setPlusOpen(false);setModelOpen(false);setMaterialsOpen(false);
+    mediaSeqRef.current++;setMediaTool(null);setVisionTool(null);setAsrTool(null);setReferenceTool(null);setTeachingTool(null);setPlusOpen(false);setModelOpen(false);setMaterialsOpen(false);
     setKnowledgeTool({projectId:cur.id,projectTitle:cur.title,epoch:session.epoch,generation:projectRef.current.fileGeneration??0,initialQuestion:draft});
   }
   function openVisionTool(){
@@ -693,6 +695,12 @@ export default function Workspace({ user, session, access, notify, engine, onMod
     setVisionTool({projectId:cur.id,projectTitle:cur.title,epoch:session.epoch,generation:projectRef.current.fileGeneration??0});
   }
 
+  function openReferenceTool(){
+    const cur=projectRef.current,c=chatContext(cur);
+    if(!access.ai||!['teacher','org_admin'].includes(session?.user?.role)||!k.referenceMedia?.config||!contextCurrent(c)||workspaceFileBusy()||checkpointRef.current||conversationRef.current)return;
+    mediaSeqRef.current++;setMediaTool(null);setVisionTool(null);setAsrTool(null);setKnowledgeTool(null);setTeachingTool(null);setSharingTool(null);setMaterialsOpen(false);setPlusOpen(false);setModelOpen(false);
+    setReferenceTool({...c,projectTitle:cur.meta.title});
+  }
   function openAsrTool(){
     const cur=projectRef.current,c=chatContext(cur);
     if(!access.ai||!mediaUploadAllowed||paidBlock('kaka-asr')||!engine?.asrModel||!k.asr?.config||!k.asr?.transcribe||!contextCurrent(c)||workspaceFileBusy()||checkpointRef.current||conversationRef.current)return;
@@ -840,7 +848,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
     setTransferOpen(false);closeCheckpointTool();closeConversation();const previous=chatContext();const seq=++openSeqRef.current;
     const current=()=>mountedRef.current&&seq===openSeqRef.current;
     // 切换作品后，旧媒体对话框/轮询不再作用于新作品。
-    mediaSeqRef.current++;setMediaTool(null);setVisionTool(null);setAsrTool(null);setKnowledgeTool(null);setTeachingTool(null);setSharingTool(null);setMediaBusy(false);setMaterialsOpen(false);
+    mediaSeqRef.current++;setMediaTool(null);setVisionTool(null);setAsrTool(null);setReferenceTool(null);setKnowledgeTool(null);setTeachingTool(null);setSharingTool(null);setMediaBusy(false);setMaterialsOpen(false);
     const oldRun=runRef.current;resetRunState();setOpening(true);
     if (runningRef.current) await stopActive(true);
     if (isRunBusy(oldRun)&&oldRun.status!=='preparing')try{await k.projects.stopRun(runEnvelope(oldRun));}catch{/* activate validates termination */}
@@ -1140,8 +1148,8 @@ export default function Workspace({ user, session, access, notify, engine, onMod
   const runStartDisabled=Boolean(!pythonAllowed||runBusy||savingCode||runningHere||engineStopping||fileMutation||syncing||publishing||opening||checkpointTool||conversationTool||mediaBusy);
   const chatRecordView=chatSaveView?.key===chatKey(chatContext(project))?chatSaveView:null;
   const conversationVisible=Boolean(conversationAllowed&&conversationTool&&conversationCurrent(conversationTool));
-  const conversationBlocked=Boolean(fileMutation||syncing||publishing||runningHere||engineStopping||runBusy||savingCode||deletingFile||loading||opening||loadError||codeDirty||mediaBusy||sharingTool||visionTool||asrTool||knowledgeTool||teachingTool||mediaTool||materialsOpen||modelBusy||checkpointTool);
-  const checkpointBusy=Boolean(conversationTool||chatRecordView?.pending||fileMutation||syncing||publishing||runningHere||engineStopping||runBusy||savingCode||deletingFile||loading||opening||loadError||mediaBusy||sharingTool||visionTool||asrTool||knowledgeTool||teachingTool||mediaTool||materialsOpen);
+  const conversationBlocked=Boolean(fileMutation||syncing||publishing||runningHere||engineStopping||runBusy||savingCode||deletingFile||loading||opening||loadError||codeDirty||mediaBusy||sharingTool||visionTool||asrTool||referenceTool||knowledgeTool||teachingTool||mediaTool||materialsOpen||modelBusy||checkpointTool);
+  const checkpointBusy=Boolean(conversationTool||chatRecordView?.pending||fileMutation||syncing||publishing||runningHere||engineStopping||runBusy||savingCode||deletingFile||loading||opening||loadError||mediaBusy||sharingTool||visionTool||asrTool||referenceTool||knowledgeTool||teachingTool||mediaTool||materialsOpen);
   const checkpointReason=codeDirty?'当前编辑有未保存的修改。请关闭检查点，先保存代码或明确取消未保存修改，再继续。':checkpointBusy?'作品正在加载、创作、运行、写入或同步，请等待结束后再操作检查点。':'';
   const checkpointVisible=Boolean(checkpointAllowed&&checkpointTool&&checkpointTool.projectId===meta.id&&checkpointTool.epoch===session?.epoch&&isCheckpointCurrent(checkpointTool));
   const workspaceTag = `U-${String(user?.id || '0000').padStart(4, '0')}`;
@@ -1234,7 +1242,8 @@ export default function Workspace({ user, session, access, notify, engine, onMod
                     <button type="button" key={label} className="km-tool-btn" disabled={!externalAllowed||studentMedia&&kind!=='video'&&!mediaUploadAllowed||Boolean(paidBlock(kind==='audio'?'kaka-voice':`kaka-${kind}`))} title={!externalAllowed||studentMedia&&kind!=='video'&&!mediaUploadAllowed?CONSENT_MESSAGE:paidBlock(kind==='audio'?'kaka-voice':`kaka-${kind}`)||undefined} onClick={() => openMediaTool(kind, label, noun)}><Icon name={icon} size={15} />{label}</button>
                   ))}
                   <button type="button" className="km-tool-btn" aria-label="图片理解" disabled={!mediaUploadAllowed||Boolean(paidBlock('kaka-vision'))||!engine?.visionModel||!project?.meta?.id||opening||loading||!Number.isSafeInteger(session?.epoch)} title={!mediaUploadAllowed?CONSENT_MESSAGE:paidBlock('kaka-vision')||(engine?.visionModel?'只理解明确选择的一张图片':'图片理解尚未配置，请刷新模型目录或联系老师')} onClick={openVisionTool}><Icon name="eye" size={15}/>图片理解{!engine?.visionModel?'（未开通）':''}</button>
-                  <button type="button" className="km-tool-btn" aria-label="语音转文字" disabled={!mediaUploadAllowed||Boolean(paidBlock('kaka-asr'))||!engine?.asrModel||!k.asr?.config||!k.asr?.transcribe||!project?.meta?.id||opening||loading||runningHere||runBusy||syncing||publishing||mediaBusy||!Number.isSafeInteger(session?.epoch)} title={!mediaUploadAllowed?CONSENT_MESSAGE:paidBlock('kaka-asr')||(engine?.asrModel?'仅转写明确选择的本地 WAV 语音':'语音转写尚未配置，请刷新模型目录或联系老师')} onClick={openAsrTool}><Icon name="audio" size={15}/>语音转文字{!engine?.asrModel?'（未开通）':''}</button>
+                  <button type="button" className="km-tool-btn" aria-label="语音转文字" disabled={!mediaUploadAllowed||Boolean(paidBlock('kaka-asr'))||!engine?.asrModel||!k.asr?.config||!k.asr?.transcribe||!project?.meta?.id||opening||loading||runningHere||runBusy||syncing||publishing||mediaBusy||!Number.isSafeInteger(session?.epoch)} title={!mediaUploadAllowed?CONSENT_MESSAGE:paidBlock('kaka-asr')||(engine?.asrModel?'仅转写明确选择或录制并确认的本地语音':'语音转写尚未配置，请刷新模型目录或联系老师')} onClick={openAsrTool}><Icon name="audio" size={15}/>语音转文字{!engine?.asrModel?'（未开通）':''}</button>
+                  {['teacher','org_admin'].includes(session?.user?.role)&&k.referenceMedia?.config&&<button type="button" className="km-tool-btn" aria-label="参考图创作" disabled={!project?.meta?.id||opening||loading||runningHere||runBusy||syncing||publishing||mediaBusy} title="已核实真实图生图与参考图视频" onClick={openReferenceTool}><Icon name="image" size={15}/>参考图创作</button>}
                   {knowledgeAllowed&&<button type="button" className="km-tool-btn" aria-label="知识库" disabled={!project?.meta?.id||opening||loading||!Number.isSafeInteger(session?.epoch)} title="检索授权知识、明确选择引用片段" onClick={openKnowledgeTool}><Icon name="book" size={15}/>知识库</button>}
                   {teachingAllowed&&<button type="button" className="km-tool-btn" aria-label="教学工具" disabled={!project?.meta?.id||opening||loading||!Number.isSafeInteger(session?.epoch)} title="官方只读课时概要、课堂计时及文本技能" onClick={openTeachingTool}><Icon name="clock" size={15}/>教学工具</button>}
                 </div>
@@ -1455,6 +1464,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
       {teachingAllowed&&teachingTool&&teachingTool.projectId===meta.id&&teachingTool.epoch===session?.epoch&&<TeachingTools key={teachingTool.epoch+':'+teachingTool.projectId} session={session} projectId={teachingTool.projectId} projectTitle={teachingTool.projectTitle} classroom={teachingTool.classroom} canInsert={access.ai&&!runningHere} notify={notify} onInsertDraft={insertTeachingDraft} onClose={()=>setTeachingTool(null)}/>}
       {knowledgeAllowed&&knowledgeTool&&knowledgeTool.projectId===meta.id&&knowledgeTool.epoch===session?.epoch&&knowledgeTool.generation===(project?.fileGeneration??0)&&<KnowledgeTool key={knowledgeTool.epoch+':'+knowledgeTool.projectId+':'+knowledgeTool.generation+':'+knowledgeModelKey} session={session} projectId={knowledgeTool.projectId} expectedGeneration={knowledgeTool.generation} projectTitle={knowledgeTool.projectTitle} initialQuestion={knowledgeTool.initialQuestion} model={knowledgeModel} notify={notify} onModelChange={onModelChange} onClose={()=>setKnowledgeTool(null)}/>}
       {access.ai&&mediaUploadAllowed&&asrTool&&asrTool.projectId===meta.id&&asrTool.identity===sessionIdentity&&asrTool.epoch===session?.epoch&&asrTool.generation===(project?.fileGeneration??0)&&<AsrTool key={asrTool.epoch+':'+asrTool.projectId+':'+asrTool.generation} session={session} projectId={asrTool.projectId} expectedGeneration={asrTool.generation} projectTitle={asrTool.projectTitle} notify={notify} canInsert={!runningHere&&!runBusy} onInsertDraft={insertAsrDraft} onClose={()=>setAsrTool(null)}/>}
+      {access.ai&&['teacher','org_admin'].includes(session?.user?.role)&&referenceTool&&referenceTool.projectId===meta.id&&referenceTool.identity===sessionIdentity&&referenceTool.epoch===session?.epoch&&referenceTool.generation===(project?.fileGeneration??0)&&<ReferenceMediaTool key={referenceTool.epoch+':'+referenceTool.projectId+':'+referenceTool.generation} session={session} projectId={referenceTool.projectId} expectedGeneration={referenceTool.generation} projectTitle={referenceTool.projectTitle} onSaved={()=>void refreshFiles(referenceTool.projectId,referenceTool.generation)} onClose={()=>setReferenceTool(null)}/>}
       {access.ai&&mediaUploadAllowed&&visionTool&&visionTool.projectId===meta.id&&visionTool.epoch===session?.epoch&&visionTool.generation===(project?.fileGeneration??0)&&<VisionTool key={visionTool.epoch+':'+visionTool.projectId+':'+visionTool.generation} session={session} projectId={visionTool.projectId} expectedGeneration={visionTool.generation} projectTitle={visionTool.projectTitle} notify={notify} onClose={()=>setVisionTool(null)}/>}
       {access.ai&&studentMedia&&mediaTool&&<StudentGeneratedMedia key={session?.epoch+':'+meta.id+':'+(project?.fileGeneration??0)+':'+mediaTool.kind} tool={mediaTool} session={session} projectId={meta.id} generation={project?.fileGeneration??0} notify={notify} onSaved={()=>refreshFiles(meta.id,project?.fileGeneration??0)} onClose={closeMediaTool}/>}
       {access.ai && !studentMedia && mediaTool && (

@@ -1,7 +1,8 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {Icon} from '../components/Icons.jsx';
 import {k} from '../cloud.js';
-import {prepareAsrAudio} from '../asr-audio.mjs';
+import {prepareLocalSpeech} from '../local-speech.mjs';
+import LocalSpeechRecorder from './LocalSpeechRecorder.jsx';
 import './AsrTool.css';
 import {useStudentInputMediaReview,StudentInputMediaReview} from './StudentInputMediaReview.jsx';
 
@@ -36,6 +37,7 @@ const msg=e=>e?.message||'语音转写未完成。';
 export default function AsrTool({session,projectId,expectedGeneration,projectTitle,canInsert,notify,onInsertDraft,onClose}){
  const env={projectId,expectedEpoch:session?.epoch,expectedGeneration};
  const [binding,setBinding]=useState(null),[loading,setLoading]=useState(true),[bindingError,setBindingError]=useState('');
+ const [recording,setRecording]=useState(false);
  const [audio,setAudio]=useState(null),[preparing,setPreparing]=useState(false),[audioError,setAudioError]=useState('');
  const [confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false),[result,setResult]=useState(null),[error,setError]=useState('');
  const alive=useRef(true),selectionSeq=useRef(0),bindingSeq=useRef(0),requestLock=useRef(false);
@@ -56,23 +58,23 @@ export default function AsrTool({session,projectId,expectedGeneration,projectTit
  }
  useEffect(()=>{alive.current=true;void loadBinding();return()=>{alive.current=false;selectionSeq.current++;bindingSeq.current++;};},[]);
  async function selectAudio(e){
-   if(requestLock.current)return;
+   if(requestLock.current||recording||review.active||review.busy)return;
    const file=e.currentTarget.files?.length===1?e.currentTarget.files[0]:null,seq=++selectionSeq.current;
    e.currentTarget.value='';setAudio(null);setConfirmed(false);setResult(null);setError('');setAudioError('');
    if(!file){setPreparing(false);return;}
    setPreparing(true);const active=()=>alive.current&&seq===selectionSeq.current&&!requestLock.current;
-   try{const prepared=await prepareAsrAudio(file,{active});if(active())setAudio(prepared);}
+   try{const prepared=await prepareLocalSpeech(file,{active});if(active())setAudio(prepared);}
    catch(error){if(active())setAudioError(msg(error));}
    finally{if(active())setPreparing(false);}
  }
- function removeAudio(){if(requestLock.current)return;selectionSeq.current++;setAudio(null);setPreparing(false);setAudioError('');setConfirmed(false);setResult(null);setError('');}
+ function removeAudio(){if(requestLock.current||review.active||review.busy)return;selectionSeq.current++;setAudio(null);setPreparing(false);setAudioError('');setConfirmed(false);setResult(null);setError('');}
  function close(){
    if(requestLock.current&&!window.confirm('语音请求正在处理。关闭只会丢弃本机结果；如果已发送，无法撤回音频或保证退还积分。仍要关闭吗？'))return;
    alive.current=false;selectionSeq.current++;bindingSeq.current++;setAudio(null);setResult(null);onClose?.();
  }
  async function submit(e){
    e.preventDefault();
-   if(!alive.current||requestLock.current||!confirmed||!binding||!audio||loading||preparing||!Number.isSafeInteger(env.expectedEpoch)||!Number.isSafeInteger(expectedGeneration)||student&&(!review.approved||!(Date.parse(review.record?.expires_at)>Date.now())))return;
+   if(!alive.current||requestLock.current||!confirmed||!binding||!audio||loading||preparing||recording||!Number.isSafeInteger(env.expectedEpoch)||!Number.isSafeInteger(expectedGeneration)||student&&(!review.approved||!(Date.parse(review.record?.expires_at)>Date.now())))return;
    const model=binding,clip=audio;
    requestLock.current=true;setBusy(true);setConfirmed(false);setResult(null);setError('');
    try{
@@ -105,16 +107,17 @@ export default function AsrTool({session,projectId,expectedGeneration,projectTit
    <button type="button" className="asr-secondary" disabled={loading||busy} onClick={()=>void loadBinding()}><Icon name="refresh" size={14}/>刷新服务</button>
   </section>
   {bindingError&&<p className="asr-error" role="alert">{bindingError}</p>}
-  <div className="asr-privacy"><Icon name="shield" size={20}/><div><b>只有你明确选择的语音才会被发送</b><p>不会开启麦克风、录音、扫描项目或上传其他文件。请仅选择你有权使用并获必要外发授权的语音。不要上传未经授权的未成年人或他人声音、姓名、地址、身份、私密谈话等内容。</p><p>语音仅在本机重编码为 16 kHz 单声道 PCM16 WAV，移除原始文件名与元数据；语音说出的隐私内容不会自动消除。下面的可播放预览就是将要发送的音频。</p></div></div>
+  <div className="asr-privacy"><Icon name="shield" size={20}/><div><b>只有你明确选择的语音才会被发送</b><p>不会自动开启麦克风、扫描项目或上传其他文件。可以主动录制本机麦克风，或选择本地 WAV/MP3。请仅选择你有权使用并获必要外发授权的语音。不要上传未经授权的未成年人或他人声音、姓名、地址、身份、私密谈话等内容。</p><p>语音仅在本机重编码为 16 kHz 单声道 PCM16 WAV，移除原始文件名与元数据；语音说出的隐私内容不会自动消除。下面的可播放预览就是将要发送的音频。</p></div></div>
   <form className="asr-form" onSubmit={submit}>
-   <label>选择本地 WAV 语音<input type="file" accept=".wav,audio/wav,audio/x-wav" aria-label="选择本地 WAV 语音" disabled={!ready||busy||review.active||review.busy} onChange={selectAudio}/><small>标准无压缩 PCM16 WAV，单/双声道，8–48 kHz，1–60 秒，原文件 ≤16 MiB。不支持 MP3、压缩 WAV 或其他容器。</small></label>
+   <label>选择本地 WAV 或 MP3 语音<input type="file" accept=".wav,.mp3,audio/wav,audio/x-wav,audio/mpeg" aria-label="选择本地 WAV 语音" disabled={!ready||busy||recording||review.active||review.busy} onChange={selectAudio}/><small>PCM16 WAV（单/双声道，8–48 kHz）或标准 MP3；1–60 秒，原文件 ≤16 MiB。其他格式请先在本机另存为 PCM WAV。</small></label>
+   <LocalSpeechRecorder env={env} disabled={!ready||busy||preparing||review.active||review.busy} onStart={removeAudio} onActiveChange={setRecording} onPrepared={clip=>{setAudio(clip);setConfirmed(false);setAudioError('');}} onError={setAudioError}/>
    {preparing&&<p className="asr-loading" role="status">正在本机核对并重编码音频…（未上传）</p>}
    {audioError&&<p className="asr-error" role="alert">{audioError}</p>}
-   {audio?<div className="asr-preview" data-testid="asr-local-preview"><div className="asr-preview-title"><b>实际发包语音（本地预览）</b><button type="button" className="asr-secondary" disabled={busy||review.active||review.busy} onClick={removeAudio}>移除音频</button></div><audio aria-label="本地重编码语音预览" controls preload="metadata" src={audio.audioDataUri}/><small>{duration.toFixed(2)} 秒 · {(duration/60).toFixed(4)} 分钟 · {(audio.bytes/1024).toFixed(1)} KiB · PCM16 mono 16 kHz</small>{ready&&<div className="asr-quote"><span>服务商：{binding.provider_label}</span><b>预计 {pointsFor(binding,audio)} 积分</b></div>}</div>:<div className="asr-empty"><Icon name="audio" size={30}/><span>尚未选择语音，不会上传任何文件。</span></div>}
-   {student&&<StudentInputMediaReview review={review} ready={Boolean(ready&&audio&&!busy&&!preparing)} noun="语音"/>}
-   <label className="asr-confirm"><input type="checkbox" aria-label="确认仅共享选中的语音" checked={confirmed} disabled={!ready||!audio||preparing||busy||student&&!review.approved} onChange={e=>setConfirmed(e.target.checked)}/><span>我确认已获所选语音及其中说话人的使用与外发授权，不包含未经授权的未成年人或他人语音及个人隐私；仅将上面的重编码语音发送给已核对的 {ready?binding.provider_label:'服务商'}（{ready?binding.provider_host:'待确认'}），并同意上面显示的预计机构积分。</span></label>
+   {audio?<div className="asr-preview" data-testid="asr-local-preview"><div className="asr-preview-title"><b>实际发包语音（本地预览）</b><button type="button" className="asr-secondary" disabled={busy||recording||review.active||review.busy} onClick={removeAudio}>移除音频</button></div><audio aria-label="本地重编码语音预览" controls preload="metadata" src={audio.audioDataUri}/><small>{duration.toFixed(2)} 秒 · {(duration/60).toFixed(4)} 分钟 · {(audio.bytes/1024).toFixed(1)} KiB · PCM16 mono 16 kHz</small>{ready&&<div className="asr-quote"><span>服务商：{binding.provider_label}</span><b>预计 {pointsFor(binding,audio)} 积分</b></div>}</div>:<div className="asr-empty"><Icon name="audio" size={30}/><span>尚未选择语音，不会上传任何文件。</span></div>}
+   {student&&<StudentInputMediaReview review={review} ready={Boolean(ready&&audio&&!busy&&!preparing&&!recording)} noun="语音"/>}
+   <label className="asr-confirm"><input type="checkbox" aria-label="确认仅共享选中的语音" checked={confirmed} disabled={!ready||!audio||preparing||recording||busy||student&&!review.approved} onChange={e=>setConfirmed(e.target.checked)}/><span>我确认已获所选语音及其中说话人的使用与外发授权，不包含未经授权的未成年人或他人语音及个人隐私；仅将上面的重编码语音发送给已核对的 {ready?binding.provider_label:'服务商'}（{ready?binding.provider_host:'待确认'}），并同意上面显示的预计机构积分。</span></label>
    {error&&<p className="asr-error" role="alert">{error}</p>}
-   <div className="asr-actions"><button type="button" className="asr-secondary" onClick={close}>{busy?'关闭并丢弃等待结果':result?'关闭并丢弃':'取消'}</button><button type="submit" className="km-btn asr-submit" aria-label="确认转写" disabled={!ready||!audio||preparing||!confirmed||busy||student&&!review.approved}>{busy?'正在转写…':'确认转写'}</button></div>
+   <div className="asr-actions"><button type="button" className="asr-secondary" onClick={close}>{busy?'关闭并丢弃等待结果':result?'关闭并丢弃':'取消'}</button><button type="submit" className="km-btn asr-submit" aria-label="确认转写" disabled={!ready||!audio||preparing||recording||!confirmed||busy||student&&!review.approved}>{busy?'正在转写…':'确认转写'}</button></div>
   </form>
   {busy&&<p className="asr-muted" role="status">正在核对并处理已确认的语音；不会自动重试。若已发送，关闭不能撤回音频或保证退还积分。</p>}
   {result&&<section className="asr-result" aria-label="语音转写结果" data-testid="asr-transcript"><div className="asr-result-head"><div><small>实际转写 · {result.provider}</small><b>{result.model}</b></div><span>本次 {result.points} 积分</span></div><p className="asr-muted">实际时长 {(result.durationMs/1000).toFixed(2)} 秒 · {result.host}</p><pre>{result.text}</pre><p className="asr-muted">转写可能存在错字，请核对。内容只显示为文字，不会执行、打开链接、自动发送给阿飞或写入作品文件。</p><div className="asr-actions"><button type="button" className="asr-secondary" onClick={copy}><Icon name="copy" size={14}/>复制转写文字</button>{canInsert&&<button type="button" className="asr-secondary" onClick={()=>{if(alive.current)onInsertDraft?.(result.text);}}>追加到草稿（不发送）</button>}</div></section>}

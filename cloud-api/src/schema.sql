@@ -975,3 +975,11 @@ CREATE TRIGGER IF NOT EXISTS privacy_no_assignment_reuse BEFORE INSERT ON assign
 CREATE TRIGGER IF NOT EXISTS privacy_no_share_reuse BEFORE INSERT ON public_work_shares WHEN EXISTS(SELECT 1 FROM privacy_work_cleanups WHERE work_id=NEW.work_id) BEGIN SELECT RAISE(ABORT,'private draft retired'); END;
 CREATE TRIGGER IF NOT EXISTS privacy_no_hackathon_reuse BEFORE INSERT ON hackathon_submissions WHEN EXISTS(SELECT 1 FROM privacy_work_cleanups WHERE work_id=NEW.work_id) BEGIN SELECT RAISE(ABORT,'private draft retired'); END;
 CREATE TRIGGER IF NOT EXISTS privacy_no_example_reuse BEFORE INSERT ON lesson_examples WHEN EXISTS(SELECT 1 FROM privacy_work_cleanups WHERE work_id=NEW.work_id) BEGIN SELECT RAISE(ABORT,'private draft retired'); END;
+-- Reference media deduplication contains only opaque non-content metadata.
+CREATE TABLE IF NOT EXISTS reference_media_requests (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, org_id INTEGER NOT NULL, user_id INTEGER NOT NULL, meeting_id INTEGER,
+ request_id TEXT NOT NULL, mode TEXT NOT NULL CHECK(mode IN('image_to_image','first_frame','reference_image')),
+ binding_version TEXT NOT NULL, provider_fingerprint TEXT NOT NULL,
+ status TEXT NOT NULL CHECK(status IN('pending','succeeded','failed')), usage_id INTEGER, job_id INTEGER UNIQUE,
+ created_at TEXT NOT NULL, finished_at TEXT, UNIQUE(org_id,user_id,request_id)
+);
