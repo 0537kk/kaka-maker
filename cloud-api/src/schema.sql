@@ -112,3 +112,33 @@ CREATE INDEX IF NOT EXISTS idx_works_org_owner ON works(org_id, user_id);
 CREATE INDEX IF NOT EXISTS idx_works_org_class ON works(org_id, class_id);
 CREATE INDEX IF NOT EXISTS idx_usage_org_user ON usage_records(org_id, user_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_hackathon_org_user ON hackathon_submissions(org_id, user_id);
+
+-- Assignment v3: publishing creates an immutable audience; attempts pin an exact cloud snapshot.
+CREATE TABLE IF NOT EXISTS assignments (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, org_id INTEGER NOT NULL, class_id INTEGER NOT NULL,
+  meeting_id INTEGER, lesson_id INTEGER, created_by INTEGER NOT NULL,
+  title TEXT NOT NULL, instructions TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'draft' CHECK(status IN ('draft','published','closed')),
+  due_at TEXT, revision INTEGER NOT NULL DEFAULT 1 CHECK(revision>=1),
+  created_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+  published_at TEXT, closed_at TEXT
+);
+CREATE TABLE IF NOT EXISTS assignment_recipients (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, assignment_id INTEGER NOT NULL, org_id INTEGER NOT NULL,
+  student_id INTEGER NOT NULL, assigned_at TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE(assignment_id,student_id)
+);
+CREATE TABLE IF NOT EXISTS assignment_submissions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, recipient_id INTEGER NOT NULL, org_id INTEGER NOT NULL,
+  assignment_id INTEGER NOT NULL, student_id INTEGER NOT NULL,
+  attempt_no INTEGER NOT NULL CHECK(attempt_no>=1), request_id TEXT NOT NULL,
+  work_id INTEGER NOT NULL, work_revision_id INTEGER NOT NULL, work_title TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT '', status TEXT NOT NULL DEFAULT 'submitted' CHECK(status IN ('submitted','returned','reviewed')),
+  submitted_at TEXT NOT NULL DEFAULT (datetime('now')), late INTEGER NOT NULL DEFAULT 0 CHECK(late IN (0,1)),
+  feedback TEXT, reviewed_by INTEGER, reviewed_at TEXT, revision INTEGER NOT NULL DEFAULT 1 CHECK(revision>=1),
+  UNIQUE(recipient_id,attempt_no), UNIQUE(recipient_id,request_id)
+);
+CREATE INDEX IF NOT EXISTS idx_assignments_org_class ON assignments(org_id,class_id,status,id);
+CREATE INDEX IF NOT EXISTS idx_assignments_lesson ON assignments(lesson_id);
+CREATE INDEX IF NOT EXISTS idx_assignment_recipients_student ON assignment_recipients(org_id,student_id,assignment_id);
+CREATE INDEX IF NOT EXISTS idx_assignment_submissions_work ON assignment_submissions(work_id,work_revision_id);

@@ -145,6 +145,7 @@ export function registerCourseRoutes(app, db, { base, preHandler, scope }) {
     assertManager(req, c);
     tx(db, () => {
       const lessonIds = rows(db, 'SELECT id FROM lessons WHERE series_id = ?', [c.id]).map(l => l.id);
+      if(row(db,'SELECT a.id FROM assignments a JOIN lessons l ON l.id=a.lesson_id WHERE l.series_id=? LIMIT 1',[c.id]))throw new HttpError(409,'课包已有作业关联，请归档而非删除','course_in_use');
       for (const lid of lessonIds) {
         run(db, 'DELETE FROM lesson_assets WHERE lesson_id = ?', [lid]);
         run(db, 'DELETE FROM prompt_templates WHERE lesson_id = ?', [lid]);
@@ -232,8 +233,11 @@ export function registerCourseRoutes(app, db, { base, preHandler, scope }) {
 
   app.delete(`${base}/lessons/:id`, { preHandler }, async (req) => {
     const { lesson, course } = loadLesson(req, req.params.id); assertManager(req, course);
-    for (const t of ['lesson_assets', 'prompt_templates', 'prompt_overrides', 'lesson_notes', 'lesson_examples']) run(db, `DELETE FROM ${t} WHERE lesson_id = ?`, [lesson.id]);
-    run(db, 'DELETE FROM lessons WHERE id = ?', [lesson.id]); touch(course.id);
+    tx(db,()=>{
+      if(row(db,'SELECT id FROM assignments WHERE lesson_id=? LIMIT 1',[lesson.id]))throw new HttpError(409,'课时已有作业关联，请归档而非删除','lesson_in_use');
+      for (const t of ['lesson_assets', 'prompt_templates', 'prompt_overrides', 'lesson_notes', 'lesson_examples']) run(db, `DELETE FROM ${t} WHERE lesson_id = ?`, [lesson.id]);
+      run(db, 'DELETE FROM lessons WHERE id = ?', [lesson.id]); touch(course.id);
+    });
     return { ok: true };
   });
 

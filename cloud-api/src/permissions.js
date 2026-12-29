@@ -2,15 +2,15 @@
 import { row, run, now } from './db.js';
 import { HttpError } from './crud.js';
 
-const own = ['class.read','meeting.read','usage.read','course.read','work.read','work.manage','ai.use'];
+const own = ['class.read','meeting.read','usage.read','course.read','work.read','work.manage','ai.use','assignment.read'];
 const teaching = ['class.manage','meeting.manage','course.prepare','work.review','training.read','material.read','report.read'];
 const orgManagement = ['account.manage','org.read','course.manage','billing.manage','billing.read','hackathon.review','notify.manage','audit.read','org.settings'];
 const platformManagement = ['org.manage','org.read','account.manage','course.read','course.manage','work.read','work.review','ai.manage','billing.manage','billing.read','training.read','material.read','report.read','hackathon.review','notify.manage','audit.read','platform.manage','material.manage','usage.read'];
 export const ROLE_PERMISSIONS = Object.freeze({
   platform_admin: Object.freeze(platformManagement),
   org_admin: Object.freeze([...own, ...teaching, ...orgManagement]),
-  teacher: Object.freeze([...own, ...teaching]),
-  student: Object.freeze([...own, 'hackathon.submit']),
+  teacher: Object.freeze([...own, ...teaching, 'assignment.manage','assignment.review']),
+  student: Object.freeze([...own, 'hackathon.submit','assignment.submit','learning.read']),
 });
 export function capabilitiesFor(user) {
   return Object.hasOwn(ROLE_PERMISSIONS, user?.role) ? [...ROLE_PERMISSIONS[user.role]] : [];

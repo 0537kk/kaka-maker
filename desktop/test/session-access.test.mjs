@@ -68,3 +68,10 @@ test('学生课堂入口只对已验证学生且 meeting.read 开放，包括课
   assert.equal(desktopAccess(normalizeSession(server('student',['class.read','work.manage']))).studentClassroom,false);
   for(const role of ['teacher','org_admin','platform_admin'])assert.equal(desktopAccess(normalizeSession(server(role,['meeting.read','work.manage']))).studentClassroom,false);
 });
+test('作业与学习记录入口按实际能力及角色区分，短时课堂令牌没有作业权限',()=>{
+  const caps=['assignment.read','assignment.manage','assignment.review','assignment.submit','learning.read'];
+  const teacher=desktopAccess(normalizeSession(server('teacher',caps)));assert.equal(teacher.teacherAssignments,true);assert.equal(teacher.studentAssignments,false);
+  const student=desktopAccess(normalizeSession(server('student',['class.read',...caps])));assert.equal(student.teacherAssignments,false);assert.equal(student.studentAssignments,true);
+  const limited=desktopAccess(normalizeSession(server('student',['meeting.read','work.read','work.manage','ai.use'])));assert.equal(limited.studentAssignments,false);
+  const admin=desktopAccess(normalizeSession(server('org_admin',caps)));assert.equal(admin.teacherAssignments,false);assert.equal(admin.studentAssignments,false);
+});

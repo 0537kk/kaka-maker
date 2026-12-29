@@ -20,6 +20,40 @@ function safeRel(rel) {
   return norm;
 }
 
+
+/** Read an exact stored revision; submissions require every original byte/hash to be intact. */
+export function readRevisionFiles(cloudDir,rev,{requireIntact=false}={}){
+  const unavailable=()=>{throw new HttpError(409,'提交的原始快照不可用','snapshot_unavailable');};
+  const dir=path.resolve(cloudDir,String(rev.storage_dir||''));
+  const expected=path.resolve(cloudDir,'works',String(rev.work_id),`r${rev.number}`);
+  if(dir!==expected){if(requireIntact)unavailable();throw new HttpError(404,'快照不存在','not_found');}
+  let manifest;
+  try{manifest=JSON.parse(rev.manifest_json||'[]');}catch(e){if(requireIntact)unavailable();throw e;}
+  if(requireIntact&&(!Array.isArray(manifest)||!manifest.length||manifest.length>MAX_FILES))unavailable();
+  let total=0;
+  const seen=new Set();
+  const files=manifest.map(m=>{
+    let rel;
+    try{rel=safeRel(m.path);}catch(e){if(requireIntact)unavailable();throw e;}
+    const abs=path.join(dir,...rel.split('/'));
+    let buf=Buffer.alloc(0);
+    try{
+      if(requireIntact){
+        const root=fs.realpathSync(cloudDir), real=fs.realpathSync(abs);
+        const st=fs.statSync(real);
+        if(real!==path.join(root,'works',String(rev.work_id),`r${rev.number}`,...rel.split('/'))||!st.isFile()||st.size>MAX_FILE_BYTES||st.size!==m.size)unavailable();
+      }
+      buf=fs.readFileSync(abs);
+    }catch(e){if(requireIntact)unavailable();}
+    total+=buf.length;
+    if(requireIntact&&(seen.has(rel)||buf.length>MAX_FILE_BYTES||total>MAX_TOTAL_BYTES||m.size!==buf.length||m.sha256!==crypto.createHash('sha256').update(buf).digest('hex')))unavailable();
+    seen.add(rel);
+    return {path:m.path,size:buf.length,sha256:m.sha256,encoding:'base64',content:buf.toString('base64')};
+  });
+  if(requireIntact&&Number(rev.size_bytes)!==total)unavailable();
+  return {revision:{id:rev.id,number:rev.number,work_id:rev.work_id,note:rev.note,size_bytes:rev.size_bytes,created_at:rev.created_at},files};
+}
+
 export default async function worksRoutes(app, { db, cloudDir }) {
   const orgAny = guard(db, ['org_admin', 'teacher', 'student'], 'work.read');
   const orgWrite = guard(db, ['org_admin', 'teacher', 'student'], 'work.manage');
@@ -204,11 +238,15 @@ export default async function worksRoutes(app, { db, cloudDir }) {
   app.delete('/api/org/cloud/works/:id', { preHandler: orgWrite }, async (req) => {
     const w = loadWork(req, req.params.id); assertOwner(req, w);
     if (w.status !== 'draft' || w.published_revision_id) throw new HttpError(409, '已发布或下架的作品不能删除，请先撤回发布', 'invalid_state');
-    const revs = rows(db, 'SELECT * FROM work_revisions WHERE work_id = ?', [w.id]);
-    run(db, 'DELETE FROM lesson_examples WHERE work_id=?',[w.id]);
-    run(db, 'DELETE FROM work_revisions WHERE work_id = ?', [w.id]);
-    run(db, 'DELETE FROM cloud_kv WHERE work_id = ?', [w.id]);
-    run(db, 'DELETE FROM works WHERE id = ?', [w.id]);
+    const revs = tx(db,()=>{
+      if(row(db,'SELECT id FROM assignment_submissions WHERE work_id=? LIMIT 1',[w.id]))throw new HttpError(409,'该作品已有作业提交记录，不能删除','work_submitted');
+      const revs = rows(db, 'SELECT * FROM work_revisions WHERE work_id = ?', [w.id]);
+      run(db, 'DELETE FROM lesson_examples WHERE work_id=?',[w.id]);
+      run(db, 'DELETE FROM work_revisions WHERE work_id = ?', [w.id]);
+      run(db, 'DELETE FROM cloud_kv WHERE work_id = ?', [w.id]);
+      run(db, 'DELETE FROM works WHERE id = ?', [w.id]);
+      return revs;
+    });
     for (const r of revs) { try { fs.rmSync(path.join(cloudDir, r.storage_dir), { recursive: true, force: true }); } catch {} }
     return { ok: true };
   });
@@ -235,28 +273,47 @@ export default async function worksRoutes(app, { db, cloudDir }) {
       if (total > MAX_TOTAL_BYTES) throw new HttpError(413, '快照总大小超过 24MB', 'snapshot_too_large');
       bufs.push({ rel, buf });
     }
-    const number = (row(db, 'SELECT COALESCE(MAX(number),0) AS n FROM work_revisions WHERE work_id = ?', [w.id]).n) + 1;
-    const relDir = path.posix.join('works', String(w.id), `r${number}`);
-    const absDir = path.join(cloudDir, 'works', String(w.id), `r${number}`);
-    fs.mkdirSync(absDir, { recursive: true });
-    const manifest = [];
-    for (const { rel, buf } of bufs) {
-      const target = path.join(absDir, ...rel.split('/'));
-      if (!target.startsWith(absDir + path.sep) && target !== absDir) throw new HttpError(400, '非法文件路径', 'invalid_path');
-      fs.mkdirSync(path.dirname(target), { recursive: true });
-      fs.writeFileSync(target, buf);
-      manifest.push({ path: rel, size: buf.length, sha256: crypto.createHash('sha256').update(buf).digest('hex'), encoding: 'base64' });
-    }
-    let revId;
+    let allocatedDir=null;
+    let result;
     try {
-      tx(db, () => {
-        assertClassroomSync(req,w);
-        revId = insertRow(db, 'work_revisions', { work_id: w.id, number, manifest_json: JSON.stringify(manifest), note: String(req.body?.note || '').slice(0, 300), storage_dir: relDir, size_bytes: total, created_at: now() });
-        run(db, 'UPDATE works SET current_revision_id = ?, updated_at = ? WHERE id = ?', [revId, now(), w.id]);
+      // A version pinned by an assignment must never be overwritten. Allocate both
+      // revision number and exclusive storage directory under the SQLite write lock.
+      result=tx(db,()=>{
+        const current=loadWork(req,req.params.id);assertOwner(req,current);
+        if(current.status==='taken_down')throw new HttpError(409,'作品已被下架，暂不能同步','work_taken_down');
+        assertAssociationUpdate(current,req.body||{});assertClassroomSync(req,current);
+        const parent=path.resolve(cloudDir,'works',String(current.id));
+        fs.mkdirSync(parent,{recursive:true});
+        const realRoot=fs.realpathSync(cloudDir);
+        if(fs.realpathSync(parent)!==path.join(realRoot,'works',String(current.id)))throw new HttpError(409,'作品存储目录不可用','snapshot_unavailable');
+        let number=Number(row(db,'SELECT COALESCE(MAX(number),0) AS n FROM work_revisions WHERE work_id=?',[current.id]).n)+1;
+        // Keep crash leftovers intact; skip their identifiers rather than guessing
+        // which files are safe to delete or overwrite.
+        for(let attempt=0;attempt<1000;attempt++,number++){
+          const candidate=path.join(parent,`r${number}`);
+          try{fs.mkdirSync(candidate);allocatedDir=candidate;break;}
+          catch(e){if(e.code!=='EEXIST')throw e;}
+        }
+        if(!allocatedDir)throw new HttpError(409,'作品版本目录暂不可用，请联系管理员','snapshot_unavailable');
+        const relDir=path.posix.join('works',String(current.id),`r${number}`);
+        const manifest=[];
+        for(const {rel,buf} of bufs){
+          const target=path.join(allocatedDir,...rel.split('/'));
+          if(!target.startsWith(allocatedDir+path.sep))throw new HttpError(400,'非法文件路径','invalid_path');
+          fs.mkdirSync(path.dirname(target),{recursive:true});
+          fs.writeFileSync(target,buf,{flag:'wx'});
+          manifest.push({path:rel,size:buf.length,sha256:crypto.createHash('sha256').update(buf).digest('hex'),encoding:'base64'});
+        }
+        const revId=insertRow(db,'work_revisions',{work_id:current.id,number,manifest_json:JSON.stringify(manifest),note:String(req.body?.note||'').slice(0,300),storage_dir:relDir,size_bytes:total,created_at:now()});
+        run(db,'UPDATE works SET current_revision_id=?,updated_at=? WHERE id=?',[revId,now(),current.id]);
+        return {data:workDto(row(db,'SELECT * FROM works WHERE id=?',[current.id])),revision:{...row(db,'SELECT * FROM work_revisions WHERE id=?',[revId]),manifest}};
       });
-    } catch (e) { try { fs.rmSync(absDir, { recursive: true, force: true }); } catch {} throw e; }
-    const rev = row(db, 'SELECT * FROM work_revisions WHERE id = ?', [revId]);
-    return reply.code(201).send({ data: workDto(row(db, 'SELECT * FROM works WHERE id = ?', [w.id])), revision: { ...rev, manifest } });
+    }catch(e){
+      // Only remove a directory exclusively allocated by this failed transaction.
+      if(allocatedDir)try{fs.rmSync(allocatedDir,{recursive:true,force:true});}catch{}
+      throw e;
+    }
+    return reply.code(201).send(result);
   });
 
   app.get('/api/org/cloud/works/:id/revisions', { preHandler: orgAny }, async (req) => {
@@ -266,20 +323,7 @@ export default async function worksRoutes(app, { db, cloudDir }) {
     return { data: list.map(r => ({ ...r, manifest: JSON.parse(r.manifest_json || '[]') })) };
   });
 
-  const revisionFiles = (rev) => {
-    const dir = path.resolve(cloudDir, String(rev.storage_dir || ''));
-    const expected = path.resolve(cloudDir, 'works', String(rev.work_id), `r${rev.number}`);
-    if (dir !== expected) throw new HttpError(404,'快照不存在','not_found');
-    const manifest = JSON.parse(rev.manifest_json || '[]');
-    const files = manifest.map(m => {
-      const rel=safeRel(m.path);
-      const abs = path.join(dir, ...rel.split('/'));
-      let buf = Buffer.alloc(0);
-      try { buf = fs.readFileSync(abs); } catch {}
-      return { path: m.path, size: buf.length, sha256: m.sha256, encoding: 'base64', content: buf.toString('base64') };
-    });
-    return { revision: { id: rev.id, number: rev.number, work_id: rev.work_id, note: rev.note, size_bytes: rev.size_bytes, created_at: rev.created_at }, files };
-  };
+  const revisionFiles = rev => readRevisionFiles(cloudDir,rev);
 
   app.get('/api/org/cloud/works/:id/revisions/:rid/files', { preHandler: orgAny }, async (req) => {
     const w = loadWork(req, req.params.id);

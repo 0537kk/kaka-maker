@@ -61,7 +61,7 @@ function migrateRbac(db) {
   db.exec('BEGIN IMMEDIATE');
   try {
     const version = Number(db.prepare('PRAGMA user_version').get().user_version);
-    if (version > 2) throw new Error('数据库版本超出当前服务端支持范围');
+    if (version > 3) throw new Error('数据库版本超出当前服务端支持范围');
     db.exec(fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8'));
     if (version === 0) {
       const columns = new Set(db.prepare('PRAGMA table_info(handoffs)').all().map(c => c.name));
@@ -88,6 +88,36 @@ function migrateRbac(db) {
       if (bad) throw new Error('Classroom work integrity preflight failed: works_meeting=' + bad + '；请先核查备份并人工确认归属');
       db.exec('CREATE INDEX IF NOT EXISTS idx_works_org_meeting ON works(org_id, meeting_id, user_id)');
       db.exec('PRAGMA user_version = 2');
+    }
+    if (version < 3) {
+      // Classroom assignment records are additive. Never infer recipients or rewrite historical ownership.
+      const checks = {
+        assignments: `SELECT COUNT(*) n FROM assignments a
+          LEFT JOIN orgs o ON o.id=a.org_id LEFT JOIN classes c ON c.id=a.class_id
+          LEFT JOIN users u ON u.id=a.created_by LEFT JOIN meetings m ON m.id=a.meeting_id
+          LEFT JOIN lessons l ON l.id=a.lesson_id LEFT JOIN course_series cs ON cs.id=l.series_id
+          WHERE o.id IS NULL OR c.id IS NULL OR u.id IS NULL OR c.org_id IS NOT a.org_id OR u.org_id IS NOT a.org_id
+            OR (a.meeting_id IS NOT NULL AND (m.id IS NULL OR m.org_id IS NOT a.org_id OR m.class_id IS NOT a.class_id OR m.lesson_id IS NOT a.lesson_id))
+            OR (a.lesson_id IS NOT NULL AND (l.id IS NULL OR cs.id IS NULL))
+            OR (a.status='draft' AND (a.published_at IS NOT NULL OR a.closed_at IS NOT NULL))
+            OR (a.status='published' AND (a.published_at IS NULL OR a.closed_at IS NOT NULL))
+            OR (a.status='closed' AND (a.published_at IS NULL OR a.closed_at IS NULL))`,
+        assignment_recipients: `SELECT COUNT(*) n FROM assignment_recipients r
+          LEFT JOIN assignments a ON a.id=r.assignment_id LEFT JOIN users u ON u.id=r.student_id
+          WHERE a.id IS NULL OR u.id IS NULL OR a.org_id IS NOT r.org_id OR u.org_id IS NOT r.org_id OR a.status='draft'`,
+        assignment_submissions: `SELECT COUNT(*) n FROM assignment_submissions s
+          LEFT JOIN assignment_recipients r ON r.id=s.recipient_id LEFT JOIN assignments a ON a.id=s.assignment_id
+          LEFT JOIN works w ON w.id=s.work_id LEFT JOIN work_revisions v ON v.id=s.work_revision_id
+          LEFT JOIN users reviewer ON reviewer.id=s.reviewed_by
+          WHERE r.id IS NULL OR a.id IS NULL OR w.id IS NULL OR v.id IS NULL
+            OR r.org_id IS NOT s.org_id OR r.student_id IS NOT s.student_id OR r.assignment_id IS NOT s.assignment_id
+            OR w.org_id IS NOT s.org_id OR w.user_id IS NOT s.student_id OR v.work_id IS NOT s.work_id
+            OR (s.status='submitted' AND (s.reviewed_by IS NOT NULL OR s.reviewed_at IS NOT NULL OR s.feedback IS NOT NULL))
+            OR (s.status IN ('returned','reviewed') AND (reviewer.id IS NULL OR reviewer.org_id IS NOT s.org_id OR s.reviewed_at IS NULL OR s.feedback IS NULL))`,
+      };
+      const issues = Object.entries(checks).flatMap(([name,sql])=>{const n=Number(db.prepare(sql).get().n);return n?[name+'='+n]:[];});
+      if (issues.length) throw new Error('Assignment integrity preflight failed: '+issues.join(', ')+'；请先核查备份并人工确认归属');
+      db.exec('PRAGMA user_version = 3');
     }
     db.exec('COMMIT');
   } catch (err) {

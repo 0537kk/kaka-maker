@@ -1,0 +1,70 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {teacherAssignmentAccess,teacherAssignmentSessionKey,assignmentClasses,normalizeAssignment,normalizeRecipient,normalizeSubmissionFiles,assignmentListPath,submissionsPath,localDueToUtc,utcToLocalDue,buildDraftPayload,buildAssignmentTransition,buildReviewPayload,newOperationLock} from '../src/pages/teacher-assignments.mjs';
+const session={epoch:1,user:{id:9,role:'teacher',status:'active',org_id:7},org:{id:7,status:'active'},capabilities:['assignment.read','assignment.manage','assignment.review','class.read','course.read','meeting.read']};
+const cls={id:5,org_id:7,teacher_id:9,status:'active',name:'测试班',student_count:2};
+const data={id:1,org_id:7,class_id:5,class_status:'active',class_name:'测试班',title:'创意作业',instructions:'做动画',revision:1,status:'draft',counts:{assigned:0,submitted:0,pending:0,returned:0,reviewed:0},due_at:'2027-01-02T09:30:00.000Z'};
+const attempt={id:30,assignment_id:1,recipient_id:21,student_id:22,attempt_no:2,work_id:33,work_revision_id:34,work_title:'作品',note:'学生说明',status:'submitted',submitted_at:'2027-01-01T01:00:00Z',late:true,revision:1,feedback:'',phone:'SECRET'};
+const recipient={recipient_id:21,student_id:22,student_name:'小同学',status:'submitted',can_review:true,latest_submission:attempt,submissions:[{...attempt,id:29,attempt_no:1,status:'returned',feedback:'完善人物',revision:2},attempt],phone:'SECRET'};
+test('teacher capabilities use verified active identity and explicit permissions; handoff and student cannot access',()=>{
+ assert.deepEqual(teacherAssignmentAccess(session),{read:true,manage:true,review:true,classes:true,courses:true,meetings:true});
+ assert.equal(teacherAssignmentAccess({...session,user:{...session.user,role:'student'}}).read,false);
+ assert.equal(teacherAssignmentAccess({...session,user:{...session.user,capabilities:['assignment.read','class.read']}}).review,false);
+ assert.equal(teacherAssignmentAccess({...session,capabilities:['assignment.read','class.read']}).manage,false);
+ assert.equal(teacherAssignmentAccess({...session,org:{id:8,status:'active'}}).read,false);
+ assert.notEqual(teacherAssignmentSessionKey(session),teacherAssignmentSessionKey({...session,epoch:2}));
+});
+test('assignment and submission DTOs scope class, org, assignment, recipient, and exact latest attempt; private fields omitted',()=>{
+ const classes=assignmentClasses(session,[cls,{...cls,id:6,teacher_id:4},{...cls,id:7,org_id:2},{...cls,id:8,status:'archived'}]);
+ assert.deepEqual(classes.map(c=>c.id),[5,8]);
+ const assignment=normalizeAssignment(session,classes,data);assert.equal(assignment.id,1);
+ assert.equal(normalizeAssignment(session,classes,{...data,class_id:6}),null);
+ assert.equal(normalizeAssignment(session,classes,{...data,org_id:2}),null);
+ const row=normalizeRecipient(assignment,recipient);
+ assert.equal(row.latest.id,30);assert.equal(row.submissions.length,2);assert.doesNotMatch(JSON.stringify(row),/SECRET/);
+ assert.equal(normalizeRecipient(assignment,{...recipient,latest_submission:{...attempt,student_id:999}}).latest,null);
+});
+test('draft payload validates optional own meeting/published lesson, never accepts arbitrary classroom ids; dates roundtrip UTC',()=>{
+ const form={title:' 创意作业 ',instructions:'完成创作',due:'2027-01-02T17:30',context:'none'};
+ const utc=localDueToUtc(form.due);assert.match(utc,/Z$/);assert.equal(utcToLocalDue(utc),form.due);
+ assert.throws(()=>localDueToUtc('2027-02-31T12:00'));assert.equal(localDueToUtc(''),null);
+ assert.deepEqual(buildDraftPayload({session,cls,form}),{class_id:5,title:'创意作业',instructions:'完成创作',due_at:utc});
+ assert.throws(()=>buildDraftPayload({session,cls:{...cls,teacher_id:11},form}),/班级/);
+ assert.throws(()=>buildDraftPayload({session,cls:{...cls,status:'archived'},form}),/班级/);
+ assert.deepEqual(buildDraftPayload({session,cls,form:{...form,context:'meeting'},meeting:{id:6,class_id:5,lesson_id:3,state:'ended'}}),{class_id:5,title:'创意作业',instructions:'完成创作',due_at:utc,meeting_id:6});
+ assert.throws(()=>buildDraftPayload({session,cls,form:{...form,context:'meeting'},meeting:{id:6,class_id:99,lesson_id:3,state:'live'}}),/课堂/);
+ const course={id:8,status:'published',source:'school',org_id:7};const lesson={id:3,series_id:8,status:'published'};
+ assert.equal(buildDraftPayload({session,cls,course,lesson,form:{...form,context:'lesson'}}).lesson_id,3);
+ assert.throws(()=>buildDraftPayload({session,cls,course,lesson:{...lesson,status:'draft'},form:{...form,context:'lesson'}}),/课时/);
+ const edited=buildDraftPayload({session,cls,assignment:normalizeAssignment(session,[cls],data),form:{title:'改题',instructions:'改说明',due:utcToLocalDue(data.due_at)}});
+ assert.deepEqual(edited,{revision:1,title:'改题',instructions:'改说明',due_at:data.due_at});
+});
+test('publish/close/review require current revision and allowed state, closed/archived returns rejected',()=>{
+ const draft=normalizeAssignment(session,[cls],data),published={...draft,status:'published',revision:2},closed={...published,status:'closed',revision:3};
+ assert.deepEqual(buildAssignmentTransition(session,draft,'publish'),{revision:1});
+ assert.deepEqual(buildAssignmentTransition(session,published,'close'),{revision:2});
+ assert.throws(()=>buildAssignmentTransition(session,draft,'close'));
+ assert.throws(()=>buildAssignmentTransition(session,{...draft,classStatus:'archived'},'publish'));
+ const r=normalizeRecipient(published,recipient);
+ assert.deepEqual(buildReviewPayload(session,published,r,r.latest,'returned','再修改'),{revision:1,status:'returned',feedback:'再修改'});
+ assert.deepEqual(buildReviewPayload(session,closed,r,r.latest,'reviewed','完成'),{revision:1,status:'reviewed',feedback:'完成'});
+ assert.throws(()=>buildReviewPayload(session,closed,r,r.latest,'returned','再试'));
+ assert.throws(()=>buildReviewPayload(session,published,r,r.submissions.find(s=>s.id===29),'reviewed','旧版'));
+ assert.throws(()=>buildReviewPayload(session,published,{...r,canReview:false},r.latest,'reviewed','无权'));
+});
+test('only exact work revision snapshot is retained; textual files decoded strictly, traversal/binary never opened',()=>{
+ const a=normalizeRecipient(normalizeAssignment(session,[cls],data),recipient).latest;
+ const raw=Buffer.from('<script>alert(1)</script>','utf8');
+ const files={data:{revision:{id:34,work_id:33,number:2},files:[{path:'index.html',size:raw.length,encoding:'base64',content:raw.toString('base64')},{path:'../secrets.txt',size:3,encoding:'base64',content:'c2Vj'},{path:'image.png',size:3,encoding:'base64',content:'c2Vj'},{path:'invalid.txt',size:2,encoding:'base64',content:'/wA='}]}};
+ const f=normalizeSubmissionFiles(files,a);
+ assert.equal(f.revision.id,34);assert.deepEqual(f.files.map(v=>v.path),['index.html','image.png','invalid.txt']);
+ assert.equal(f.files[0].text,'<script>alert(1)</script>');assert.equal(f.files[1].text,null);assert.equal(f.files[2].text,null);
+ assert.throws(()=>normalizeSubmissionFiles({...files,data:{...files.data,revision:{id:999,work_id:33}}},a),/版本/);
+});
+test('queries scope assignment and pages without teacher spoofing; operation locks duplicates and late calls',()=>{
+ const u=new URL(assignmentListPath({classId:5,status:'published',page:2}),'http://test');
+ assert.equal(u.searchParams.get('class_id'),'5');assert.equal(u.searchParams.get('page'),'2');assert.equal(u.searchParams.has('teacher_id'),false);
+ assert.equal(submissionsPath(3,2),'/api/org/assignments/3/submissions?page=2&page_size=50');
+ const lock=newOperationLock(),a=lock.begin();assert.ok(a);assert.equal(lock.begin(),null);assert.equal(lock.isCurrent(a),true);lock.finish(a);assert.equal(lock.isCurrent(a),false);
+ const b=lock.begin();lock.dispose();assert.equal(lock.isCurrent(b),false);assert.equal(lock.begin(),null);
+});

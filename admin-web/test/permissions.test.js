@@ -39,3 +39,8 @@ test('read-only org course never exposes ownership-changing actions and official
  assert.equal(canEditCourse(editor,{source:'official',org_id:null},'org'),false);
  assert.equal(canDuplicateCourse(editor,'org'),true);
 });
+test('机构作业监督入口仅面向持有 assignment.read 的机构管理员',()=>{
+ assert.equal(canAccessRoute(user('org_admin',['assignment.read']),'/org/assignments'),true);
+ assert.equal(canAccessRoute(user('org_admin',[]),'/org/assignments'),false);
+ for(const role of ['student','teacher','platform_admin'])assert.equal(canAccessRoute(user(role,['assignment.read']),'/org/assignments'),false);
+});

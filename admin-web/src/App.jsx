@@ -17,6 +17,7 @@ import {
 } from './pages/OrgPages.jsx';
 import { OrgCourses, OrgCourseDetail, OrgCourseReader } from './pages/OrgCourses.jsx';
 import { OrgWorks } from './pages/OrgWorks.jsx';
+import OrgAssignmentOverview from './pages/OrgAssignmentOverview.jsx';
 import {
   SuperDashboard, SuperOrgs, SuperOrgDetail, SuperUsers, SuperCourses, SuperCourseDetail, SuperPlaza,
   SuperTrainings, SuperTrainingDetail, SuperBilling, SuperUsage, SuperRecharge, SuperWorks, SuperHackathon,
@@ -35,6 +36,7 @@ const NAV_ORG = [
       { to: '/org/classes', label: '班级管理', icon: Users, end: false },
       { to: '/org/accounts', label: '账号管理', icon: UserCog },
       { to: '/org/courses', label: '课程中心', icon: BookOpen, end: false },
+      { to: '/org/assignments', label: '作业监督', icon: ClipboardCheck },
       { to: '/org/teacher-training', label: '师资培训', icon: GraduationCap, end: false },
     ],
   },
@@ -206,6 +208,7 @@ export default function App() {
             <Route path="/org" element={<Guard role="org_admin"><OrgLayout /></Guard>}>
               <Route index element={<OrgHome />} />
               <Route path="accounts" element={<OrgAccounts />} />
+              <Route path="assignments" element={<OrgAssignmentOverview />} />
               <Route path="classes" element={<OrgClasses />} />
               <Route path="classes/:id" element={<OrgClassDetail />} />
               <Route path="courses" element={<OrgCourses />} />

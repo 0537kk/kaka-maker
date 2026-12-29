@@ -27,6 +27,8 @@ export function desktopAccess(session){
   return {
     platform,workspace,ai:workspace&&has('ai.use'),courses:has('course.read')&&!classroomOnly,
     classroomOnly,studentClassroom:role==='student'&&has('meeting.read'),
+    teacherAssignments:role==='teacher'&&!classroomOnly&&has('assignment.read'),
+    studentAssignments:role==='student'&&!classroomOnly&&(has('assignment.read')||has('learning.read')),
     teacherPrep:role==='teacher'&&!classroomOnly&&(has('class.read')||has('course.read')),
     teacherClassroom:role==='teacher'&&!classroomOnly&&has('class.read')&&has('course.read')&&has('meeting.read'),
     community:has('work.read')&&!classroomOnly,
@@ -44,5 +46,5 @@ export function sessionFailure(result,path=''){
 }
 export function firstPage(access){
   if(access?.studentClassroom&&access.classroomOnly)return 'studentClassroom';
-  return ['workspace','studentClassroom','teacherPrep','teacherClassroom','community','courses','hackathon'].find(k=>access?.[k]===true)||'unavailable';
+  return ['workspace','studentClassroom','teacherPrep','teacherClassroom','studentAssignments','teacherAssignments','community','courses','hackathon'].find(k=>access?.[k]===true)||'unavailable';
 }

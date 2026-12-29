@@ -11,16 +11,20 @@ import Hackathon from './pages/Hackathon.jsx';
 import TeacherPrep from './pages/TeacherPrep.jsx';
 import TeacherClassroom from './pages/TeacherClassroom.jsx';
 import StudentClassroom from './pages/StudentClassroom.jsx';
+import TeacherAssignments from './pages/TeacherAssignments.jsx';
+import StudentAssignments from './pages/StudentAssignments.jsx';
 
 const NAV = [
   { key: 'studentClassroom', label: '我的课堂', icon: 'book' },
+  { key: 'studentAssignments', label: '我的作业', icon: 'file' },
+  { key: 'teacherAssignments', label: '作业管理', icon: 'file' },
   { key: 'teacherPrep', label: '教师工作台', icon: 'users' },
   { key: 'teacherClassroom', label: '课堂管理', icon: 'clock' },
   { key: 'community', label: '作品社区', icon: 'community' },
   { key: 'hackathon', label: '黑客松', icon: 'rocket' },
   { key: 'courses', label: '课程中心', icon: 'book' },
 ];
-const PAGE_META = { studentClassroom:'我的课堂', teacherPrep: '教师工作台', teacherClassroom: '课堂管理', workspace: '创意工坊', community: '作品社区', hackathon: '黑客松', courses: '课程中心' };
+const PAGE_META = { studentAssignments:'我的作业',teacherAssignments:'作业管理',studentClassroom:'我的课堂', teacherPrep: '教师工作台', teacherClassroom: '课堂管理', workspace: '创意工坊', community: '作品社区', hackathon: '黑客松', courses: '课程中心' };
 const PROVIDER_LABELS = { deepseek: 'DeepSeek', doubao: '豆包' };
 const isCloudModel = (engine) => ['deepseek', 'doubao'].includes(engine?.mode) && engine?.demo !== true;
 const providerLabel = (engine) => PROVIDER_LABELS[engine?.provider || engine?.mode] || '云端';
@@ -317,6 +321,8 @@ export default function App() {
           {access.workspace&&<div className="km-workspace-holder" style={{display:activePage==='workspace'?'flex':'none'}}>
             <Workspace key={String(sessionId)+':'+String(sessionEpoch)} session={session} access={access} user={user} notify={notify} engine={engine} onModelChange={setEngine} onOpenCommunity={access.community?()=>setPage('community'):null} onProjectsChange={(list,cid)=>{setProjects(list);setCurrentId(cid);}} newSessionNonce={newSessionNonce} openRequest={openRequest}/>
           </div>}
+          {activePage==='teacherAssignments'&&access.teacherAssignments&&<div className="km-legacy-page"><TeacherAssignments key={`${sessionId}:${sessionEpoch}`} session={session} notify={notify}/></div>}
+          {activePage==='studentAssignments'&&access.studentAssignments&&<div className="km-legacy-page"><StudentAssignments key={`${sessionId}:${sessionEpoch}`} session={session} notify={notify} onGoWorkspace={access.workspace?()=>setPage('workspace'):null}/></div>}
           {activePage==='studentClassroom'&&access.studentClassroom&&<div className="km-legacy-page"><StudentClassroom key={`${sessionId}:${sessionEpoch}`} session={session} notify={notify} onCreateClassroomWork={access.workspace?createClassroomWork:null}/></div>}
           {activePage==='teacherPrep'&&access.teacherPrep&&<div className="km-legacy-page"><TeacherPrep key={`${sessionId}:${sessionEpoch}`} session={session} notify={notify} onOpenClassroom={access.teacherClassroom?(selection)=>{setClassroomSelection({...selection,nonce:Date.now()});setPage('teacherClassroom');}:null}/></div>}
           {activePage==='teacherClassroom'&&access.teacherClassroom&&<div className="km-legacy-page"><TeacherClassroom key={`${sessionId}:${sessionEpoch}:${classroomSelection?.nonce||0}`} session={session} notify={notify} initialSelection={classroomSelection}/></div>}

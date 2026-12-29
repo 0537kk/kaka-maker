@@ -372,8 +372,10 @@ export default async function orgRoutes(app, { db }) {
   }));
   app.delete('/api/org/classes/:id', { preHandler: guard(db,['org_admin'],'class.manage') }, staffWrap(async (req) => {
     const c = loadClass(req, req.params.id);
-    if (row(db, 'SELECT id FROM meetings WHERE class_id=? LIMIT 1',[c.id]) || row(db,'SELECT id FROM works WHERE class_id=? LIMIT 1',[c.id])) throw new HttpError(409,'班级已有关联课堂或作品，请归档而非删除','class_in_use');
-    tx(db,()=>{run(db,'DELETE FROM class_members WHERE class_id=?',[c.id]);run(db,'DELETE FROM classes WHERE id=?',[c.id]);audit(req,'class.delete','class',c.id);});
+    tx(db,()=>{
+      if (row(db, 'SELECT id FROM meetings WHERE class_id=? LIMIT 1',[c.id]) || row(db,'SELECT id FROM works WHERE class_id=? LIMIT 1',[c.id]) || row(db,'SELECT id FROM assignments WHERE class_id=? LIMIT 1',[c.id])) throw new HttpError(409,'班级已有关联课堂、作品或作业，请归档而非删除','class_in_use');
+      run(db,'DELETE FROM class_members WHERE class_id=?',[c.id]);run(db,'DELETE FROM classes WHERE id=?',[c.id]);audit(req,'class.delete','class',c.id);
+    });
     return { ok: true };
   }));
 
