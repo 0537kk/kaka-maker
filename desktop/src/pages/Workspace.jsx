@@ -12,6 +12,7 @@ import KnowledgeTool from './KnowledgeTool.jsx';
 import TeachingTools from './TeachingTools.jsx';
 import PublicShare,{publicShareAccess} from './PublicShare.jsx';
 import CheckpointTool,{checkpointAccess} from './CheckpointTool.jsx';
+import ProjectTransfer from './ProjectTransfer.jsx';
 import ConversationTool,{persistedMessages,samePersistedMessages,parseChatState,parseArchive,chatUnwrap} from './ConversationTool.jsx';
 import './PythonRun.css';
 import {teachingAccess,classroomDisplay} from '../teaching-tools.mjs';
@@ -80,6 +81,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
   const [codeError, setCodeError] = useState('');
   const [savingCode, setSavingCode] = useState(false);
   const [previewVersion, setPreviewVersion] = useState(0);
+  const [transferOpen,setTransferOpen]=useState(false);
   const [syncing, setSyncing] = useState(false);
   const [bindingAccess,setBindingAccess]=useState({});
   const [publishing, setPublishing] = useState(false);
@@ -831,7 +833,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
 
   async function openProject(id, initial = false, request=null) {
     if(codeDirtyRef.current&&projectRef.current?.meta?.id!==id&&!window.confirm('当前作品有未保存的编辑。切换作品会放弃这些修改，确定切换吗？'))return;
-    closeCheckpointTool();closeConversation();const previous=chatContext();const seq=++openSeqRef.current;
+    setTransferOpen(false);closeCheckpointTool();closeConversation();const previous=chatContext();const seq=++openSeqRef.current;
     const current=()=>mountedRef.current&&seq===openSeqRef.current;
     // 切换作品后，旧媒体对话框/轮询不再作用于新作品。
     mediaSeqRef.current++;setMediaTool(null);setVisionTool(null);setAsrTool(null);setKnowledgeTool(null);setTeachingTool(null);setSharingTool(null);setMediaBusy(false);
@@ -1001,20 +1003,21 @@ export default function Workspace({ user, session, access, notify, engine, onMod
     const cur = projectRef.current; if (!cur) return;
     if (runningRef.current) { notify(brandText('等阿飞写完再同步吧，或者先点「停止」'), 'info'); return; }
     if (cur.meta.cloudStatus === 'taken_down') { notify('这个作品已被平台下架，暂时不能同步', 'error'); return; }
-    if (!(cur.files || []).some((f) => f.path === 'index.html')) { notify(brandText('还没有作品文件，先和阿飞一起做一个吧'), 'info'); return; }
+    if (!(cur.files || []).length) { notify(brandText('还没有作品文件，先和阿飞一起做一个吧'), 'info'); return; }
     syncLockRef.current=true;setSyncing(true);let lockId=null;
     try {
       lockId=await beginCloudLease(cur,'sync');
       if(cur.meta.cloudWorkId && !await reconcileCloud(cur.meta,cur.meta.id,cur.fileGeneration??0))throw new Error('当前账号无法修改此云端绑定，请确认作品归属。');
       const snapshot = await k.projects.readSnapshot({ id: cur.meta.id,expectedEpoch:session?.epoch,expectedGeneration:cur.fileGeneration??0,...(lockId?{lockId}:{}) });
-      if (!snapshot.some((f) => f.path === 'index.html')) throw new Error('没有找到 index.html');
+      if (!snapshot.length) throw new Error('尚无可备份的作品文件');
+      const paths=snapshot.map(f=>f.path.toLowerCase());const kind=paths.includes('index.html')?'web':paths.some(p=>p.endsWith('.py'))?'python':paths.some(p=>/\.(cpp|cc|cxx|c|h)$/.test(p))?'cpp':paths.some(p=>/\.(mp4|mov|webm)$/.test(p))?'video':paths.some(p=>/\.(wav|mp3|aac|m4a|ogg|flac)$/.test(p))?'audio':paths.some(p=>/\.(png|jpg|jpeg|gif|webp)$/.test(p))?'image':'doc';
       const title = cur.meta.title || '我的创意作品';
-      const worksRes = await requestWorkspaceCloud(k,'/api/org/cloud/works', { method: 'POST',expectedEpoch:session?.epoch,...(lockId?{projectId:cur.meta.id,lockId}:{}), body: { project_id: cur.meta.id, title, kind: 'web', ...classroomSyncFields(cur.meta), ...(cur.meta.cloudWorkId ? {} : { description: brandText('在咔咔创客里和阿飞一起完成的创意网页作品。') }) } });
+      const worksRes = await requestWorkspaceCloud(k,'/api/org/cloud/works', { method: 'POST',expectedEpoch:session?.epoch,...(lockId?{projectId:cur.meta.id,lockId}:{}), body: { project_id: cur.meta.id, title, kind, ...classroomSyncFields(cur.meta), ...(cur.meta.cloudWorkId ? {} : { description: brandText('在咔咔创客里保存的创意作品。') }) } });
       if(!canUseWork(session,worksRes.data)||(cur.meta.cloudWorkId&&Number(worksRes.data.id)!==Number(cur.meta.cloudWorkId)))throw new Error('服务器没有确认当前账号是作品所有者。');
       if(!workMatchesClassroom(cur.meta,worksRes.data))throw new Error('服务器未确认课堂作品来源一致，已停止上传文件。');
       if(!mountedRef.current)return;
       const workId = worksRes.data.id;
-      const revRes = await requestWorkspaceCloud(k,`/api/org/cloud/works/${workId}/revisions`, { method: 'POST',expectedEpoch:session?.epoch,...(lockId?{projectId:cur.meta.id,lockId}:{}), body: { files: snapshot.map((f) => ({ path: f.path, content: f.content, encoding: 'utf8' })), note: `来自本机项目《${cur.meta.title}》` } });
+      const revRes = await requestWorkspaceCloud(k,`/api/org/cloud/works/${workId}/revisions`, { method: 'POST',expectedEpoch:session?.epoch,...(lockId?{projectId:cur.meta.id,lockId}:{}), body: { files: snapshot.map((f) => ({ path: f.path, content: f.content, encoding:f.encoding||'utf8',...(Number.isSafeInteger(f.size)?{size:f.size}:{}),...(typeof f.sha256==='string'?{sha256:f.sha256}:{}) })), note: `来自本机项目《${cur.meta.title}》` } });
       const number = revRes.revision?.number ?? revRes.data?.current_revision?.number ?? 0;
       const statusMap = { draft: 'synced', published: 'published', taken_down: 'taken_down' };
       await persistCloud(cur.meta.id, { cloudWorkId: workId, cloudRevision: number, cloudPublishedRevision: revRes.data?.published_revision?.number ?? null, cloudStatus: statusMap[revRes.data?.status] || 'synced' },cur.fileGeneration??0);
@@ -1028,7 +1031,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
 
   async function publish() {
     if(!access.workManage){notify('当前账号没有发布作品权限。','error');return;}
-    const cur = projectRef.current; if (!cur||publishing||checkpointRef.current||conversationRef.current||syncLockRef.current||publishLockRef.current||fileMutationRef.current||loadError) return;
+    const cur = projectRef.current; if(cur&&!cur.files?.some(f=>f.path==='index.html')){notify('当前作品没有网页预览入口，可同步作为私有备份，不从此处发布至社区。','info');return;} if (!cur||publishing||checkpointRef.current||conversationRef.current||syncLockRef.current||publishLockRef.current||fileMutationRef.current||loadError) return;
     if (!cur.meta.cloudWorkId || !cur.meta.cloudRevision) { notify('先点「同步到云端」，再把云端版本发布到社区', 'info'); return; }
     if (runningRef.current) { notify(brandText('阿飞还在写，等完成后再发布吧'), 'info'); return; }
     publishLockRef.current=true;setPublishing(true);let lockId=null;
@@ -1377,7 +1380,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
           <div className="km-right-head-actions">
             <button type="button" className="km-icon-btn" title="复制工作区编号" aria-label="复制工作区编号" onClick={copyWorkspaceId}><Icon name="copy" size={15} /></button>
             <button type="button" className="km-icon-btn" title="打开本机作品文件夹" aria-label="打开作品文件夹" onClick={() => k.app.openProjectsDir()}><Icon name="folder" size={16} /></button>
-            <button type="button" className="km-icon-btn" title="同步到云端" aria-label="同步到云端" onClick={syncToCloud} disabled={!cloudWrite || syncing || runningHere || !hasIndex}><Icon name="cloudUp" size={16} /></button>
+            <button type="button" className="km-icon-btn" title="同步到云端" aria-label="同步到云端" onClick={syncToCloud} disabled={!cloudWrite || syncing || runningHere || !files.length}><Icon name="cloudUp" size={16} /></button>
             <button type="button" className="km-icon-btn" title="刷新文件列表" aria-label="刷新文件列表" onClick={() => refreshEverything(false)}><Icon name="refresh" size={15} /></button>
           </div>
         </div>
@@ -1409,6 +1412,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
             </>
           )}
 
+          {access.workManage&&!access.classroomOnly&&k.projects.cloudBackups&&<div className="cp-entry"><b>备份与便携项目</b><small>恢复自己任一云端版本，导入与导出本机作品文件。</small><button type="button" className="km-ghost-btn" onClick={()=>setTransferOpen(true)} disabled={checkpointBusy||runningHere||syncing||publishing||codeDirty||savingCode}><Icon name="cloud" size={14}/>备份恢复与导入导出</button></div>}
           {checkpointAllowed&&meta.id&&<div className="cp-entry"><b>本机版本历史</b><small>保存命名检查点，比较并恢复本机文件。云端和历史聊天不会回滚。</small><button type="button" className="km-ghost-btn" disabled={checkpointBusy} title={checkpointBusy?'请等待当前作品操作结束':'管理本机文件检查点'} onClick={openCheckpointTool}><Icon name="clock" size={14}/>本机检查点</button></div>}
           <div className="km-cloud-card">
             <div className="km-cloud-head"><div className="km-cloud-title"><span className={`km-cloud-icon ${STATUS_META[cloudStatus] || 'local'}`}><Icon name="cloud" size={15} /></span><div><b>云空间</b><small>{meta.cloudWorkId ? `云端作品 #${meta.cloudWorkId}` : '还没有同步'}</small></div></div><span className={`km-cloud-pill ${STATUS_META[cloudStatus] || 'local'}`}><i />{statusLabel}</span></div>
@@ -1421,7 +1425,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
               {canPublish && <button type="button" className="km-btn km-publish-btn" onClick={publish} disabled={publishing || runningHere}><Icon name="rocket" size={14} />{publishing ? '发布中…' : (isPublished ? '发布新版本' : '发布到社区')}</button>}
               {sharingAllowed&&meta.cloudWorkId&&bindingAllowed&&<button type="button" className="km-ghost-btn" onClick={openSharingTool} disabled={publishing||syncing}><Icon name="lock" size={13}/>公开分享</button>}
               {isPublished && cloudWrite && <button type="button" className="km-ghost-btn" onClick={unpublish} disabled={publishing || runningHere}><Icon name="lock" size={13} />撤回发布</button>}
-              <button type="button" className="km-ghost-btn km-sync-btn" onClick={syncToCloud} disabled={!cloudWrite || syncing || runningHere || cloudStatus === 'taken_down' || !hasIndex}><Icon name="cloudUp" size={14} />{syncing ? '同步中…' : (meta.cloudWorkId ? '同步新版本' : '同步到云端')}</button>
+              <button type="button" className="km-ghost-btn km-sync-btn" onClick={syncToCloud} disabled={!cloudWrite || syncing || runningHere || cloudStatus === 'taken_down' || !files.length}><Icon name="cloudUp" size={14} />{syncing ? '同步中…' : (meta.cloudWorkId ? '同步新版本' : '同步到云端')}</button>
             </div>
             <div className="km-cloud-foot">{onOpenCommunity&&<button type="button" className="km-link-btn" onClick={onOpenCommunity}><Icon name="community" size={13}/>去作品社区看看</button>}<button type="button" className="km-link-btn danger" onClick={removeCurrent} disabled={runningHere}><Icon name="trash" size={13} />移到回收站</button></div>
           </div>
@@ -1436,6 +1440,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
 
       {conversationVisible&&<ConversationTool key={`${chatKey(conversationTool)}:${conversationTool.mode}`} mode={conversationTool.mode} context={conversationTool} projectTitle={conversationTool.title} draftPresent={Boolean(conversationTool.draftSnapshot)} isCurrent={()=>conversationCurrent(conversationTool)} prepareNew={retry=>prepareConversation(conversationTool,retry)} onStart={request=>startConversation(conversationTool,request)} onClose={closeConversation} notify={notify}/>}
       {checkpointVisible&&<CheckpointTool key={`${checkpointTool.epoch}:${checkpointTool.projectId}`} session={session} projectId={checkpointTool.projectId} projectTitle={checkpointTool.title} blockedReason={checkpointReason} isCurrent={()=>isCheckpointCurrent(checkpointTool)} onRestored={result=>reloadCheckpointFiles(checkpointTool,result)} onClose={closeCheckpointTool}/>}
+      {transferOpen&&access.workManage&&!access.classroomOnly&&<ProjectTransfer key={String(session?.epoch)+':'+meta.id} session={session} projectId={meta.id} generation={project.fileGeneration??0} notify={notify} onClose={()=>setTransferOpen(false)} onCreated={async id=>{setTransferOpen(false);await refreshProjectList();await openProject(id);}}/>}
       {sharingAllowed&&sharingTool&&sharingTool.projectId===meta.id&&sharingTool.epoch===session?.epoch&&<PublicShare key={sharingTool.epoch+':'+sharingTool.projectId} session={session} projectId={sharingTool.projectId} notify={notify} onClose={()=>setSharingTool(null)}/>}
       {teachingAllowed&&teachingTool&&teachingTool.projectId===meta.id&&teachingTool.epoch===session?.epoch&&<TeachingTools key={teachingTool.epoch+':'+teachingTool.projectId} session={session} projectId={teachingTool.projectId} projectTitle={teachingTool.projectTitle} classroom={teachingTool.classroom} canInsert={access.ai&&!runningHere} notify={notify} onInsertDraft={insertTeachingDraft} onClose={()=>setTeachingTool(null)}/>}
       {knowledgeAllowed&&knowledgeTool&&knowledgeTool.projectId===meta.id&&knowledgeTool.epoch===session?.epoch&&knowledgeTool.generation===(project?.fileGeneration??0)&&<KnowledgeTool key={knowledgeTool.epoch+':'+knowledgeTool.projectId+':'+knowledgeTool.generation+':'+knowledgeModelKey} session={session} projectId={knowledgeTool.projectId} expectedGeneration={knowledgeTool.generation} projectTitle={knowledgeTool.projectTitle} initialQuestion={knowledgeTool.initialQuestion} model={knowledgeModel} notify={notify} onModelChange={onModelChange} onClose={()=>setKnowledgeTool(null)}/>}

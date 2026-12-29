@@ -11,6 +11,7 @@ const { RuntimeBootstrap } = require('./runtime-bootstrap.cjs');
 const {createUpdateClient,offlineUpdateInfo,errorResult:updateErrorResult}=require('./update-client.cjs');
 const {loadBrandConfig,initializeBrandIdentity,verifyBrandStorage,isDefaultBrand}=require('./brand-identity.cjs');
 const {safeProjectRelative,assertPe64,completePythonAllowed}=require('./runtime-platform.cjs');
+const projectTransfer=require('./project-transfer.cjs');
 const { decodeMediaDataUrl, downloadMediaUrl, saveMediaAsset } = require('./media-assets.cjs');
 const { capabilitiesFromMe, identityValid, desktopAllowed, sessionFailure } = require('./session-policy.cjs');
 const {accountStorage,serverIdentity,safeAccountPath,assertCleanTree,anonymousRuntime,legacyProjectsPresent}=require('./account-storage.cjs');
@@ -607,9 +608,9 @@ function checkedSyncLease(projectId,expectedEpoch,lockId,operation){
   return lease;
 }
 function syncSnapshotHash(files){
-  if(!Array.isArray(files)||files.some(f=>!f||typeof f.path!=='string'||typeof f.content!=='string'||(f.encoding!==undefined&&f.encoding!=='utf8')))
+  if(!Array.isArray(files)||files.some(f=>!f||typeof f.path!=='string'||typeof f.content!=='string'||(f.encoding!==undefined&&!['utf8','base64'].includes(f.encoding))))
     throw checkpointError('上传文件与本机同步快照不符。','sync_snapshot_changed');
-  return crypto.createHash('sha256').update(JSON.stringify(files.map(f=>[f.path,f.content,'utf8']))).digest('hex');
+  return crypto.createHash('sha256').update(JSON.stringify(files.map(f=>[f.path,f.content,f.encoding||'utf8']))).digest('hex');
 }
 function endLease(lease){
   if(!lease)return;
@@ -690,7 +691,7 @@ function applyVerifiedMe(me) {
 // ---------------------------------------------------------------------------
 // 云端代理（渲染层永远拿不到 token；所有请求经主进程带鉴权头）
 // ---------------------------------------------------------------------------
-async function cloudFetch(method, apiPath, body, timeoutMs = 20000, authToken = undefined, {noRedirect=false,includeRetryAfter=false}={}) {
+async function cloudFetch(method, apiPath, body, timeoutMs = 20000, authToken = undefined, {noRedirect=false,includeRetryAfter=false,maxResponseBytes}={}) {
   const requestEpoch=sessionEpoch;
   const m = String(method || 'GET').toUpperCase();
   if (!['GET', 'POST', 'PUT', 'DELETE'].includes(m)) throw new Error('不支持的请求方法');
@@ -708,7 +709,12 @@ async function cloudFetch(method, apiPath, body, timeoutMs = 20000, authToken = 
     if(requestEpoch!==sessionEpoch)return changedSession();
     return { ok: false, status: 0, error: { message: `连接不上云端服务（${API_BASE}）。请确认云服务已启动，或检查网络后重试。`, code: 'network_error' } };
   }
-  let parsed = null; const text = await res.text();
+  let parsed=null,text;
+  if(Number.isSafeInteger(maxResponseBytes)&&maxResponseBytes>0){
+    const lengthHeader=res.headers?.get('content-length');if(lengthHeader&&Number(lengthHeader)>maxResponseBytes){try{await res.body?.cancel();}catch{}return {ok:false,status:413,error:{code:'response_too_large',message:'云端返回的作品资料超出安全体积。'}};}
+    const reader=res.body?.getReader();let bytes=0;const chunks=[];
+    try{if(reader){while(true){const {done,value}=await reader.read();if(done)break;bytes+=value.length;if(bytes>maxResponseBytes){await reader.cancel();return {ok:false,status:413,error:{code:'response_too_large',message:'云端返回的作品资料超出安全体积。'}};}chunks.push(Buffer.from(value));}text=Buffer.concat(chunks).toString('utf8');}else text=await res.text();}catch{return {ok:false,status:502,error:{code:'invalid_response',message:'云端作品数据读取不完整。'}};}
+  }else text=await res.text();
   if(requestEpoch!==sessionEpoch)return changedSession();
   try { parsed = text ? JSON.parse(text) : null; } catch { parsed = text; }
   if (!res.ok) {
@@ -1876,6 +1882,36 @@ function registerIpc() {
     return cloudFetch(method,apiPath,body);
   });
 
+  // Project transfer always uses a fresh verified normal account and fixed
+  // native requests. The renderer cannot choose a filesystem path or URL.
+  const transferFailure=e=>({ok:false,status:e.status||400,error:{code:e.code||'project_transfer_failed',message:e.message||'作品传输未完成。'}});
+  const validTransferId=x=>Number.isSafeInteger(x)&&x>0;
+  function transferContext(epoch){
+    if(!Number.isSafeInteger(epoch)||epoch!==sessionEpoch)throw checkpointError('登录会话已变化，请重新打开作品传输。','session_changed');
+    if(!recovery.transport(API_BASE,app.isPackaged,process.env.NODE_ENV).safe)throw checkpointError('作品传输需要安全 HTTPS 服务或本机地址。','transfer_https_required',403);
+    requireProject('work.read','work.manage');
+    if(session.user?.role==='student'&&signedIn('meeting.read')&&!signedIn('class.read'))throw checkpointError('课堂临时会话不允许导入、导出或恢复个人作品。','meeting_scope',403);
+    return {id:session.user.id,org:session.org.id,token:session.token};
+  }
+  async function transferVerified(epoch){const a=transferContext(epoch),r=await cloudFetch('GET','/api/auth/me',undefined,10000,a.token,{noRedirect:true});if(!r.ok)throw Object.assign(Error(r.error?.message||'账号未获服务器确认'),{status:r.status,code:r.error?.code});const b=transferContext(epoch);if(a.token!==b.token||r.data?.user?.id!==a.id||r.data?.org?.id!==a.org||r.data?.user?.status!=='active'||r.data?.user?.role!==session.user.role||r.data?.org?.status!=='active'||!capabilitiesFromMe(r.data).includes('work.manage')||!capabilitiesFromMe(r.data).includes('work.read'))throw checkpointError('账号或作品权限已变化。','session_changed');return a;}
+  async function transferCloud(p,epoch){const a=transferContext(epoch),r=await cloudFetch('GET',p,undefined,30000,a.token,{noRedirect:true,maxResponseBytes:projectTransfer.MAX_ARCHIVE});if(!r.ok)throw Object.assign(Error(r.error?.message||'云端备份不可读取'),{status:r.status,code:r.error?.code});transferContext(epoch);return r.data?.data;}
+  function ownedTransferWork(w,a,id){if(!w||!validTransferId(w.id)||(id!==undefined&&w.id!==id)||w.org_id!==a.org||w.user_id!==a.id||w.status==='taken_down')throw checkpointError('不能恢复非本人或已下架的作品。','forbidden',403);return w;}
+  ipcMain.handle('projects:cloud-backups',async(_e,{expectedEpoch}={})=>{try{const a=await transferVerified(expectedEpoch),items=await transferCloud(WORK_ROOT+'?scope=mine',expectedEpoch);if(!Array.isArray(items))throw Error('云端备份列表格式不正确。');return {ok:true,data:items.filter(w=>w?.can_edit===true&&w.user_id===a.id&&w.org_id===a.org&&w.status!=='taken_down'&&validTransferId(w.id)&&w.current_revision).map(w=>({id:w.id,title:String(w.title||'未命名作品').slice(0,120),kind:w.kind,updated_at:w.updated_at,current_revision:{id:w.current_revision.id,number:w.current_revision.number},revision_count:w.revision_count}))};}catch(e){return transferFailure(e);}});
+  ipcMain.handle('projects:cloud-revisions',async(_e,{workId,expectedEpoch}={})=>{try{if(!validTransferId(workId))throw Error('作品编号不合法。');const a=await transferVerified(expectedEpoch),w=ownedTransferWork(await transferCloud(WORK_ROOT+'/'+workId,expectedEpoch),a,workId);if(w.can_edit!==true||!Array.isArray(w.revisions))throw Error('服务器未确认版本读取权。');return {ok:true,data:w.revisions.filter(r=>r.work_id===workId&&validTransferId(r.id)&&validTransferId(r.number)&&Number.isSafeInteger(r.size_bytes)&&r.size_bytes>=0&&r.size_bytes<=projectTransfer.MAX_TOTAL).map(r=>({id:r.id,number:r.number,size_bytes:r.size_bytes,created_at:r.created_at}))};}catch(e){return transferFailure(e);}});
+  async function withTransfer(epoch,fn){let op=null;try{transferContext(epoch);requireCheckpointIdle();op={kind:'transfer',epoch};checkpointOperation=op;const a=await transferVerified(epoch);return await fn(a,()=>{transferContext(epoch);if(checkpointOperation!==op)throw checkpointError('旧作品传输请求已取消。','session_changed');});}catch(e){return transferFailure(e);}finally{if(checkpointOperation===op)checkpointOperation=null;}}
+  ipcMain.handle('projects:restore-cloud',async(_e,{workId,revisionId,expectedEpoch}={})=>withTransfer(expectedEpoch,async(a,current)=>{
+    if(!validTransferId(workId)||!validTransferId(revisionId))throw Error('请选择准确的云端作品与版本。');const d=await transferCloud(WORK_ROOT+'/'+workId+'/revisions/'+revisionId+'/restore',expectedEpoch);current();
+    const w=ownedTransferWork(d?.work,a,workId),rev=d?.revision;if(!rev||rev.id!==revisionId||rev.work_id!==workId||!validTransferId(rev.number))throw Error('云端版本与所选记录不符。');const files=projectTransfer.normalizeFiles(d.files);if(files.reduce((n,f)=>n+f.size,0)!==rev.size_bytes)throw Error('云端版本完整性校验失败。');const classroom=d.classroom===null?null:classroomSource({classroom:d.classroom});await transferVerified(expectedEpoch);current();
+    const created=projectTransfer.installProject(projectPath(projectsRoot,{mustExist:true}),{title:String(w.title||'恢复作品').slice(0,25)+'（恢复 r'+rev.number+'）',files,source:{workId,revisionId,number:rev.number},...(classroom?{classroom}:{})});return {ok:true,project:created};
+  }));
+  ipcMain.handle('projects:export-portable',async(_e,{id,expectedEpoch,expectedGeneration}={})=>withTransfer(expectedEpoch,async(_a,current)=>{
+    requireExistingProject(id);requireFileGeneration(id,expectedGeneration);const meta=readMeta(id),files=projectTransfer.collectProject(projectDir(id)),bundle=projectTransfer.portableBundle(meta.title,files),bytes=Buffer.from(JSON.stringify(bundle),'utf8');if(bytes.length>projectTransfer.MAX_ARCHIVE)throw Error('项目包超出安全体积。');if(!dialog?.showSaveDialog)throw Error('当前客户端无法选择保存位置。');const selected=await dialog.showSaveDialog(mainWindow,{title:'导出作品副本（不含聊天、账号信息）',defaultPath:'作品-'+id+'.kaka-project',filters:[{name:'咔咔便携项目',extensions:['kaka-project']}],properties:['showOverwriteConfirmation','createDirectory']});current();if(selected.canceled||!selected.filePath)return{ok:false,canceled:true};await transferVerified(expectedEpoch);current();requireFileGeneration(id,expectedGeneration);
+    // A selected existing path is not silently overwritten; the caller may choose a new name.
+    const output=selected.filePath.toLowerCase().endsWith('.kaka-project')?selected.filePath:selected.filePath+'.kaka-project';let fd;try{fd=fs.openSync(output,'wx',0o600);fs.writeFileSync(fd,bytes);fs.fsyncSync(fd);}catch(e){if(fd!==undefined)try{fs.unlinkSync(output);}catch{}throw e;}finally{if(fd!==undefined)fs.closeSync(fd);}return {ok:true,filename:path.basename(output),file_count:files.length};
+  }));
+  ipcMain.handle('projects:import-portable',async(_e,{expectedEpoch}={})=>withTransfer(expectedEpoch,async(_a,current)=>{
+    if(!dialog?.showOpenDialog)throw Error('当前客户端无法选择项目文件。');const chosen=await dialog.showOpenDialog(mainWindow,{title:'选择便携项目（将创建独立副本）',properties:['openFile'],filters:[{name:'咔咔便携项目',extensions:['kaka-project']}]});current();if(chosen.canceled||chosen.filePaths?.length!==1)return{ok:false,canceled:true};const selected=chosen.filePaths[0];if(!selected.toLowerCase().endsWith('.kaka-project'))throw Error('请选择 .kaka-project 文件。');const fd=fs.openSync(selected,fs.constants.O_RDONLY|(fs.constants.O_NOFOLLOW||0));let bytes;try{const st=fs.fstatSync(fd);if(!st.isFile()||st.size>projectTransfer.MAX_ARCHIVE)throw Error('项目文件不合法或过大。');bytes=fs.readFileSync(fd);}finally{fs.closeSync(fd);}const bundle=projectTransfer.readPortable(bytes);await transferVerified(expectedEpoch);current();return{ok:true,project:projectTransfer.installProject(projectPath(projectsRoot,{mustExist:true}),{title:bundle.title.slice(0,30)+'（导入）',files:bundle.files})};
+  }));
   // ---- projects ----
   ipcMain.handle('projects:list', () => {
     requireProject('work.read');
@@ -2089,15 +2125,10 @@ function registerIpc() {
   ipcMain.handle('projects:read-snapshot', (_e, { id,expectedEpoch,expectedGeneration,lockId } = {}) => {
     projectWriter(id,expectedEpoch,expectedGeneration,{allowSync:true});requireProject('work.read');
     const lease=syncLeases.has(id)||lockId!==undefined?checkedSyncLease(id,expectedEpoch,lockId,'sync'):null;
-    // 读取一个项目里适合上传的文本文件（<=8MB/个，总计<=24MB）
+    // No truncation or implicit UTF-8 conversion of media. Exact bytes, with
+    // UTF-8 used only where it round-trips and does not inflate the transport.
     const rid=safeProjectId(id);requireExistingProject(rid);const root=projectDir(rid);
-    const files = []; let total = 0;
-    for (const f of listProjectFiles(rid)) {
-      const abs = resolveIn(root, f.path); const stat = fs.statSync(abs);
-      if (stat.size > 8 * 1024 * 1024) continue;
-      total += stat.size; if (total > 24 * 1024 * 1024) break;
-      files.push({ path: f.path, size: stat.size, content: fs.readFileSync(abs, 'utf8') });
-    }
+    const files=projectTransfer.collectProject(root,{allowEmpty:true}).map(f=>{const b=Buffer.from(f.content,'base64'),text=b.toString('utf8');return Buffer.from(text,'utf8').equals(b)&&!/[\x00-\x08\x0b\x0c\x0e-\x1f]/.test(text)&&Buffer.byteLength(JSON.stringify(text),'utf8')<=f.content.length+2?{...f,content:text,encoding:'utf8'}:f;});
     if(lease){if(lease.inflight||lease.workId)throw checkpointError('同步过程中不能重新读取快照。','project_sync_busy');lease.snapshotHash=syncSnapshotHash(files);}
     return files;
   });

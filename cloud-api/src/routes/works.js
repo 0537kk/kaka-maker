@@ -6,6 +6,7 @@ import { rows, row, run, tx, now, insertRow, updateRow } from '../db.js';
 import { guard } from '../auth.js';
 import { HttpError } from '../crud.js';
 import { assertPermission, auditAction } from '../permissions.js';
+import {registerPortableWorkPath} from '../work-snapshot-paths.js';
 
 const MAX_FILES = 80;
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
@@ -22,7 +23,7 @@ function safeRel(rel) {
 
 
 /** Read an exact stored revision; submissions require every original byte/hash to be intact. */
-export function readRevisionFiles(cloudDir,rev,{requireIntact=false}={}){
+export function readRevisionFiles(cloudDir,rev,{requireIntact=false,strictPortable=false}={}){
   const unavailable=()=>{throw new HttpError(409,'提交的原始快照不可用','snapshot_unavailable');};
   const dir=path.resolve(cloudDir,String(rev.storage_dir||''));
   const expected=path.resolve(cloudDir,'works',String(rev.work_id),`r${rev.number}`);
@@ -31,19 +32,19 @@ export function readRevisionFiles(cloudDir,rev,{requireIntact=false}={}){
   try{manifest=JSON.parse(rev.manifest_json||'[]');}catch(e){if(requireIntact)unavailable();throw e;}
   if(requireIntact&&(!Array.isArray(manifest)||!manifest.length||manifest.length>MAX_FILES))unavailable();
   let total=0;
-  const seen=new Set();
+  const seen=new Set(),portableSeen=new Map();
   const files=manifest.map(m=>{
     let rel;
-    try{rel=safeRel(m.path);}catch(e){if(requireIntact)unavailable();throw e;}
+    try{rel=strictPortable?registerPortableWorkPath(portableSeen,m.path):safeRel(m.path);}catch(e){if(requireIntact)unavailable();throw e;}
     const abs=path.join(dir,...rel.split('/'));
     let buf=Buffer.alloc(0);
     try{
       if(requireIntact){
         const root=fs.realpathSync(cloudDir), real=fs.realpathSync(abs);
         const st=fs.statSync(real);
-        if(real!==path.join(root,'works',String(rev.work_id),`r${rev.number}`,...rel.split('/'))||!st.isFile()||st.size>MAX_FILE_BYTES||st.size!==m.size)unavailable();
+        if(real!==path.join(root,'works',String(rev.work_id),`r${rev.number}`,...rel.split('/'))||!st.isFile()||st.size>MAX_FILE_BYTES||st.size!==m.size||(strictPortable&&st.nlink!==1))unavailable();
       }
-      buf=fs.readFileSync(abs);
+      if(strictPortable){const fd=fs.openSync(abs,fs.constants.O_RDONLY|(fs.constants.O_NOFOLLOW||0));try{const st=fs.fstatSync(fd);if(!st.isFile()||st.nlink!==1||st.size!==m.size||st.size>MAX_FILE_BYTES)unavailable();buf=fs.readFileSync(fd);}finally{fs.closeSync(fd);}}else buf=fs.readFileSync(abs);
     }catch(e){if(requireIntact)unavailable();}
     total+=buf.length;
     if(requireIntact&&(seen.has(rel)||buf.length>MAX_FILE_BYTES||total>MAX_TOTAL_BYTES||m.size!==buf.length||m.sha256!==crypto.createHash('sha256').update(buf).digest('hex')))unavailable();
@@ -187,7 +188,7 @@ export default async function worksRoutes(app, { db, cloudDir }) {
         assertAssociationUpdate(existing,b);
         assertClassroomSync(req,existing);
         if (existing.status === 'taken_down') throw new HttpError(409, '该作品已被平台下架，暂不能同步', 'work_taken_down');
-        const data = { title, kind, updated_at: now() };
+        const data = { title, kind:existing.status==='published'?existing.kind:kind, updated_at: now() };
         if (b.description !== undefined) data.description = String(b.description).slice(0, 2000);
         if (b.cover !== undefined) data.cover = String(b.cover || '');
         if (meetingId === null && b.class_id !== undefined) data.class_id = classFor(req,b.class_id);
@@ -252,7 +253,7 @@ export default async function worksRoutes(app, { db, cloudDir }) {
   });
 
   // ======================= 作品快照（revision）===============
-  app.post('/api/org/cloud/works/:id/revisions', { preHandler: orgWrite }, async (req, reply) => {
+  app.post('/api/org/cloud/works/:id/revisions', { preHandler: orgWrite,bodyLimit:34*1024*1024 }, async (req, reply) => {
     const w = loadWork(req, req.params.id); assertOwner(req, w);
     if (w.status === 'taken_down') throw new HttpError(409, '作品已被下架，暂不能同步', 'work_taken_down');
     assertAssociationUpdate(w,req.body || {});
@@ -260,14 +261,17 @@ export default async function worksRoutes(app, { db, cloudDir }) {
     const files = Array.isArray(req.body?.files) ? req.body.files : null;
     if (!files || !files.length) throw new HttpError(400, '快照至少包含一个文件', 'empty_files');
     if (files.length > MAX_FILES) throw new HttpError(400, `单次快照最多 ${MAX_FILES} 个文件`, 'too_many_files');
-    const bufs = []; const seen = new Set(); let total = 0;
+    const bufs = []; const seen = new Map(); let total = 0;
     for (const f of files) {
-      const rel = safeRel(f.path);
-      if (seen.has(rel)) throw new HttpError(400, `重复的文件路径：${rel}`, 'duplicate_path');
-      seen.add(rel);
+      if(!f||typeof f.content!=='string')throw new HttpError(400,'作品文件内容格式不合法','invalid_files');
+      const rel = registerPortableWorkPath(seen,f.path);
       let buf;
-      if (f.encoding === 'base64' || f.encoding === 'binary') buf = Buffer.from(String(f.content || ''), 'base64');
-      else buf = Buffer.from(String(f.content ?? ''), 'utf8');
+      if (f.encoding === 'base64' || f.encoding === 'binary') {
+        if(f.content.length>Math.ceil(MAX_FILE_BYTES/3)*4)throw new HttpError(413,'快照单文件过大','file_too_large');
+        buf=Buffer.from(f.content,'base64');if(buf.toString('base64')!==f.content)throw new HttpError(400,'作品文件Base64格式不合法','invalid_files');
+      }else if(f.encoding===undefined||f.encoding==='utf8') buf=Buffer.from(f.content,'utf8');
+      else throw new HttpError(400,'作品文件编码不支持','invalid_files');
+      if((f.size!==undefined&&f.size!==buf.length)||(f.sha256!==undefined&&f.sha256!==crypto.createHash('sha256').update(buf).digest('hex')))throw new HttpError(400,'作品文件大小或摘要不匹配','snapshot_integrity_failed');
       if (buf.length > MAX_FILE_BYTES) throw new HttpError(413, `文件过大（单文件最多 8MB）：${rel}`, 'file_too_large');
       total += buf.length;
       if (total > MAX_TOTAL_BYTES) throw new HttpError(413, '快照总大小超过 24MB', 'snapshot_too_large');
@@ -331,6 +335,21 @@ export default async function worksRoutes(app, { db, cloudDir }) {
     const rev = row(db, 'SELECT * FROM work_revisions WHERE id = ? AND work_id = ?', [req.params.rid, w.id]);
     if (!rev) throw new HttpError(404, '快照不存在', 'not_found');
     return { data: revisionFiles(rev) };
+  });
+
+  // Recovery is deliberately separate from review/files: only the author, a
+  // normal account session, and an exact complete immutable snapshot may clone.
+  app.get('/api/org/cloud/works/:id/revisions/:rid/restore', {preHandler:orgWrite},async(req,reply)=>{
+    const w=loadWork(req,req.params.id);assertOwner(req,w);
+    if(req.auth?.scope==='meeting')throw new HttpError(403,'课堂临时会话不能恢复个人云端备份','meeting_scope');
+    if(w.status==='taken_down')throw new HttpError(409,'下架作品暂不能复制恢复，请联系机构管理员','work_taken_down');
+    const rev=row(db,'SELECT * FROM work_revisions WHERE id=? AND work_id=?',[req.params.rid,w.id]);
+    if(!rev)throw new HttpError(404,'快照不存在','not_found');
+    const snapshot=readRevisionFiles(cloudDir,rev,{requireIntact:true,strictPortable:true});
+    let classroom=null;
+    if(w.meeting_id!==null){const m=row(db,'SELECT m.id,m.title,m.class_id,m.lesson_id,c.name AS class_name FROM meetings m JOIN classes c ON c.id=m.class_id AND c.org_id=m.org_id WHERE m.id=? AND m.org_id=?',[w.meeting_id,w.org_id]);if(!m||m.class_id!==w.class_id||!Number.isSafeInteger(m.lesson_id)||m.lesson_id<1)throw new HttpError(409,'无法确认原课堂来源','snapshot_unavailable');classroom={meetingId:m.id,classId:m.class_id,lessonId:m.lesson_id,title:m.title||'课堂作品',className:m.class_name||'课堂班级'};}
+    reply.header('Cache-Control','no-store, max-age=0');
+    return {data:{work:{id:w.id,user_id:w.user_id,org_id:w.org_id,title:w.title,kind:w.kind,status:w.status},classroom,...snapshot}};
   });
 
   // ======================= 发布 / 撤回 =======================

@@ -36,6 +36,11 @@ contextBridge.exposeInMainWorld('kaka', {
   projects: {
     list: invoke('projects:list'),
     create: invoke('projects:create'),
+    cloudBackups:invoke('projects:cloud-backups'),
+    cloudRevisions:invoke('projects:cloud-revisions'),
+    restoreCloud:invoke('projects:restore-cloud'),
+    exportPortable:invoke('projects:export-portable'),
+    importPortable:invoke('projects:import-portable'),
     get: invoke('projects:get'),
     rename: invoke('projects:rename'),
     delete: invoke('projects:delete'),

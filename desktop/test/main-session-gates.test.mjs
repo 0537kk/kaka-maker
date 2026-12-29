@@ -113,7 +113,7 @@ test('主进程真实 IPC / kaka:// 处理器由已验证会话门禁，撤销�
   await assert.rejects(call('projects:write',{id:projectB.meta.id,path:'subdir/index.html',content:'bad'}),/链接/);
   await assert.rejects(call('projects:save-media',{id:projectB.meta.id,kind:'image',url:'data:image/png;base64,iVBORw0KGgo='}),/链接/);
   assert.equal((await protocols.get('kaka')({url:'kaka://'+projectB.meta.id+'/linked.html',headers:new Headers(),method:'GET'})).status,404);
-  assert.equal((await call('projects:read-snapshot',{id:projectB.meta.id})).length,0);
+  await assert.rejects(call('projects:read-snapshot',{id:projectB.meta.id}),/链接/); // no partial or misleading snapshot
   fs.unlinkSync(path.join(bDir,'assets'));fs.unlinkSync(path.join(bDir,'linked.html'));fs.unlinkSync(path.join(bDir,'subdir'));
   await call('projects:write',{id:projectB.meta.id,path:'safe.py',content:'print(1)'});
   const runtimeB=path.join(accountB,'hermes-runtime'),heldRuntime=runtimeB+'-held';
