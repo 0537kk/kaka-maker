@@ -44,7 +44,8 @@ const ROUTES=Object.freeze({status:{method:'GET',auth:false},claim:{method:'POST
  noticePreferencesUpdate:{method:'PUT',auth:true,path:'notices/preferences',body:true,noticePreference:true},
  notices:{method:'GET',auth:true,path:'notices',pagination:true},
  noticeRead:{method:'POST',auth:true,path:'notices',body:true,noticeRead:true},
- wechatStatus:{method:'GET',auth:true,path:'wechat/status'}, studentProtection:{method:'GET',auth:true,path:'student-protection'}});
+ wechatStatus:{method:'GET',auth:true,path:'wechat/status'}, studentProtection:{method:'GET',auth:true,path:'student-protection'},
+ academicPermission:{method:'GET',auth:true,path:'academic-permission'}, academicPermissionUpdate:{method:'PUT',auth:true,path:'academic-permission',body:true,academicPermission:true}, academicSummary:{method:'GET',auth:true,path:'academic-summary'}});
 export function guardianSecureTransport(location,isSecureContext){
  if(!location||isSecureContext!==true)return false;
  const protocol=location.protocol,host=String(location.hostname||'').toLowerCase();
@@ -57,6 +58,7 @@ export async function guardianApi(action,{token,body,signal,page,pageSize,notice
  if(!route||route.auth&&!opaque(token)||!route.auth&&token!==undefined||route.body&&(!body||typeof body!=='object'||Array.isArray(body))||!route.body&&body!==undefined)throw new GuardianError('家长请求权限或格式不合法。');
  if(!route.pagination&&(page!==undefined||pageSize!==undefined)||!route.noticeRead&&noticeId!==undefined)throw new GuardianError('家长请求参数不合法。');
  if(route.pagination&&((page!==undefined&&!pos(page))||(pageSize!==undefined&&(!pos(pageSize)||pageSize>100))))throw new GuardianError('家长提醒分页参数不合法。');
+ if(route.academicPermission&&(Object.keys(body).sort().join(',')!=='confirm,enabled,revision'||typeof body.enabled!=='boolean'||!Number.isSafeInteger(body.revision)||body.revision<0||body.confirm!==true))throw new GuardianError('需明确确认独立教务授权。');
  if(route.noticePreference&&(Object.keys(body).length!==2||typeof body.internal_enabled!=='boolean'||body.confirm!==true)||route.noticeRead&&(!pos(noticeId)||Object.keys(body).length!==1||body.confirm!==true))throw new GuardianError('需要明确确认站内提醒操作。');
  let path=route.path||action;if(route.noticeRead)path+='/'+noticeId+'/read';
  if(route.pagination&&(page!==undefined||pageSize!==undefined)){const params=new URLSearchParams();if(page!==undefined)params.set('page',String(page));if(pageSize!==undefined)params.set('page_size',String(pageSize));path+='?'+params;}

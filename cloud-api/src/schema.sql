@@ -1027,3 +1027,42 @@ CREATE INDEX IF NOT EXISTS idx_knowledge_embedding_rate ON knowledge_embedding_r
 
 CREATE INDEX IF NOT EXISTS idx_knowledge_embedding_actor_rate ON knowledge_embedding_requests(user_id,kind,created_ms);
 CREATE INDEX IF NOT EXISTS idx_knowledge_embedding_global_rate ON knowledge_embedding_requests(kind,created_ms);
+-- Additive guardian academic extension. Legacy guardian learning_summary stays
+-- unchanged; a separate exact link + account requires both parties' consent.
+CREATE TABLE IF NOT EXISTS guardian_academic_permissions (
+ link_id INTEGER PRIMARY KEY,org_id INTEGER NOT NULL,student_id INTEGER NOT NULL,account_id INTEGER NOT NULL UNIQUE,
+ org_authorized INTEGER NOT NULL CHECK(org_authorized IN(0,1)),
+ guardian_authorized INTEGER NOT NULL CHECK(guardian_authorized IN(0,1)),
+ revision INTEGER NOT NULL CHECK(revision>=1),updated_ms INTEGER NOT NULL,
+ CHECK(guardian_authorized=0 OR org_authorized=1)
+);
+CREATE TABLE IF NOT EXISTS guardian_academic_events (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,link_id INTEGER NOT NULL,org_id INTEGER NOT NULL,revision INTEGER NOT NULL,
+ actor_role TEXT NOT NULL CHECK(actor_role IN('org_admin','guardian','system')),actor_id INTEGER,
+ action TEXT NOT NULL CHECK(action IN('org_enable','org_revoke','guardian_enable','guardian_revoke','link_revoked')),
+ created_ms INTEGER NOT NULL,UNIQUE(link_id,revision)
+);
+CREATE TRIGGER IF NOT EXISTS guardian_academic_no_replace BEFORE INSERT ON guardian_academic_permissions
+ WHEN EXISTS(SELECT 1 FROM guardian_academic_permissions WHERE link_id=NEW.link_id OR account_id=NEW.account_id)
+ BEGIN SELECT RAISE(ABORT,'guardian academic authorization history retained'); END;
+CREATE TRIGGER IF NOT EXISTS guardian_academic_insert_scope BEFORE INSERT ON guardian_academic_permissions
+ WHEN NOT EXISTS(SELECT 1 FROM guardian_links l JOIN guardian_accounts a ON a.link_id=l.id WHERE l.id=NEW.link_id AND l.org_id=NEW.org_id AND l.student_id=NEW.student_id AND a.id=NEW.account_id AND l.status='active' AND l.revoked_ms IS NULL)
+ BEGIN SELECT RAISE(ABORT,'guardian academic scope mismatch'); END;
+CREATE TRIGGER IF NOT EXISTS guardian_academic_no_delete BEFORE DELETE ON guardian_academic_permissions
+ BEGIN SELECT RAISE(ABORT,'guardian academic authorization history retained'); END;
+CREATE TRIGGER IF NOT EXISTS guardian_academic_identity BEFORE UPDATE ON guardian_academic_permissions
+ WHEN NEW.link_id IS NOT OLD.link_id OR NEW.org_id IS NOT OLD.org_id OR NEW.student_id IS NOT OLD.student_id OR NEW.account_id IS NOT OLD.account_id OR NEW.revision<>OLD.revision+1 OR NEW.updated_ms<OLD.updated_ms
+ BEGIN SELECT RAISE(ABORT,'guardian academic authorization identity retained'); END;
+CREATE TRIGGER IF NOT EXISTS guardian_academic_event_no_update BEFORE UPDATE ON guardian_academic_events BEGIN SELECT RAISE(ABORT,'guardian academic event retained'); END;
+CREATE TRIGGER IF NOT EXISTS guardian_academic_event_no_delete BEFORE DELETE ON guardian_academic_events BEGIN SELECT RAISE(ABORT,'guardian academic event retained'); END;
+CREATE TRIGGER IF NOT EXISTS guardian_academic_event_no_replace BEFORE INSERT ON guardian_academic_events
+ WHEN EXISTS(SELECT 1 FROM guardian_academic_events WHERE id=NEW.id OR (link_id=NEW.link_id AND revision=NEW.revision))
+ BEGIN SELECT RAISE(ABORT,'guardian academic event retained'); END;
+CREATE TRIGGER IF NOT EXISTS guardian_academic_base_revoke AFTER UPDATE OF status ON guardian_links
+ WHEN NEW.status='revoked' AND OLD.status<>'revoked'
+ BEGIN
+  UPDATE guardian_academic_permissions SET org_authorized=0,guardian_authorized=0,revision=revision+1,updated_ms=MAX(updated_ms,COALESCE(NEW.revoked_ms,CAST(strftime('%s','now') AS INTEGER)*1000))
+   WHERE link_id=NEW.id AND (org_authorized=1 OR guardian_authorized=1);
+  INSERT INTO guardian_academic_events(link_id,org_id,revision,actor_role,actor_id,action,created_ms)
+   SELECT p.link_id,p.org_id,p.revision,'system',NULL,'link_revoked',p.updated_ms FROM guardian_academic_permissions p WHERE p.link_id=NEW.id AND NOT EXISTS(SELECT 1 FROM guardian_academic_events e WHERE e.link_id=p.link_id AND e.revision=p.revision);
+ END;

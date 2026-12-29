@@ -13,6 +13,7 @@
     "seed": "node src/seed.js --force",
     "backup": "node scripts/backup.mjs",
     "maintenance": "node scripts/maintenance.mjs",
+    "commercial:acceptance": "node scripts/commercial-acceptance.mjs --synthetic-only",
     "test": "node --test test/*.test.js"
   },
   "dependencies": {

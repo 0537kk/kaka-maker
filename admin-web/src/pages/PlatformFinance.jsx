@@ -7,6 +7,7 @@ import FleetAiAcceptance from './FleetAiAcceptance.jsx';
 import AsrConfigPanel from './AsrConfigPanel.jsx';
 import StudentMediaPolicyPanel from './StudentMediaReviewPanel.jsx';
 import SmsStatusPanel from './SmsStatusPanel.jsx';
+import CommercialChannelsPanel from './CommercialChannelsPanel.jsx';
 import {PaymentStatus,OrderStatus} from './RechargeShared.jsx';
 import RefundPanel from './RefundPanel.jsx';
 import {useAuth} from '../api.js';
@@ -287,6 +288,7 @@ export function SuperBilling() {
               <Field label="平台公告 / 登录页提示" className="span2"><Textarea rows={3} value={form.notice} onChange={(e) => setForm((f) => ({ ...f, notice: e.target.value }))} placeholder="展示给所有登录用户的平台提示" /></Field>
             </div>
             <SmsStatusPanel refreshNonce={smsRefresh}/>
+            <CommercialChannelsPanel/>
             <div className="row wrap" style={{ gap: 10, marginTop: 16 }}>
               <Button icon={Save} onClick={saveSettings} loading={saving}>{saved ? '已保存 ✓' : '保存平台设置'}</Button>
               <span className="small muted">修改会立即写入平台设置表，对之后的新增计费与预警生效。</span>

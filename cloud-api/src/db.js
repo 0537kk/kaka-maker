@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const DATA_DIR = process.env.KAKA_DATA_DIR || path.resolve(__dirname, '..', 'data');
 export const CLOUD_DIR = path.join(DATA_DIR, 'cloud');
-export const CURRENT_SCHEMA_VERSION = 30;
+export const CURRENT_SCHEMA_VERSION = 31;
 
 export function openDb(dbPath = process.env.KAKA_DB || path.join(DATA_DIR, 'kaka.sqlite')) {
   fs.mkdirSync(path.dirname(dbPath), { recursive: true });
@@ -408,6 +408,10 @@ function migrateRbac(db) {
     if(version<30){
       for(const table of ['knowledge_doc_sources','knowledge_embedding_indexes','knowledge_embeddings','knowledge_embedding_requests'])if(Number(db.prepare('SELECT COUNT(*) n FROM '+table).get().n)>0)throw new Error('知识导入迁移发现未核对历史记录');
       db.exec('PRAGMA user_version = 30');
+    }
+    if(version<31){
+      for(const t of ['guardian_academic_permissions','guardian_academic_events'])if(Number(db.prepare('SELECT COUNT(*) n FROM '+t).get().n)>0)throw new Error('家长教务扩展迁移发现未核实记录');
+      db.exec('PRAGMA user_version = 31');
     }
     db.exec('COMMIT');
   } catch (err) {
