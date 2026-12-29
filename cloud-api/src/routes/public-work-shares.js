@@ -6,6 +6,7 @@ import {guard} from '../auth.js';
 import {HttpError} from '../crud.js';
 import {auditAction} from '../permissions.js';
 import {orgServiceError} from '../org-service-window.js';
+import {accountExpiryError} from '../account-expiry.js';
 import {validateVisionImage} from '../vision-input.js';
 import {readRevisionFiles} from './works.js';
 
@@ -72,10 +73,10 @@ function bytesValid(s){
   try{validateVisionImage('data:image/png;base64,'+buf.toString('base64'));return true;}catch{return false;}
 }
 function sourceFor(db,s){
-  const w=row(db,'SELECT * FROM works WHERE id=?',[s.work_id]),u=row(db,'SELECT id,org_id,role,status FROM users WHERE id=?',[s.owner_id]),
+  const w=row(db,'SELECT * FROM works WHERE id=?',[s.work_id]),u=row(db,'SELECT id,org_id,role,status,account_expires_at FROM users WHERE id=?',[s.owner_id]),
     org=row(db,'SELECT id,status,contract_start,contract_end FROM orgs WHERE id=?',[s.org_id]);
   if(!w||!u||!org||w.org_id!==s.org_id||w.user_id!==s.owner_id||u.org_id!==s.org_id||u.role!==s.owner_role||!['student','teacher','org_admin'].includes(u.role)||
-    u.status!=='active'||org.status!=='active'||orgServiceError(org)||w.status!=='published'||w.published_revision_id!==s.revision_id)return null;
+    u.status!=='active'||accountExpiryError(u)||org.status!=='active'||orgServiceError(org)||w.status!=='published'||w.published_revision_id!==s.revision_id)return null;
   const r=row(db,'SELECT * FROM work_revisions WHERE id=? AND work_id=?',[s.revision_id,w.id]);
   if(!r||r.number!==s.revision_number||snapshotHash(r)!==s.snapshot_hash)return null;
   return r;

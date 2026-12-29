@@ -2,6 +2,7 @@
 import { row, run, now } from './db.js';
 import { HttpError } from './crud.js';
 import { orgServiceError } from './org-service-window.js';
+import { accountExpiryError } from './account-expiry.js';
 
 const own = ['class.read','meeting.read','usage.read','course.read','work.read','work.manage','ai.use','assignment.read','knowledge.search','teaching_tools.use','public_share.manage'];
 const teaching = ['class.manage','meeting.manage','course.prepare','work.review','training.read','material.read','report.read'];
@@ -30,6 +31,11 @@ export function identityError(db, user) {
   if (!user || !Object.hasOwn(ROLE_PERMISSIONS, user.role) || user.status !== 'active') {
     return { code:'account_disabled',message:'账号已停用或身份无效，请联系管理员' };
   }
+  // Some secondary authorization paths select only identity fields. Always
+  // consult the account expiration column from the authoritative DB row, so a
+  // partial or stale user object cannot turn a missing deadline into unlimited.
+  const expiry=accountExpiryError(Number.isSafeInteger(Number(user.id))&&Number(user.id)>0?row(db,'SELECT account_expires_at FROM users WHERE id=?',[user.id]):null);
+  if (expiry) return expiry;
   if (user.role === 'platform_admin') {
     if (user.org_id !== null && user.org_id !== undefined) return { code:'invalid_identity',message:'平台管理员账号归属无效' };
     return null;

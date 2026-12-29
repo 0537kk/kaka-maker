@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const DATA_DIR = process.env.KAKA_DATA_DIR || path.resolve(__dirname, '..', 'data');
 export const CLOUD_DIR = path.join(DATA_DIR, 'cloud');
-export const CURRENT_SCHEMA_VERSION = 16;
+export const CURRENT_SCHEMA_VERSION = 17;
 
 export function openDb(dbPath = process.env.KAKA_DB || path.join(DATA_DIR, 'kaka.sqlite')) {
   fs.mkdirSync(path.dirname(dbPath), { recursive: true });
@@ -229,6 +229,14 @@ function migrateRbac(db) {
         if(Number(db.prepare("SELECT COUNT(*) AS n FROM "+t).get().n)>0)throw new Error('学生安全报告迁移发现未验证历史，请先人工核对备份：'+t);
       }
       db.exec('PRAGMA user_version = 16');
+    }
+    if(version<17){
+      // Independent login deadline; never infer it from package/legacy validity
+      // dates. Existing rows remain unlimited unless an explicit value already
+      // exists in an imported partial schema (account validity is checked live).
+      const columns=new Set(db.prepare('PRAGMA table_info(users)').all().map(c=>c.name));
+      if(!columns.has('account_expires_at')) db.exec('ALTER TABLE users ADD COLUMN account_expires_at TEXT DEFAULT NULL');
+      db.exec('PRAGMA user_version = 17');
     }
     db.exec('COMMIT');
   } catch (err) {

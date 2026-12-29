@@ -1,5 +1,7 @@
 import {SERVICE_DATE_HINT,SEAT_HINT,changedServiceWindow,changedSeatCapacity,capacityLabel,seatUsage,serviceWindowView,institutionOperationError,isSeatConflict} from './institution-entitlements.js';
 import {brand,brandText} from '../brand.js';
+import {ACCOUNT_EXPIRY_HINT,accountExpiryDraft,accountExpiryPayload} from './account-expiry.js';
+import {AccountExpiryField,AccountExpiryControls,AccountExpiryBadge} from './AccountExpiryField.jsx';
 import { canAccessRoute } from '../permissions.js';
 // 平台管理端 · 总览 / 机构 / 用户 / 平台管理员（原创）
 import React, { useEffect,useMemo,useRef,useState } from 'react';
@@ -141,9 +143,10 @@ export function SuperOrgs() {
     { key: 'contract_end', label: '运营服务结束日期（不表示签署）', placeholder: 'YYYY-MM-DD',hint:SERVICE_DATE_HINT },
     { key: 'address', label: '详细地址', span: 2 },
     { key: 'notes', label: '备注', type: 'textarea', rows: 2 },
-    { key: 'admin_name', label: '机构管理员姓名', placeholder: '仅新建时生效，可留空' },
-    { key: 'admin_phone', label: '机构管理员手机号', placeholder: '仅新建时生效，如 13900000000' },
-    { key: 'admin_password', label: '管理员初始密码', placeholder: '创建管理员时必须填写，正式环境至少10位' },
+    { key: 'admin_name', label: '机构管理员姓名', createOnly:true, placeholder: '仅新建时生效，可留空' },
+    { key: 'admin_phone', label: '机构管理员手机号', createOnly:true, placeholder: '仅新建时生效，如 13900000000' },
+    { key: 'admin_password', label: '管理员初始密码', createOnly:true, placeholder: '创建管理员时必须填写，正式环境至少10位' },
+    {key:'adminExpiry',label:'首个机构管理员账号有效期',createOnly:true,span:2,hint:ACCOUNT_EXPIRY_HINT,renderInput:(draft,set)=> <AccountExpiryControls draft={draft} onChange={set}/>},
   ];
   const toPayload = (form, editing) => {
     const out = {
@@ -151,14 +154,17 @@ export function SuperOrgs() {
       address: form.address || '', status: form.status || 'active', plan: form.plan || 'standard', notes: form.notes || '',
       ...changedServiceWindow(form,editing),...changedSeatCapacity(form,editing),
     };
-    if (!editing) { out.balance_points = num(form.balance_points) ?? 0; out.admin_name = form.admin_name || ''; out.admin_phone = String(form.admin_phone || '').trim(); out.admin_password = form.admin_password || ''; }
+    if (!editing) { out.balance_points = num(form.balance_points) ?? 0; out.admin_name = form.admin_name || ''; out.admin_phone = String(form.admin_phone || '').trim(); out.admin_password = form.admin_password || '';
+       if(out.admin_phone)Object.assign(out,accountExpiryPayload(form.adminExpiry,{key:'admin_account_expires_at'}));
+       else if(form.adminExpiry?.mode==='limited')throw Error('请先填写首个机构管理员手机号，再设置该账号有效期。');
+    }
     return out;
   };
   return (
     <CrudPage
       title="机构管理" sub="维护平台上的合作机构及其套餐、席位、服务期限。积分余额由台账管理，档案编辑不会改写。新建机构时可同时开通首个机构管理员账号。席位 0 表示无席位；运营日期按北京时间（含结束日）。进入机构详情核对实时用量、续期或恢复服务。" icon={Building2}
       endpoint="/admin/orgs" itemLabel="机构" fields={fields} toPayload={toPayload}
-      defaultValues={{ plan: 'standard', status: 'active', seats_teacher: 5, seats_student: 100, balance_points: 0 }}
+      defaultValues={{ plan: 'standard', status: 'active', seats_teacher: 5, seats_student: 100, balance_points: 0,adminExpiry:accountExpiryDraft(undefined,{creating:true}) }}
       filterFields={[{ key: 'status', label: '状态', options: [{ value: 'active', label: '合作中' }, { value: 'suspended', label: '已暂停' }, { value: 'closed', label: '已终止' }] }, { key: 'plan', label: '套餐', options: [{ value: 'standard', label: '标准版' }, { value: 'flagship', label: '旗舰版' }, { value: 'trial', label: '试用版' }] }]}
       searchKeys={['name', 'code', 'contact', 'phone', 'region']} modalWidth={620}
       deleteText={(r) => `确定删除机构「${r.name}」吗？该机构下的账号与课程将无法继续在机构端使用，请先确认已做好数据备份。`}
@@ -182,13 +188,14 @@ export function SuperOrgDetail() {
   const s = useAsync(() => api(`/admin/orgs/${id}/summary`), [id]);
   const admins = useAsync(() => api(`/admin/users?role=org_admin&org_id=${id}&page_size=100`), [id]);
   const [open, setOpen] = useState(false); const [form, setForm] = useState({ name: '', phone: '', password: '' }); const [err, setErr] = useState(''); const [saving, setSaving] = useState(false);
+  const [adminTarget,setAdminTarget]=useState(null);
   const [serviceOpen,setServiceOpen]=useState(false),[serviceForm,setServiceForm]=useState({}),[serviceError,setServiceError]=useState(''),[serviceSaving,setServiceSaving]=useState(false),[serviceTarget,setServiceTarget]=useState(null);
 
   const d = s.data; const org = d?.org; const stats = d?.stats || {}; const ledger = d?.ledger || [];
   const entitlements=d?.entitlements,teacherSeat=seatUsage(entitlements,'teacher'),studentSeat=seatUsage(entitlements,'student');
   const service=serviceWindowView(entitlements||org||{});
   const currentServiceRoute=useRef(String(id));currentServiceRoute.current=String(id);
-  useEffect(()=>{setServiceOpen(false);setServiceTarget(null);setServiceError('');setServiceSaving(false);},[id]);
+  useEffect(()=>{setServiceOpen(false);setServiceTarget(null);setServiceError('');setServiceSaving(false);setOpen(false);setAdminTarget(null);setErr('');setSaving(false);},[id]);
   const openService=()=>{
     if(!org||String(org.id)!==String(id))return;setServiceError('');setServiceTarget({...org});
     setServiceForm({status:org.status,contract_start:org.contract_start??'',contract_end:org.contract_end??'',seats_teacher:String(org.seats_teacher??''),seats_student:String(org.seats_student??'')});setServiceOpen(true);
@@ -207,16 +214,19 @@ export function SuperOrgDetail() {
     finally{if(currentServiceRoute.current===targetId)setServiceSaving(false);}
   };
 
-  const openModal = () => { setForm({ name: '', phone: '', password: '' }); setErr(''); setOpen(true); };
+  const openModal = () => { if(!org||String(org.id)!==String(id))return;setAdminTarget(String(id));setForm({ name: '', phone: '', password: '',expiry:accountExpiryDraft(undefined,{creating:true}) }); setErr(''); setOpen(true); };
   const saveAdmin = async () => {
     setErr('');
     if (!/^1\d{10}$/.test(form.phone.trim())) { setErr('请输入 11 位手机号'); return; }
     if (String(form.password||'').length < 6) { setErr('请设置至少 6 位的初始密码；正式环境至少 10 位且不能使用演示口令'); return; }
+    if(saving||!adminTarget||adminTarget!==String(id)||String(org?.id)!==adminTarget)return;
+    const target=adminTarget;let expiry;try{expiry=accountExpiryPayload(form.expiry);}catch(e){setErr(e.message);return;}
     setSaving(true);
     try {
-      await api(`/admin/orgs/${id}/admins`, { method: 'POST', body: { name: form.name.trim(), phone: form.phone.trim(), password: form.password } });
-      toast.success('机构管理员已添加'); setOpen(false); await admins.reload(true); await s.reload(true);
-    } catch (e) { setErr(e.message); } finally { setSaving(false); }
+      await api(`/admin/orgs/${target}/admins`, { method: 'POST', body: { name: form.name.trim(), phone: form.phone.trim(), password: form.password,...expiry } });
+      if(currentServiceRoute.current!==target)return;
+      toast.success('机构管理员已添加'); setOpen(false); await admins.reload(true).catch(()=>{}); await s.reload(true).catch(()=>{});
+    } catch (e) { if(currentServiceRoute.current===target)setErr(e.message); } finally { if(currentServiceRoute.current===target)setSaving(false); }
   };
   if (s.loading && !d) return <><PageHeader title="机构详情" icon={Building2} /><Loading text="正在读取机构信息…" /></>;
   if (s.error && !d) return <><PageHeader title="机构详情" icon={Building2} actions={<Button variant="outline" icon={ArrowLeft} onClick={() => nav('/admin/orgs')}>返回机构列表</Button>} /><EmptyState icon={AlertTriangle} title="无法读取机构详情" desc={s.error.message} action={<Button onClick={() => s.reload().catch(() => {})}>重试</Button>} /></>;
@@ -281,14 +291,14 @@ export function SuperOrgDetail() {
                   <div key={a.id} className="row between" style={{ gap: 10, padding: '10px 12px', border: '1px solid var(--line)', borderRadius: 14 }}>
                     <div className="row" style={{ gap: 10, minWidth: 0 }}>
                       <Avatar name={a.name} tone="c1" />
-                      <div style={{ minWidth: 0 }}><div className="row wrap" style={{ gap: 6 }}><b className="small">{a.name}</b><StatusBadge status={a.status} label={USER_STATUS_LABEL[a.status] || a.status} /></div><div className="small muted mono">{a.phone}</div></div>
+                      <div style={{ minWidth: 0 }}><div className="row wrap" style={{ gap: 6 }}><b className="small">{a.name}</b><StatusBadge status={a.status} label={USER_STATUS_LABEL[a.status] || a.status} /></div><div className="small muted mono">{a.phone}</div><AccountExpiryBadge value={a.account_expires_at}/></div>
                     </div>
                     <div className="small muted" style={{ textAlign: 'right', flex: '0 0 auto' }}>最近登录<br />{a.last_login_at ? fmtTime(a.last_login_at) : '从未登录'}</div>
                   </div>
                 ))}
               </div>
             )}
-            <div className="notice info mt16"><ShieldCheck size={15} /><span>新开通的管理员使用手机号 + 初始密码在管理后台登录；如需修改密码，请前往「平台用户」编辑该账号并填写新密码。</span></div>
+            <div className="notice info mt16"><ShieldCheck size={15} /><span>新开通的管理员使用手机号 + 初始密码在管理后台登录；如需修改账号有效期或密码，请前往「平台用户」编辑该账号。</span></div>
           </div>
         </div>
       </div>
@@ -314,6 +324,7 @@ export function SuperOrgDetail() {
           <Field label="管理员姓名"><Input value={form.name} onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))} placeholder="留空则默认使用机构名 + 管理员" /></Field>
           <Field label="手机号" required hint="11 位手机号，将作为登录账号"><Input value={form.phone} onChange={(e) => setForm((f) => ({ ...f, phone: e.target.value }))} placeholder="例如 13900000000" maxLength={11} /></Field>
           <Field label="初始密码" hint="正式环境至少 10 位且不能使用演示口令"><Input value={form.password} onChange={(e) => setForm((f) => ({ ...f, password: e.target.value }))} placeholder="请输入初始密码" /></Field>
+          <AccountExpiryField draft={form.expiry} onChange={expiry=>setForm(f=>({...f,expiry}))}/>
         </div>
       </Modal>
     </>
@@ -344,8 +355,8 @@ export function SuperUsers() {
   }), [all, role, org, status, q]);
   const counts = useMemo(() => all.reduce((m, u) => { m.total += 1; m[u.role] = (m[u.role] || 0) + 1; if (u.status === 'disabled') m.disabled += 1; if (u.status === 'active') m.active += 1; return m; }, { total: 0, active: 0, disabled: 0 }), [all]);
   const refresh = async () => { try { await usersQ.reload(true); await reloadOrgs(true); } catch { /* toast handled below */ } };
-  const openCreate = () => { setErr(''); setForm({ name: '', phone: '', role: 'student', org_id: orgs.find((o) => o.status === 'active')?.id ? String(orgs.find((o) => o.status === 'active').id) : '', password: '', status: 'active' }); setModal({ mode: 'create' }); };
-  const openEdit = (u) => { setErr(''); setForm({ name: u.name || '', phone: u.phone || '', role: u.role, org_id: u.org_id ? String(u.org_id) : '', password: '', status: u.status || 'active' }); setModal({ mode: 'edit', user: u }); };
+  const openCreate = () => { setErr(''); setForm({ name: '', phone: '', role: 'student', org_id: orgs.find((o) => o.status === 'active')?.id ? String(orgs.find((o) => o.status === 'active').id) : '', password: '', status: 'active',expiry:accountExpiryDraft(undefined,{creating:true}) }); setModal({ mode: 'create' }); };
+  const openEdit = (u) => { setErr(''); setForm({ name: u.name || '', phone: u.phone || '', role: u.role, org_id: u.org_id ? String(u.org_id) : '', password: '', status: u.status || 'active',expiry:accountExpiryDraft(u.account_expires_at) }); setModal({ mode: 'edit', user: u }); };
   const openReset = (u) => { setErr(''); setForm((f) => ({ ...f, password: '' })); setModal({ mode: 'reset', user: u }); };
   const closeModal = () => { setModal(null); setErr(''); };
 
@@ -365,6 +376,7 @@ export function SuperUsers() {
     if (modal.mode === 'edit' && form.password && form.password.length < 6) { setErr('新密码至少 6 位'); return; }
     const payload = { name, phone, role: form.role, org_id: form.role === 'platform_admin' ? null : Number(form.org_id), status: modal.mode === 'edit' ? form.status : 'active' };
     if (form.role === 'platform_admin') payload.status = modal.mode === 'edit' ? form.status : 'active';
+    try{Object.assign(payload,accountExpiryPayload(form.expiry));}catch(e){setErr(e.message);return;}
     if (form.password) payload.password = form.password;
     setSaving(true);
     try {
@@ -388,11 +400,11 @@ export function SuperUsers() {
 
   return (
     <>
-      <PageHeader title="平台用户" icon={Users} sub="统一管理平台管理员、机构管理员、老师与学员账号：新建、修改资料与角色、调整所属机构、重置密码，或禁用 / 恢复账号。"
+      <PageHeader title="平台用户" icon={Users} sub="统一管理平台管理员、机构管理员、老师与学员账号：新建、修改资料与角色、调整所属机构、设置独立账号有效期、重置密码，或禁用 / 恢复账号。账号到期不会改变启用状态；已启用教师和学员仍占用席位。"
         actions={<><Button variant="outline" icon={RefreshCw} onClick={() => usersQ.reload().catch(() => {})}>刷新</Button><Button icon={UserPlus} onClick={openCreate}>新建账号</Button></>} />
       <div className="grid g4 mb16">
         <StatCard label="账号总数" value={fmtNum(counts.total)} icon={Users} tone="purple" hint="含所有角色，不含已注销" />
-        <StatCard label="正常使用" value={fmtNum(counts.active)} icon={UserCheck} tone="green" hint={`已禁用 ${fmtNum(counts.disabled)} 个`} />
+        <StatCard label="已启用账号" value={fmtNum(counts.active)} icon={UserCheck} tone="green" hint={`已禁用 ${fmtNum(counts.disabled)} 个 · 登录还需满足账号及机构有效期`} />
         <StatCard label="机构与平台管理员" value={fmtNum((counts.platform_admin || 0) + (counts.org_admin || 0))} icon={ShieldCheck} tone="blue" hint={`平台 ${counts.platform_admin || 0} · 机构 ${counts.org_admin || 0}`} />
         <StatCard label="老师与学员" value={fmtNum((counts.teacher || 0) + (counts.student || 0))} icon={GraduationCap} tone="orange" hint={`老师 ${counts.teacher || 0} · 学员 ${counts.student || 0}`} />
       </div>
@@ -411,7 +423,9 @@ export function SuperUsers() {
           { key: 'role', title: '角色', render: (u) => <Badge tone={ROLE_TONE[u.role] || 'gray'}>{roleLabel(u.role)}</Badge> },
           { key: 'org', title: '所属机构', render: (u) => u.role === 'platform_admin' ? <Badge tone="purple">平台直属</Badge> : <span>{orgMap?.[Number(u.org_id)]?.name || (u.org_id ? `机构 #${u.org_id}` : '—')}</span> },
           { key: 'status', title: '状态', render: (u) => <StatusBadge status={u.status || 'active'} label={USER_STATUS_LABEL[u.status] || u.status || '正常'} /> },
-          { key: 'valid_until', title: '套餐有效期', render: (u) => <span className="small muted">{u.valid_until || u.package_expire_at ? fmtDate(u.valid_until || u.package_expire_at) : '—'}</span> },
+          {key:'account_expires_at',title:'账号有效期',render:u=><AccountExpiryBadge value={u.account_expires_at}/>},
+          {key:'package_expire_at',title:'套餐有效期',render:u=><span className="small muted">{u.package_expire_at?fmtDate(u.package_expire_at):'—'}</span>},
+          {key:'valid_until',title:'旧有效期（非登录限制）',render:u=><span className="small muted">{u.valid_until?fmtDate(u.valid_until):'—'}</span>},
           { key: 'last_login_at', title: '最近登录', render: (u) => <span className="small muted">{u.last_login_at ? fmtTime(u.last_login_at) : '从未登录'}</span> },
           { key: '__ops', title: '操作', width: 1, render: (u) => (
             <div className="actions">
@@ -440,6 +454,8 @@ export function SuperUsers() {
             {form.role !== 'platform_admin' ? (
               <Field label="所属机构" required className="span2"><Select value={form.org_id} onChange={(e) => setForm((f) => ({ ...f, org_id: e.target.value }))} placeholder="请选择所属机构" options={OrgSelectOptions(orgs)} /></Field>
             ) : <div className="notice purple span2" style={{ gridColumn: 'span 2' }}><ShieldCheck size={15} /><span>平台管理员不隶属任何机构，登录后进入平台管理端并拥有全部平台权限，请谨慎授予。</span></div>}
+            <AccountExpiryField draft={form.expiry} onChange={expiry=>setForm(f=>({...f,expiry}))} className="span2"/>
+            {form.role==='platform_admin'?<div className="notice info span2"><Info size={15}/><span>平台须至少保留一名启用的永久无限期平台管理员，由服务端实时核验。</span></div>:null}
             <Field label={modal?.mode === 'create' ? '初始密码' : '新密码（留空则不修改）'} className="span2" hint={modal?.mode === 'create' ? '请设置初始密码；正式环境至少 10 位且不能使用演示口令' : '只在需要修改密码时填写，至少 6 位'}>
               <Input value={form.password} onChange={(e) => setForm((f) => ({ ...f, password: e.target.value }))} placeholder={modal?.mode === 'create' ? '请输入初始密码' : '留空保持不变'} autoComplete="new-password" />
             </Field>
@@ -450,84 +466,5 @@ export function SuperUsers() {
   );
 }
 
-/* ============================================================
-   平台管理员
-============================================================ */
-export function SuperAdmins() {
-  const { user: me } = useAuth(); const toast = useToast(); const confirm = useConfirm();
-  const q = useAsync(() => api('/admin/users?role=platform_admin&page_size=200'), []);
-  const [modal, setModal] = useState(null);
-  const [form, setForm] = useState({ name: '', phone: '', password: '' });
-  const [err, setErr] = useState(''); const [saving, setSaving] = useState(false);
-  const rows = q.data || [];
-  const close = () => { setModal(null); setErr(''); };
-  const openCreate = () => { setErr(''); setForm({ name: '', phone: '', password: '' }); setModal({ mode: 'create' }); };
-  const openEdit = (u) => { setErr(''); setForm({ name: u.name || '', phone: u.phone || '', password: '' }); setModal({ mode: 'edit', user: u }); };
-  const openReset = (u) => { setErr(''); setForm({ name: u.name || '', phone: u.phone || '', password: '' }); setModal({ mode: 'reset', user: u }); };
-  const save = async () => {
-    setErr('');
-    if (modal.mode === 'reset') {
-      if (!form.password || form.password.length < 6) { setErr('新密码至少 6 位'); return; }
-      setSaving(true);
-      try { await api(`/admin/users/${modal.user.id}`, { method: 'PUT', body: { password: form.password } }); toast.success('密码已重置'); close(); } catch (e) { setErr(e.message); } finally { setSaving(false); }
-      return;
-    }
-    if (!form.name.trim()) { setErr('请填写姓名'); return; }
-    if (!/^1\d{10}$/.test(form.phone.trim())) { setErr('请输入 11 位手机号'); return; }
-    if ((modal.mode === 'create' || form.password) && String(form.password||'').length < 6) { setErr('请设置至少 6 位的密码；正式环境至少 10 位且不能使用演示口令'); return; }
-    setSaving(true);
-    try {
-      if (modal.mode === 'create') await api('/admin/users', { method: 'POST', body: { name: form.name.trim(), phone: form.phone.trim(), role: 'platform_admin', org_id: null, status: 'active', password: form.password } });
-      else { const body = { name: form.name.trim(), phone: form.phone.trim() }; if (form.password) body.password = form.password; await api(`/admin/users/${modal.user.id}`, { method: 'PUT', body }); }
-      toast.success(modal.mode === 'create' ? '平台管理员已创建' : '资料已更新'); close(); await q.reload(true);
-    } catch (e) { setErr(e.message); } finally { setSaving(false); }
-  };
-  const toggle = async (u) => {
-    if (Number(u.id) === Number(me?.id)) return;
-    if (u.status === 'active') { const ok = await confirm({ title: '禁用平台管理员', danger: true, okText: '确认禁用', message: `禁用后「${u.name}」将立即无法登录平台管理端，确定继续吗？` }); if (!ok) return; }
-    try { await api(`/admin/users/${u.id}`, { method: 'PUT', body: { status: u.status === 'active' ? 'disabled' : 'active' } }); toast.success(u.status === 'active' ? '已禁用' : '已恢复启用'); await q.reload(true); } catch (e) { toast.error(e); }
-  };
-  const activeN = rows.filter((u) => u.status === 'active').length; const disabledN = rows.filter((u) => u.status === 'disabled').length;
-  return (
-    <>
-      <PageHeader title="平台管理员" icon={ShieldCheck} sub="平台管理端只对平台管理员开放，可管理全部机构、课程、作品、内容与计费设置。请仅将权限授予可信赖的同事，并妥善保管登录密码。" actions={<Button icon={UserPlus} onClick={openCreate}>新增管理员</Button>} />
-      <div className="grid g3 mb16">
-        <StatCard label="平台管理员" value={fmtNum(rows.length)} icon={ShieldCheck} tone="purple" hint="拥有平台全部权限" />
-        <StatCard label="正常可用" value={fmtNum(activeN)} icon={UserCheck} tone="green" hint={`已禁用 ${fmtNum(disabledN)} 人`} />
-        <StatCard label="当前登录账号" value={me?.name || '—'} icon={Crown} tone="amber" hint={me?.phone || ''} />
-      </div>
-      <div className="card pad-0">
-        <DataTable loading={q.loading} columns={[
-          { key: 'name', title: '管理员', render: (u) => <div className="row" style={{ gap: 9 }}><Avatar name={u.name} tone="c1" size="sm" /><div><div className="row" style={{ gap: 6 }}><b>{u.name}</b>{Number(u.id) === Number(me?.id) ? <Badge tone="purple">当前账号</Badge> : null}</div><div className="small muted">ID #{u.id}</div></div></div> },
-          { key: 'phone', title: '手机号', render: (u) => <span className="mono">{u.phone}</span> },
-          { key: 'status', title: '状态', render: (u) => <StatusBadge status={u.status} label={USER_STATUS_LABEL[u.status] || u.status} /> },
-          { key: 'last_login_at', title: '最近登录', render: (u) => <span className="small muted">{u.last_login_at ? fmtTime(u.last_login_at) : '从未登录'}</span> },
-          { key: 'created_at', title: '创建时间', render: (u) => <span className="small muted">{fmtTime(u.created_at)}</span> },
-          { key: '__ops', title: '操作', width: 1, render: (u) => (
-            <div className="actions">
-              <Button variant="ghost" size="sm" icon={Pencil} onClick={() => openEdit(u)}>编辑</Button>
-              <Button variant="ghost" size="sm" icon={KeyRound} onClick={() => openReset(u)}>重置密码</Button>
-              <Button variant={u.status === 'active' ? 'ghost-danger' : 'ghost'} size="sm" icon={u.status === 'active' ? Ban : RotateCcw} disabled={Number(u.id) === Number(me?.id)} onClick={() => toggle(u)}>{u.status === 'active' ? '禁用' : '启用'}</Button>
-            </div>
-          ) },
-        ]} rows={rows} emptyText="还没有平台管理员" />
-      </div>
-      <Modal open={!!modal} title={modal?.mode === 'create' ? '新增平台管理员' : modal?.mode === 'edit' ? `编辑管理员 · ${modal?.user?.name || ''}` : `重置密码 · ${modal?.user?.name || ''}`} onClose={close} width={460}
-        footer={<><Button variant="outline" onClick={close}>取消</Button><Button onClick={save} loading={saving}>{modal?.mode === 'create' ? '创建管理员' : modal?.mode === 'edit' ? '保存修改' : '确认重置'}</Button></>}>
-        {err ? <div className="login-err">{err}</div> : null}
-        {modal?.mode === 'reset' ? (
-          <div className="stack" style={{ gap: 12 }}>
-            <div className="notice info"><KeyRound size={15} /><span>为「{modal.user?.name}」（{modal.user?.phone}）设置新的登录密码。</span></div>
-            <Field label="新密码" required hint="至少 6 位"><Input value={form.password} onChange={(e) => setForm((f) => ({ ...f, password: e.target.value }))} autoComplete="new-password" /></Field>
-          </div>
-        ) : (
-          <div className="stack" style={{ gap: 12 }}>
-            <Field label="姓名" required><Input value={form.name} onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))} /></Field>
-            <Field label="手机号（登录账号）" required><Input value={form.phone} onChange={(e) => setForm((f) => ({ ...f, phone: e.target.value }))} maxLength={11} placeholder="11 位手机号" /></Field>
-            <Field label={modal?.mode === 'create' ? '初始密码' : '新密码（留空则不修改）'} hint="至少 6 位"><Input value={form.password} onChange={(e) => setForm((f) => ({ ...f, password: e.target.value }))} placeholder={modal?.mode === 'create' ? '请输入初始密码' : '留空保持原密码'} autoComplete="new-password" /></Field>
-          </div>
-        )}
-      </Modal>
-    </>
-  );
-}
+// Keep historical direct imports on the same implementation as the actual route.
+export {SuperAdmins} from './PlatformContent.jsx';

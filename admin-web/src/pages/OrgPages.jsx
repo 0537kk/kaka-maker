@@ -1,4 +1,6 @@
 import {seatUsage,serviceWindowView,institutionOperationError,isSeatConflict} from './institution-entitlements.js';
+import {ACCOUNT_SEAT_EXPIRY_HINT,accountExpiryDraft,accountExpiryPayload} from './account-expiry.js';
+import {AccountExpiryField,AccountExpiryBadge} from './AccountExpiryField.jsx';
 import {brand,brandText} from '../brand.js';
 import {OrgGuardianNotices} from './GuardianNoticePage.jsx';
 import { canAccessRoute, can } from '../permissions.js';
@@ -227,12 +229,12 @@ export function OrgAccounts() {
 
   const openAdd = () => {
     setErr('');
-    setForm({ name: '', phone: '', role: tab === 'teacher' ? 'teacher' : 'student', password: '', package_id: '', status: 'active' });
+    setForm({ name: '', phone: '', role: tab === 'teacher' ? 'teacher' : 'student', password: '', package_id: '', status: 'active',expiry:accountExpiryDraft(undefined,{creating:true}) });
     setModal({ mode: 'add' });
   };
   const openEdit = (row) => {
     setErr('');
-    setForm({ name: row.name, phone: row.phone, role: row.role, password: '', status: row.status, package_id: row.package_id || '' });
+    setForm({ name: row.name, phone: row.phone, role: row.role, password: '', status: row.status, package_id: row.package_id || '',expiry:accountExpiryDraft(row.account_expires_at) });
     setModal({ mode: 'edit', row });
   };
   const save = async () => {
@@ -242,6 +244,7 @@ export function OrgAccounts() {
     if (modal?.mode === 'add' && String(form.password||'').length < 6) { setErr('请设置至少 6 位的初始密码；正式环境须至少 10 位且不能使用演示口令'); return; }
     if (modal?.mode === 'edit' && form.password && form.password.length < 6) { setErr('新密码至少 6 位'); return; }
     const payload = { name: form.name.trim(), phone: form.phone, role: form.role, package_id: form.package_id ? Number(form.package_id) : null, status: form.status };
+    try{Object.assign(payload,accountExpiryPayload(form.expiry));}catch(e){setErr(e.message);return;}
     if (form.password) payload.password = form.password;
     setSaving(true);
     try {
@@ -296,6 +299,7 @@ export function OrgAccounts() {
     ...(tab === 'trash' ? [] : [{ key: 'role', title: '角色', render: (r) => <Badge tone={r.role === 'teacher' ? 'blue' : 'purple'}>{ROLE_LABEL[r.role] || r.role}</Badge> }]),
     ...(tab === 'trash' ? [{ key: 'deleted_at', title: '删除时间', render: (r) => <span className="small muted">{fmtTime(r.deleted_at)}</span> }] : [
       { key: 'status', title: '状态', render: (r) => <Badge tone={r.status === 'active' ? 'green' : 'red'} dot>{r.status === 'active' ? '正常' : '已停用'}</Badge> },
+      {key:'account_expires_at',title:'账号有效期',render:r=><AccountExpiryBadge value={r.account_expires_at}/>},
       { key: 'package', title: '当前套餐', render: (r) => { const expired = r.package_expire_at && new Date(String(r.package_expire_at).slice(0, 10) + 'T23:59:59') < new Date(); return (<div><div>{r.package_id ? <b>{pkgName(r.package_id)}</b> : <span className="muted">未开通</span>}</div>{r.package_expire_at ? <div className="small muted">到期 {fmtDate(r.package_expire_at)} {expired ? <Badge tone="red">已过期</Badge> : null}</div> : null}</div>); } },
       { key: 'last_login_at', title: '最近登录', render: (r) => <span className="small muted">{r.last_login_at ? fmtTime(r.last_login_at) : '从未登录'}</span> },
     ]),
@@ -312,7 +316,7 @@ export function OrgAccounts() {
   ];
   return (
     <>
-      <PageHeader title="账号管理" icon={Users} sub="管理本机构老师与学员。正常启用的账号占用席位，停用会立即释放席位并失去登录态；恢复、启用或新增须由服务器实时核验。"
+      <PageHeader title="账号管理" icon={Users} sub={`管理本机构老师与学员。正常启用的账号占用席位，停用会立即释放席位并失去登录态；恢复、启用或新增须由服务器实时核验。${ACCOUNT_SEAT_EXPIRY_HINT}`}
         actions={<Button icon={Plus} onClick={openAdd}>新增{pkgList.length || tab === 'teacher' ? '' : ''}账号</Button>} />
       <div className="grid g4 mb16">
         <StatCard label="已启用教师（占用席位）" value={teacherSeat.known?fmtNum(teacherSeat.value):'—'} icon={GraduationCap} tone={teacherSeat.over?'amber':'blue'} hint={teacherSeat.hint} />
@@ -345,6 +349,7 @@ export function OrgAccounts() {
           <Field label="关联套餐" hint="可稍后通过「开通 / 续期」发放积分">
             <Select value={form.package_id ?? ''} placeholder="暂不开通" options={pkgList.map((p) => ({ value: String(p.id), label: `${p.name}（${p.monthly_points} 积分 / 月）` }))} onChange={(e) => setForm((s) => ({ ...s, package_id: e.target.value }))} />
           </Field>
+          <AccountExpiryField className="span2" draft={form.expiry} onChange={expiry=>setForm(f=>({...f,expiry}))}/>
           {modal?.mode === 'edit' ? <Field label="账号状态"><Select value={form.status || 'active'} onChange={(e) => setForm((s) => ({ ...s, status: e.target.value }))} options={[{ value: 'active', label: '正常' }, { value: 'disabled', label: '停用' }]} /></Field> : null}
         </div>
         {modal?.mode === 'edit' && modal.row.package_expire_at ? <div className="notice info mt12"><Info size={15} /><span>当前套餐到期日：{fmtDate(modal.row.package_expire_at)}。调整套餐请使用列表里的「开通 / 续期」，会按订单月数重新计算到期时间并发放积分。</span></div> : null}

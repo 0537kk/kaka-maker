@@ -3,9 +3,11 @@ import crypto from 'node:crypto';
 import { rows, row, run, tx, now, insertRow, updateRow, parseJson, pick, addPoints } from '../db.js';
 import { guard, hashPassword, publicUser } from '../auth.js';
 import { HttpError, registerCrud } from '../crud.js';
-import { auditAction } from '../permissions.js';
+import { auditAction, identityError } from '../permissions.js';
 import { activateStudentOrder, validateOrderScope } from '../billing.js';
 import { assertAccountSeatChange, orgEntitlements } from '../seat-entitlements.js';
+import { normalizeAccountExpiry, persistedAccountExpiryMs, accountExpiryError } from '../account-expiry.js';
+import { retireAccountExpiryCredentials } from '../account-expiry-records.js';
 
 const COURSE_KINDS = ['web', 'game', 'python', 'cpp', 'arduino', 'microbit', 'image', 'video', 'audio', 'doc'];
 
@@ -48,7 +50,7 @@ export default async function orgRoutes(app, { db }) {
   // ======================= 机构账号（老师 / 学员 / 回收站） =======================
   registerCrud(app, db, {
     base: '/api/org/accounts', table: 'users', preHandler: guard(db,['org_admin'],['account.manage']), scope: 'org', atomic: true,
-    allowed: ['name', 'phone', 'role', 'status', 'package_id', 'package_expire_at', 'valid_until'],
+    allowed: ['name', 'phone', 'role', 'status', 'package_id', 'package_expire_at', 'valid_until','account_expires_at'],
     filters: ['role', 'status', 'package_id'], searchFields: ['name', 'phone'], order: 'id DESC',
     softDelete: () => ({ status: 'deleted', deleted_at: now() }),
     hooks: {
@@ -65,6 +67,7 @@ export default async function orgRoutes(app, { db }) {
         if (row(db, 'SELECT id FROM users WHERE phone = ?', [b.phone])) throw new HttpError(409, '该手机号已存在', 'phone_taken');
         if(b.org_id!==undefined && Number(b.org_id)!==Number(req.user.org_id)) throw new HttpError(403,'不能指定其他机构','forbidden');
         validAccountStatus(b.status); checkAccountPackage(req,b.package_id);
+        data.account_expires_at=Object.hasOwn(b,'account_expires_at')?normalizeAccountExpiry(b.account_expires_at):null;
         data.password_hash = hashPassword(String(b.password || '123456'));
         data.role = b.role; data.status = b.status && b.status !== 'deleted' ? b.status : 'active'; data.created_at = now();
         data.org_id = Number(req.user.org_id);
@@ -81,9 +84,10 @@ export default async function orgRoutes(app, { db }) {
           if (row(db, 'SELECT id FROM users WHERE phone = ? AND id <> ?', [data.phone, existing.id])) throw new HttpError(409, '该手机号已存在', 'phone_taken');
         }
         checkAccountPackage(req,data.package_id); validAccountStatus(data.status); checkRoleChange(existing,data.role);
+        if(Object.hasOwn(b,'account_expires_at'))data.account_expires_at=normalizeAccountExpiry(b.account_expires_at);
         assertAccountSeatChange(db,existing,{...existing,...data});
         if (b.password) data.password_hash = hashPassword(String(b.password));
-        if (b.password || ['role','phone','status','valid_until'].some(k => data[k] !== undefined && data[k] !== existing[k])) data.token_version = Number(existing.token_version || 0) + 1;
+        if (b.password || ['role','phone','status','valid_until','account_expires_at'].some(k => data[k] !== undefined && data[k] !== existing[k])) data.token_version = Number(existing.token_version || 0) + 1;
         if (data.status === 'active') data.deleted_at = null;
         if (data.status === 'deleted') data.deleted_at = now();
         return data;
@@ -93,7 +97,7 @@ export default async function orgRoutes(app, { db }) {
         run(db, 'UPDATE users SET token_version = token_version + 1 WHERE id = ?', [existing.id]);
       },
       afterCreate(u, req) { audit(req,'account.create','user',u.id,{role:u.role}); },
-      afterUpdate(u, req) { audit(req,'account.update','user',u.id,{role:u.role,status:u.status}); },
+      afterUpdate(u, req, previous) { const retired=retireAccountExpiryCredentials(db,previous,u,req.user.id);audit(req,'account.update','user',u.id,{role:u.role,status:u.status,...retired}); },
       afterDelete(u, req) { audit(req,'account.delete','user',u.id); },
     },
   });
@@ -545,15 +549,33 @@ export default async function orgRoutes(app, { db }) {
   }));
 
   app.post('/api/org/meetings/:id/handoff', { preHandler: guard(db,['org_admin','teacher'],'meeting.manage') }, staffWrap(async (req, reply) => {
-    const m = loadMeeting(req, req.params.id);
-    if (m.state !== 'live' || !row(db,"SELECT 1 FROM classes WHERE id=? AND org_id=? AND status='active'",[m.class_id,m.org_id])) throw new HttpError(409, '课堂已结束或班级已归档', 'meeting_ended');
-    const stu = row(db, "SELECT * FROM users WHERE id = ? AND org_id = ? AND role = 'student' AND status = 'active'", [req.body?.student_id, req.user.org_id]);
-    if (!stu) throw new HttpError(404, '学员不存在', 'not_found');
-    if(!classMember(m.class_id,stu.id,Number(req.user.org_id))) throw new HttpError(403,'学员不在该班级','not_in_class');
-    const token = crypto.randomBytes(24).toString('hex');
-    const expires = new Date(Date.now() + 5 * 60 * 1000).toISOString();
-    tx(db,()=>{insertRow(db,'handoffs',{token,user_id:stu.id,meeting_id:m.id,expires_at:expires,used:0,issued_by:req.user.id,user_token_version:Number(stu.token_version||0),created_at:now()});audit(req,'meeting.handoff','meeting',m.id,{student_id:stu.id});});
-    return reply.code(201).send({ data: { token, expires_at: expires, student_id: stu.id, meeting_id: m.id } });
+    const data=tx(db,()=>{
+      const actor=row(db,'SELECT * FROM users WHERE id=?',[req.user.id]);
+      if(!actor||actor.role!==req.user.role||actor.org_id!==req.user.org_id||
+        Number(actor.token_version||0)!==req.auth.tv||req.auth.exp<=Math.floor(Date.now()/1000))
+        throw new HttpError(401,'登录状态已失效','session_revoked');
+      const actorError=identityError(db,actor);
+      if(actorError)throw new HttpError(403,actorError.message,actorError.code);
+      const m=loadMeeting(req,req.params.id);
+      if(m.state!=='live'||!row(db,"SELECT 1 FROM classes WHERE id=? AND org_id=? AND status='active'",[m.class_id,m.org_id]))
+        throw new HttpError(409,'课堂已结束或班级已归档','meeting_ended');
+      const stu=row(db,"SELECT * FROM users WHERE id=? AND org_id=? AND role='student' AND status='active'",[req.body?.student_id,actor.org_id]);
+      if(!stu)throw new HttpError(404,'学员不存在','not_found');
+      if(!classMember(m.class_id,stu.id,Number(actor.org_id)))throw new HttpError(403,'学员不在该班级','not_in_class');
+      // Only after verifying the selected student belongs to the teacher's
+      // classroom, reveal any target identity restriction to the staff member.
+      const targetError=identityError(db,stu);
+      if(targetError)throw new HttpError(403,targetError.message,targetError.code);
+      const at=Date.now(),lateError=accountExpiryError(actor,at)||accountExpiryError(stu,at);
+      if(lateError)throw new HttpError(403,lateError.message,lateError.code);
+      const expiresMs=Math.min(at+5*60*1000,persistedAccountExpiryMs(actor.account_expires_at)??Infinity,
+        persistedAccountExpiryMs(stu.account_expires_at)??Infinity);
+      const token=crypto.randomBytes(24).toString('hex'),expires=new Date(expiresMs).toISOString();
+      insertRow(db,'handoffs',{token,user_id:stu.id,meeting_id:m.id,expires_at:expires,used:0,issued_by:actor.id,user_token_version:Number(stu.token_version||0),created_at:now()});
+      audit(req,'meeting.handoff','meeting',m.id,{student_id:stu.id});
+      return {token,expires_at:expires,student_id:stu.id,meeting_id:m.id};
+    });
+    return reply.code(201).send({data});
   }));
 
   app.get('/api/org/meetings/:id/prompts', { preHandler: guard(db,['org_admin','teacher','student'],'meeting.read') }, anyWrap(async (req) => {

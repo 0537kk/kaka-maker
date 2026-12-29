@@ -1,6 +1,6 @@
 // /api/auth/* 登录、会话、短信、交接令牌
 import { rows, row, run, now, tx } from '../db.js';
-import { guard, hashPassword, verifyPassword, signToken, publicUser, randomCode, TOKEN_TTL_SECONDS, validNewPassword, sessionCapabilities, isUnsafeProductionPassword } from '../auth.js';
+import { guard, hashPassword, verifyPassword, issueToken, publicUser, randomCode, validNewPassword, sessionCapabilities, isUnsafeProductionPassword } from '../auth.js';
 import { HttpError } from '../crud.js';
 import { identityError, auditAction } from '../permissions.js';
 import { registerSmsRoutes } from './sms.js';
@@ -42,12 +42,19 @@ export default async function authRoutes(app, { db }) {
       logFail(invalidIdentity.message);
       return reply.code(403).send({error:{...invalidIdentity,type:'permission_error'}});
     }
+    let issued;
+    try {issued=issueToken(user);} catch(error) {
+      if(error instanceof HttpError&&['account_expired','account_expiry_invalid'].includes(error.code)){
+        logFail(error.message);
+        return reply.code(403).send({error:{message:error.message,type:'permission_error',code:error.code}});
+      }
+      throw error;
+    }
     failures.delete(key);
     run(db, 'UPDATE users SET last_login_at = ? WHERE id = ?', [now(), user.id]);
     run(db, 'INSERT INTO login_logs (user_id, phone, role, org_id, ip, ua, result, reason, created_at) VALUES (?,?,?,?,?,?,?,?,?)',
       [user.id, phone, user.role, user.org_id, ip, ua, 'success', null, now()]);
-    const token = signToken(user);
-    return { token, expires_in: TOKEN_TTL_SECONDS, user: publicUser({ ...user, last_login_at: now() }), capabilities: sessionCapabilities(user) };
+    return {...issued,user:publicUser({...user,last_login_at:now()}),capabilities:sessionCapabilities(user)};
   });
 
   app.get('/api/auth/me', { preHandler: guard(db) }, async (req) => {
@@ -91,11 +98,16 @@ export default async function authRoutes(app, { db }) {
       if (!m || m.state!=='live' || m.class_status!=='active' || Number(m.class_org)!==Number(user.org_id) ||
           (issuer.role==='teacher' && Number(m.teacher_id)!==Number(issuer.id)) ||
           !row(db,'SELECT 1 AS ok FROM class_members WHERE class_id=? AND user_id=?',[m.class_id,user.id])) throw invalid();
+      const auth={scope:'meeting',meeting_id:m.id,class_id:m.class_id};
+      let issued;
+      try{issued=issueToken(user,auth);}catch(error){
+        if(error instanceof HttpError&&['account_expired','account_expiry_invalid'].includes(error.code))throw invalid();
+        throw error;
+      }
       if (!run(db,'UPDATE handoffs SET used=1 WHERE id=? AND used=0',[h.id]).changes) throw invalid();
       run(db,'INSERT OR IGNORE INTO meeting_members(meeting_id,user_id,joined_at) VALUES(?,?,?)',[m.id,user.id,now()]);
       auditAction(db,{user},{action:'auth.handoff.redeem',target_type:'meeting',target_id:m.id});
-      const auth={scope:'meeting',meeting_id:m.id,class_id:m.class_id};
-      return {token:signToken(user,auth),user:publicUser(user,auth),meeting_id:m.id,capabilities:sessionCapabilities(user,auth)};
+      return {...issued,user:publicUser(user,auth),meeting_id:m.id,capabilities:sessionCapabilities(user,auth)};
     });
   });
 

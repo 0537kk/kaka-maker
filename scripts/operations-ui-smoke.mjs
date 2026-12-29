@@ -8,7 +8,7 @@ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'kaka-ops-ui-'));
 Object.assign(process.env,{NODE_ENV:'test',KAKA_DATA_DIR:dir,KAKA_DB:path.join(dir,'test.sqlite'),KAKA_JWT_SECRET:crypto.randomBytes(32).toString('hex')});
 let app,db,browser;
 try{
- const {openDb,insertRow,row}=await import('../cloud-api/src/db.js'),{hashPassword,signToken}=await import('../cloud-api/src/auth.js'),{buildApp}=await import('../cloud-api/src/app.js');
+ const {openDb,insertRow,row,CURRENT_SCHEMA_VERSION}=await import('../cloud-api/src/db.js'),{hashPassword,signToken}=await import('../cloud-api/src/auth.js'),{buildApp}=await import('../cloud-api/src/app.js');
  db=openDb(process.env.KAKA_DB);
  const org=insertRow(db,'orgs',{name:'Synthetic institution (not in monitoring)',code:'OPS-UI'});
  function account(phone,name,role,org_id){const id=insertRow(db,'users',{phone,name,role,org_id,status:'active',password_hash:hashPassword(crypto.randomBytes(16).toString('hex'))});return {token:signToken(row(db,'SELECT * FROM users WHERE id=?',[id]))};}
@@ -18,7 +18,7 @@ try{
  const ready=async expected=>{const r=await app.inject({method:'GET',url:'/api/ready'});assert.equal(r.statusCode,expected,r.body);assert.deepEqual(r.json(),{ok:expected===200,service:'kaka-cloud'});return r.json();};
  await ready(200);const forbidden=await app.inject({method:'GET',url:'/api/admin/operations/status',headers:{authorization:'Bearer '+manager.token}});assert.equal(forbidden.statusCode,403);
  const before=await app.inject({method:'GET',url:'/api/admin/operations/status',headers:{authorization:'Bearer '+platform.token}});assert.equal(before.statusCode,200,before.body);const data=before.json().data;
- assert.equal(data.ready,true);assert.equal(data.schema_version,16);assert.ok(data.requests.total>=1);
+ assert.equal(data.ready,true);assert.equal(data.schema_version,CURRENT_SCHEMA_VERSION);assert.ok(data.requests.total>=1);
  const serialized=JSON.stringify(data);assert.ok(!serialized.includes(dir)&&!serialized.includes('Synthetic institution')&&!serialized.includes(platform.token));
  browser=await chromium.launch({executablePath:process.env.KAKA_CHROME||'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',headless:true,args:['--no-sandbox']});
  const context=await browser.newContext({viewport:{width:1440,height:1000}});

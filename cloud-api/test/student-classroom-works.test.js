@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {buildApp} from '../src/app.js';
-import {openDb,insertRow,row,run} from '../src/db.js';
+import {openDb,insertRow,row,run,CURRENT_SCHEMA_VERSION} from '../src/db.js';
 import {signToken} from '../src/auth.js';
 
 const cloud='/api/org/cloud/works';
@@ -133,11 +133,11 @@ test('v1 migration adds nullable meeting association atomically without changing
   }
   db.exec('PRAGMA user_version=1');db.close();
   db=openDb(file);
-  assert.equal(row(db,'PRAGMA user_version').user_version,16);
+  assert.equal(row(db,'PRAGMA user_version').user_version,CURRENT_SCHEMA_VERSION);
   assert.ok(columns(db,'works').includes('meeting_id'));
   assert.deepEqual(row(db,'SELECT id,class_id,title,project_id FROM works WHERE id=?',[id]),before);
   assert.equal(row(db,'SELECT meeting_id FROM works WHERE id=?',[id]).meeting_id,null);
-  db.close();db=openDb(file);assert.equal(row(db,'PRAGMA user_version').user_version,16);assert.equal(row(db,'SELECT COUNT(*) n FROM works').n,1);db.close();
+  db.close();db=openDb(file);assert.equal(row(db,'PRAGMA user_version').user_version,CURRENT_SCHEMA_VERSION);assert.equal(row(db,'SELECT COUNT(*) n FROM works').n,1);db.close();
 });
 test('ambiguous legacy duplicate project IDs are not guessed, linked or overwritten',async t=>{
   const f=await fixture(t);
@@ -167,7 +167,7 @@ test('preflight permits a valid historical association after leaving a class but
   run(db,"UPDATE classes SET status='archived' WHERE id=?",[d.cls]);
   db.exec('PRAGMA user_version=1');db.close();
   db=openDb(file);
-  assert.equal(row(db,'PRAGMA user_version').user_version,16);
+  assert.equal(row(db,'PRAGMA user_version').user_version,CURRENT_SCHEMA_VERSION);
   assert.equal(row(db,'SELECT meeting_id FROM works WHERE id=?',[w]).meeting_id,d.historic);
   run(db,'DELETE FROM meeting_members WHERE meeting_id=? AND user_id=?',[d.historic,d.student]);
   db.exec('PRAGMA user_version=1');db.close();

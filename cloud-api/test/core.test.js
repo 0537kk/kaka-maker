@@ -20,7 +20,7 @@ test('scrypt 密码哈希：带盐、可验证、拒绝错误密码', () => {
 });
 
 test('HMAC 会话令牌可签发/校验并携带角色、机构与版本号', () => {
-  const user = { id: 7, role: 'platform_admin', org_id: null, token_version: 2 };
+  const user = { id: 7, role: 'platform_admin', org_id: null, token_version: 2, account_expires_at:null };
   const token = signToken(user);
   assert.equal(token.split('.').length, 2);
   const payload = verifyToken(token);

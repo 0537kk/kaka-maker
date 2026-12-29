@@ -4,6 +4,8 @@ import { row } from './db.js';
 import { isUnsafeProductionPassword } from './demo-credentials.js';
 export { isUnsafeProductionPassword };
 import { capabilitiesFor, hasPermission, identityError } from './permissions.js';
+import { accountExpiryError, persistedAccountExpiryMs } from './account-expiry.js';
+import { HttpError } from './crud.js';
 
 export const TOKEN_TTL_SECONDS = Math.max(1,Math.trunc(Number(process.env.KAKA_TOKEN_TTL) || 7 * 24 * 3600));
 const DEV_SECRET = 'kaka-dev-secret-change-in-production';
@@ -35,20 +37,32 @@ export function verifyPassword(password, stored = '') {
   return candidate.length === expected.length && crypto.timingSafeEqual(candidate, expected);
 }
 
-export function signToken(user, { meeting_id, class_id } = {}) {
+export function issueToken(user, { meeting_id, class_id } = {}) {
+  const at=Date.now(), seconds=Math.floor(at/1000), authError=accountExpiryError(user,at);
+  if(authError)throw new HttpError(403,authError.message,authError.code);
+  const accountEnd=persistedAccountExpiryMs(user.account_expires_at);
   const payload = {
     uid: Number(user.id), role: user.role, org: user.org_id ?? null,
-    tv: Number(user.token_version || 0), exp: Math.floor(Date.now() / 1000) + TOKEN_TTL_SECONDS,
+    tv: Number(user.token_version || 0), exp: seconds + TOKEN_TTL_SECONDS,
   };
   if (meeting_id !== undefined) {
     payload.scope = 'meeting'; payload.meeting_id = Number(meeting_id);
     if (class_id !== undefined) payload.class_id = Number(class_id);
-    payload.exp = Math.min(payload.exp, Math.floor(Date.now()/1000)+6*3600);
+    payload.exp = Math.min(payload.exp,seconds+6*3600);
+  }
+  if(accountEnd!==null){
+    const accountSeconds=Math.floor(accountEnd/1000);
+    payload.exp=Math.min(payload.exp,accountSeconds);
+    // JWT exp is integer seconds. Never round the account deadline up.
+    if(payload.exp===accountSeconds&&payload.exp*1000-at<1000)
+      throw new HttpError(403,'账号有效期即将到期，请联系管理员续期后登录','account_expired');
   }
   const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
   const sig = crypto.createHmac('sha256', secret()).update(body).digest('base64url');
-  return `${body}.${sig}`;
+  return {token:`${body}.${sig}`,expires_in:payload.exp-seconds};
 }
+// Preserve the existing token-only helper for internal fixtures and callers.
+export function signToken(user,scope){return issueToken(user,scope).token;}
 
 export function verifyToken(token) {
   try {
@@ -72,7 +86,7 @@ export function publicUser(u, auth = {}) {
   if (!u) return null;
   return {
     id: u.id, phone: u.phone, name: u.name, role: u.role, org_id: u.org_id, status: u.status,
-    package_id: u.package_id, package_expire_at: u.package_expire_at, valid_until: u.valid_until,
+    package_id: u.package_id, package_expire_at: u.package_expire_at, valid_until: u.valid_until, account_expires_at:u.account_expires_at??null,
     last_login_at: u.last_login_at, created_at: u.created_at, capabilities: sessionCapabilities(u,auth),
   };
 }

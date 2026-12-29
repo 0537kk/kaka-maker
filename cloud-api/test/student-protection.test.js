@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import {openDb,row,rows,run,insertRow} from '../src/db.js';
+import {openDb,row,rows,run,insertRow,CURRENT_SCHEMA_VERSION} from '../src/db.js';
 import {buildApp} from '../src/app.js';
 import {signToken} from '../src/auth.js';
 import {saveProviderConfig,saveModelBinding,runtimeConfigForClient} from '../src/ai-provider.js';
@@ -144,7 +144,7 @@ test('v14 migration revokes legacy pupil public tokens without touching adult sh
   return insertRow(db,'public_work_shares',{org_id:org,owner_id:owner,owner_role:role,work_id:w,revision_id:v,revision_number:1,snapshot_hash:'a'.repeat(64),card_hash:'b'.repeat(64),title:'Old static card',description:'Fixture',public_content:1,guardian_permission:1,image_rights:1,copyright:1,image_from_work:0,status,token_digest:crypto.randomBytes(32).toString('hex'),issued_at:'2025-01-01',expires_at:'2030-01-01'});
  };
  const student=add('student','13920000001'),teacher=add('teacher','13920000002'),old=make(student,'student','approved'),pending=make(student,'student','pending'),adult=make(teacher,'teacher','approved');
- db.exec('PRAGMA user_version=14');db.close();db=openDb(file);assert.equal(row(db,'PRAGMA user_version').user_version,16);
+ db.exec('PRAGMA user_version=14');db.close();db=openDb(file);assert.equal(row(db,'PRAGMA user_version').user_version,CURRENT_SCHEMA_VERSION);
  assert.equal(row(db,'SELECT status FROM public_work_shares WHERE id=?',[old]).status,'revoked');assert.equal(row(db,'SELECT status FROM public_work_shares WHERE id=?',[pending]).status,'revoked');assert.equal(row(db,'SELECT status FROM public_work_shares WHERE id=?',[adult]).status,'approved');
  assert.equal(row(db,'SELECT COUNT(*) n FROM student_safety_consents').n,0);assert.equal(row(db,'SELECT COUNT(*) n FROM works').n,3);db.close();
 });

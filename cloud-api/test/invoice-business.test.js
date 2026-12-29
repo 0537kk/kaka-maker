@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import {openDb,row,rows,run,insertRow,tx,addPoints} from '../src/db.js';
+import {openDb,row,rows,run,insertRow,tx,addPoints,CURRENT_SCHEMA_VERSION} from '../src/db.js';
 import {buildApp} from '../src/app.js';
 import {signToken} from '../src/auth.js';
 const ORG='/api/org/invoices',ADMIN='/api/admin/invoices',PAY='/api/org/recharge-orders',REFUND='/api/admin/refunds';
@@ -120,7 +120,7 @@ test('mutually exclusive invoice pending/approved and refunds; issued needs expl
 test('v11 migration additive, historical paid/ledger evidence remains untouched',t=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'invoice-migrate-')),file=path.join(dir,'db.sqlite');t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
  let db=openDb(file),org=insertRow(db,'orgs',{name:'Legacy',code:'M',balance_points:42});
- db.exec('PRAGMA user_version=10');db.close();db=openDb(file);assert.equal(row(db,'PRAGMA user_version').user_version,16);
+ db.exec('PRAGMA user_version=10');db.close();db=openDb(file);assert.equal(row(db,'PRAGMA user_version').user_version,CURRENT_SCHEMA_VERSION);
  assert.equal(row(db,'SELECT balance_points FROM orgs WHERE id=?',[org]).balance_points,42);assert.equal(row(db,'SELECT COUNT(*) n FROM invoice_requests').n,0);db.close();
 });
 

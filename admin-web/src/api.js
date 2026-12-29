@@ -2,6 +2,7 @@
 import { createContext, useContext } from 'react';
 import {brand,brandStorageKey} from './brand.js';
 import {institutionOperationError} from './pages/institution-entitlements.js';
+import {accountExpiryError} from './pages/account-expiry.js';
 
 const TOKEN_KEY = brandStorageKey('kaka_admin_token');
 
@@ -26,14 +27,14 @@ export function toQuery(params = {}) {
   return s ? `?${s}` : '';
 }
 
-const invalidIdentityCodes = new Set(['org_disabled','account_disabled','invalid_identity','no_org','session_revoked','org_service_not_started','org_service_expired','org_service_window_invalid']);
+const invalidIdentityCodes = new Set(['org_disabled','account_disabled','invalid_identity','no_org','session_revoked','org_service_not_started','org_service_expired','org_service_window_invalid','account_expired','account_expiry_invalid']);
 function apiErrorForResponse(status,payload,path,retryAfterHeader) {
   const code=payload?.error?.code || '';
   const original=payload?.error?.message || payload?.message || '';
   const identityInvalid=status===403&&invalidIdentityCodes.has(code);
   let message=original||`请求失败（${status}）`;
   if(status===403&&!identityInvalid) message=/[权]|禁止|不能|仅限/.test(original)?original:'当前账号无权执行此操作，请联系管理员确认权限。';
-  message=institutionOperationError({code,message});
+  message=accountExpiryError({code,message:institutionOperationError({code,message})});
   if(path!=='/auth/login'&&(status===401||identityInvalid)) {
     auth.clear();
     auth.notice=identityInvalid?(message||'账号或所属机构不可用，请联系管理员。'):'登录状态已失效，请重新登录。';

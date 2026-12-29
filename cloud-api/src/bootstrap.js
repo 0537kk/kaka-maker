@@ -8,8 +8,8 @@ export function prepareInitialUsers(db, cloudDir, { env = process.env } = {}) {
   const count = Number(row(db, 'SELECT COUNT(*) AS n FROM users').n);
   if (!production) return count ? { seeded: false, bootstrapped: false } : { ...seedDatabase(db, cloudDir), bootstrapped: false };
   if (count) {
-    if (!row(db, "SELECT id FROM users WHERE role='platform_admin' AND status='active' AND org_id IS NULL LIMIT 1")) {
-      throw new Error('生产数据库缺少有效平台总管理员，请先完成安全的管理员恢复流程');
+    if (!row(db, "SELECT id FROM users WHERE role='platform_admin' AND status='active' AND org_id IS NULL AND account_expires_at IS NULL LIMIT 1")) {
+      throw new Error('生产数据库缺少永久有效平台总管理员，请先完成安全的管理员恢复流程');
     }
     return { seeded: false, bootstrapped: false };
   }

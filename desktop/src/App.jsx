@@ -4,7 +4,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { BrandMark, Icon } from './components/Icons.jsx';
 import Mascot from './components/Mascot.jsx';
 import { k, ROLE_LABEL } from './cloud.js';
-import { normalizeSession, desktopAccess, sessionFailure, firstPage } from './session-access.mjs';
+import { normalizeSession, desktopAccess, sessionFailure, firstPage, accountSessionMessage } from './session-access.mjs';
 import LoginScreen from './pages/LoginScreen.jsx';
 import Workspace from './pages/Workspace.jsx';
 import Community from './pages/Community.jsx';
@@ -135,7 +135,7 @@ export default function App() {
         if (alive) { setInfo(inf); setEngine(inf.engine || null); }
         const me = await k.auth.me();
         if(alive&&me?.ok){if(!adoptSession(me,{login:true}))resetSession('账号或机构状态未获服务器确认，请重新登录。');}
-        else if(alive&&me?.error?.code!=='unauthorized')setAuthNotice(me?.error?.message||'');
+        else if(alive&&me?.error?.code!=='unauthorized')setAuthNotice(accountSessionMessage(me?.error,''));
       } catch (e) { if (alive) setFatal(e.message || brandText('启动时遇到了一点问题，请重新打开咔咔创客。')); }
       finally { if (alive) setBooting(false); }
     })();
@@ -145,7 +145,7 @@ export default function App() {
   // 主进程 HTTP 401 / 身份失效 403 事件立即撤销页面；普通功能 403 只在该功能提示。
   useEffect(()=>{
     if(!k?.auth?.onInvalidated)return undefined;
-    return k.auth.onInvalidated(result=>resetSession(result?.error?.message||'登录已失效，请重新登录。'));
+    return k.auth.onInvalidated(result=>resetSession(accountSessionMessage(result?.error,'登录已失效，请重新登录。')));
   },[]);
   const sessionId=session?.user?.id,sessionEpoch=session?.epoch;
   useEffect(()=>{
@@ -159,7 +159,7 @@ export default function App() {
         if(!alive||sessionRef.current?.user?.id!==sessionId||sessionRef.current?.epoch!==sessionEpoch)return;
         if(me?.ok){
           if(!adoptSession(me))resetSession('账号或机构状态已失效，请重新登录。');
-        }else if(sessionFailure(me,'/api/auth/me'))resetSession(me?.error?.message||'登录已失效，请重新登录。');
+        }else if(sessionFailure(me,'/api/auth/me'))resetSession(accountSessionMessage(me?.error,'登录已失效，请重新登录。'));
       }catch{/* 瞬时网络错误不伪装为权限撤销 */}
       finally{busy=false;}
     };

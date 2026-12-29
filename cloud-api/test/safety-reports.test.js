@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
-import {openDb,row,rows,run,insertRow} from '../src/db.js';
+import {openDb,row,rows,run,insertRow,CURRENT_SCHEMA_VERSION} from '../src/db.js';
 import {buildApp} from '../src/app.js';
 import {signToken} from '../src/auth.js';
 const R='/api/org/safety-reports',A='/api/admin/safety-reports',key=()=>crypto.randomUUID();
@@ -131,7 +131,7 @@ test('platform only anonymous global period counts, no detail or filters, valid 
 test('v15 additive migration leaves existing records unchanged and no report or unverified sharing inferred',async t=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'safety-report-migrate-')),file=path.join(dir,'x.sqlite');t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
  let db=openDb(file);const org=insertRow(db,'orgs',{name:'Existing Org',code:'SRM',balance_points:77});db.exec('PRAGMA user_version=15');db.close();db=openDb(file);
- assert.equal(row(db,'PRAGMA user_version').user_version,16);assert.equal(row(db,'SELECT balance_points FROM orgs WHERE id=?',[org]).balance_points,77);assert.equal(row(db,'SELECT COUNT(*) n FROM safety_reports').n,0);assert.equal(row(db,'SELECT COUNT(*) n FROM safety_report_actions').n,0);
+ assert.equal(row(db,'PRAGMA user_version').user_version,CURRENT_SCHEMA_VERSION);assert.equal(row(db,'SELECT balance_points FROM orgs WHERE id=?',[org]).balance_points,77);assert.equal(row(db,'SELECT COUNT(*) n FROM safety_reports').n,0);assert.equal(row(db,'SELECT COUNT(*) n FROM safety_report_actions').n,0);
  insertRow(db,'safety_reports',{org_id:org,student_id:999,student_name:'Unverified fixture',request_digest:'a'.repeat(64),category:'other',audience:'org_only',description:'Imported fixture',status:'submitted',revision:1,created_ms:1,updated_ms:1});
  db.exec('PRAGMA user_version=15');db.close();assert.throws(()=>openDb(file),/学生安全报告迁移/);
  db=new DatabaseSync(file);assert.equal(row(db,'PRAGMA user_version').user_version,15);assert.equal(row(db,'SELECT COUNT(*) n FROM safety_reports').n,1);db.close();

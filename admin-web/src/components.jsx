@@ -365,7 +365,7 @@ export function CrudPage({
             const set = (v) => setForm((s) => ({ ...s, [f.key]: v }));
             return (
               <Field key={f.key} label={f.label} required={f.required} hint={f.hint} className={f.span === 2 || f.type === 'textarea' || f.type === 'checkboxgroup' ? 'span2' : ''}>
-                {f.type === 'textarea' ? <Textarea rows={f.rows || 3} value={val ?? ''} onChange={(e) => set(e.target.value)} placeholder={f.placeholder} />
+                {f.renderInput ? f.renderInput(val,set,form) : f.type === 'textarea' ? <Textarea rows={f.rows || 3} value={val ?? ''} onChange={(e) => set(e.target.value)} placeholder={f.placeholder} />
                   : f.type === 'select' ? <Select value={val ?? ''} options={f.options} placeholder={f.placeholder} onChange={(e) => set(e.target.value)} />
                   : f.type === 'switch' ? <div className="row"><Switch checked={!!val} onChange={set} /><span className="small muted">{val ? (f.onLabel || '开启') : (f.offLabel || '关闭')}</span></div>
                   : f.type === 'checkboxgroup' ? (

@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import {openDb,row,rows,run,insertRow} from '../src/db.js';
+import {openDb,row,rows,run,insertRow,CURRENT_SCHEMA_VERSION} from '../src/db.js';
 import {buildApp} from '../src/app.js';
 import {signToken} from '../src/auth.js';
 import {payRechargeOrder} from '../src/billing.js';
@@ -121,7 +121,7 @@ test('v9 migration preserves old order balances and disables historical pending 
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'payment-migration-')),file=path.join(dir,'test.sqlite');t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
  let db=openDb(file),org=insertRow(db,'orgs',{name:'Legacy',code:'LEG',balance_points:111});
  const id=insertRow(db,'recharge_orders',{org_id:org,amount:10,points:1000,status:'pending',channel:'mock',out_trade_no:'OLD1234'});
- db.exec('PRAGMA user_version=8');db.close();db=openDb(file);assert.equal(row(db,'PRAGMA user_version').user_version,16);
+ db.exec('PRAGMA user_version=8');db.close();db=openDb(file);assert.equal(row(db,'PRAGMA user_version').user_version,CURRENT_SCHEMA_VERSION);
  const o=row(db,'SELECT * FROM recharge_orders WHERE id=?',[id]);assert.deepEqual([o.amount,o.points,o.status,o.payment_state,o.checkout_version],[10,1000,'pending','legacy_unverified',0]);
  assert.equal(row(db,'SELECT balance_points FROM orgs WHERE id=?',[org]).balance_points,111);db.close();
 });

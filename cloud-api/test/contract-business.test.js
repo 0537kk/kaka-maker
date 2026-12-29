@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
-import {openDb,row,rows,run,insertRow} from '../src/db.js';
+import {openDb,row,rows,run,insertRow,CURRENT_SCHEMA_VERSION} from '../src/db.js';
 import {buildApp} from '../src/app.js';
 import {signToken} from '../src/auth.js';
 const A='/api/admin/contracts',O='/api/org/contracts';
@@ -126,7 +126,7 @@ test('archiving a hidden draft never exposes it; shared history preserves prior 
 test('v11 upgrade additive retains operational dates and refuses imported unverified contract rows',async t=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'contract-migration-')),file=path.join(dir,'x.sqlite');t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
  let db=openDb(file);const org=insertRow(db,'orgs',{name:'Existing Unit',code:'MIGCT',contract_start:'2024-01-01',contract_end:'2029-01-01',balance_points:42});
- db.exec('PRAGMA user_version=11');db.close();db=openDb(file);assert.equal(row(db,'PRAGMA user_version').user_version,16);
+ db.exec('PRAGMA user_version=11');db.close();db=openDb(file);assert.equal(row(db,'PRAGMA user_version').user_version,CURRENT_SCHEMA_VERSION);
  assert.deepEqual({...row(db,'SELECT contract_start,contract_end,balance_points FROM orgs WHERE id=?',[org])},{contract_start:'2024-01-01',contract_end:'2029-01-01',balance_points:42});
  assert.equal(row(db,'SELECT COUNT(*) n FROM org_contracts').n,0);
  insertRow(db,'org_contracts',{org_id:org,request_digest:'f'.repeat(64),created_by:1,status:'draft',revision:1,created_at:'2026-01-01',updated_at:'2026-01-01'});

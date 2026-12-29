@@ -271,6 +271,19 @@ try {
   assert.equal((await call('list')).ok,false);
   assert.equal(fs.readFileSync(fileA,'utf8'),sentinel);
   pass('服务端撤销会话后工作区断开、数据保留');
+  // An already signed token cannot outlive the account's explicit deadline.
+  // This database is a throwaway fixture; no real user data or service is touched.
+  await login(a);
+  db.prepare('UPDATE users SET account_expires_at=? WHERE id=?').run(new Date(Date.now()-5000).toISOString(),a.id);
+  const deadline=await page.evaluate(()=>window.kaka.auth.me());
+  assert.equal(deadline.ok,false);assert.equal(deadline.error.code,'account_expired');
+  assert.equal((await info()).paths.projects,null);assert.equal((await call('list')).ok,false);
+  const expiredLogin=await page.evaluate(({account,password})=>window.kaka.auth.login({account,password}),{account:a.account,password});
+  assert.equal(expiredLogin.ok,false);assert.equal(expiredLogin.error.code,'account_expired');
+  assert.equal(fs.readFileSync(fileA,'utf8'),sentinel);
+  db.prepare('UPDATE users SET account_expires_at=?,token_version=token_version+1 WHERE id=?').run(new Date(Date.now()+3600000).toISOString(),a.id);
+  await login(a);assert.equal(scopeFor(await info(),a),aRoot);assert.equal((await call('read',{id,path:'index.html'})).value.content,sentinel);
+  pass('真实Electron中账号精准到期拒新登录并立即分离工作区，续期后原作品仍在');
   console.log(JSON.stringify({passed:passed.length,blockedAiCalls,verification:'current-source Electron IPC, no Hermes generation'},null,2));
 } finally {
   try{await client?.close();}finally{

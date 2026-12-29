@@ -11,6 +11,7 @@ CREATE TABLE IF NOT EXISTS users (
   phone TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL, name TEXT NOT NULL,
   role TEXT NOT NULL CHECK(role IN ('platform_admin','org_admin','teacher','student')),
   org_id INTEGER, status TEXT DEFAULT 'active', package_id INTEGER, package_expire_at TEXT, valid_until TEXT,
+  account_expires_at TEXT DEFAULT NULL,
   deleted_at TEXT, last_login_at TEXT, token_version INTEGER DEFAULT 0, created_at TEXT DEFAULT (datetime('now'))
 );
 CREATE TABLE IF NOT EXISTS sms_codes (id INTEGER PRIMARY KEY AUTOINCREMENT, phone TEXT, code TEXT, purpose TEXT, expires_at TEXT, used INTEGER DEFAULT 0, created_at TEXT DEFAULT (datetime('now')));

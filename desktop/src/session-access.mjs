@@ -2,7 +2,7 @@ import {studentProtectionView} from './student-protection.mjs';
 import {safetyAccess} from './safety-reports.mjs';
 
 const ORG_ROLES=new Set(['org_admin','teacher','student']);
-const IDENTITY_ERRORS=new Set(['session_revoked','token_expired','unauthorized','account_disabled','org_disabled','invalid_identity','no_org','org_service_not_started','org_service_expired','org_service_window_invalid']);
+const IDENTITY_ERRORS=new Set(['session_revoked','token_expired','unauthorized','account_disabled','org_disabled','invalid_identity','no_org','org_service_not_started','org_service_expired','org_service_window_invalid','account_expired','account_expiry_invalid']);
 function capabilitiesOf(reply){
   const a=Array.isArray(reply?.capabilities)?reply.capabilities.filter(x=>typeof x==='string'):null;
   const b=Array.isArray(reply?.user?.capabilities)?reply.user.capabilities.filter(x=>typeof x==='string'):null;
@@ -41,6 +41,12 @@ export function desktopAccess(session){
 }
 export function canUseWork(session,work){
   return Boolean(desktopAccess(session).workManage&&work&&work.can_edit!==false&&Number(work.user_id)===Number(session.user.id)&&Number(work.org_id)===Number(session.org.id));
+}
+// Fixed, safe explanations for login and live server identity revocation.
+export function accountSessionMessage(error,fallback='登录失败，请稍后再试'){
+ if(error?.code==='account_expired')return '账号有效期已到期，请联系管理员续期后重新登录。';
+ if(error?.code==='account_expiry_invalid')return '账号有效期配置无效，请联系管理员核对。';
+ return error?.message||fallback;
 }
 export function sessionFailure(result,path=''){
   if(path==='/api/auth/login')return false;

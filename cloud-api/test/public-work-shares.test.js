@@ -1,6 +1,6 @@
 import {grantSyntheticStudentConsents} from './support/student-consent-fixtures.js';
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import crypto from 'node:crypto';import zlib from 'node:zlib';
-import {openDb,insertRow,row,run} from '../src/db.js';import {buildApp} from '../src/app.js';import {signToken} from '../src/auth.js';
+import {openDb,insertRow,row,run,CURRENT_SCHEMA_VERSION} from '../src/db.js';import {buildApp} from '../src/app.js';import {signToken} from '../src/auth.js';
 const S='/api/org/public-shares',A='/api/admin/public-shares',W='/api/org/cloud/works';
 function crc(buf){let c=0xffffffff;for(const b of buf){c^=b;for(let i=0;i<8;i++)c=(c>>>1)^((c&1)?0xedb88320:0);}return(c^0xffffffff)>>>0;}
 function chunk(type,data){const t=Buffer.from(type),n=Buffer.alloc(4),sum=Buffer.alloc(4);n.writeUInt32BE(data.length);sum.writeUInt32BE(crc(Buffer.concat([t,data])));return Buffer.concat([n,t,data,sum]);}
@@ -113,7 +113,7 @@ test('v5 upgrade adds closed-default public-share storage without changing an ex
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'academy-share-migrate-')),file=path.join(dir,'old.sqlite');t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
  let db=openDb(file),org=insertRow(db,'orgs',{name:'Legacy organization'}),uid=insertRow(db,'users',{org_id:org,role:'student',name:'Legacy owner',phone:'13912345678',password_hash:'fixture',status:'active'}),work=insertRow(db,'works',{org_id:org,user_id:uid,title:'Existing private work'});
  db.exec('DROP TABLE public_work_shares; PRAGMA user_version=5');db.close();
- db=openDb(file);assert.equal(row(db,'PRAGMA user_version').user_version,16);assert.equal(row(db,'SELECT title FROM works WHERE id=?',[work]).title,'Existing private work');assert.equal(row(db,'SELECT COUNT(*) n FROM public_work_shares').n,0);db.close();
+ db=openDb(file);assert.equal(row(db,'PRAGMA user_version').user_version,CURRENT_SCHEMA_VERSION);assert.equal(row(db,'SELECT title FROM works WHERE id=?',[work]).title,'Existing private work');assert.equal(row(db,'SELECT COUNT(*) n FROM public_work_shares').n,0);db.close();
 });
 test('public share path does not enter application request logs even with logger enabled',async t=>{
  const {Writable}=await import('node:stream');let output='';

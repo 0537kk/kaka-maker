@@ -1,3 +1,4 @@
+import {accountExpiryError} from './account-expiry.js';
 // Internal, explicitly consented one-to-one learning-summary reminders.
 // No external provider client, openid, free-text, URL, schedule or automatic delivery.
 import crypto from 'node:crypto';
@@ -96,9 +97,23 @@ export function createGuardianNoticeManager(db){
       JOIN users s ON s.id=l.student_id AND s.org_id=l.org_id AND s.role='student' AND s.status='active'
       JOIN orgs o ON o.id=l.org_id AND o.status='active'
       WHERE p.org_id=? AND p.internal_enabled=1 AND p.opted_in_ms>=l.claimed_ms AND l.claimed_ms>0 AND l.claimed_ms<=? AND p.opted_in_ms<=?`;
-    const args=[u.org_id,now,now];
-    const data=rows(db,'SELECT l.id link_id,l.student_id,s.name,l.relationship'+from+' ORDER BY l.id DESC LIMIT ? OFFSET ?',[...args,pg.page_size,pg.offset]).map(x=>({link_id:x.link_id,student_id:x.student_id,student_name:guardianStudentLabel(x),relationship:x.relationship}));
-    return {data,total:row(db,'SELECT COUNT(*) n'+from,args).n,page:pg.page,page_size:pg.page_size};
+    const args=[u.org_id,now,now],data=[];
+    // Exact eligibility precedes pagination and counts. The persisted deadline
+    // is validated by the same canonical JS proof as the send transaction.
+    // Bounded keyset batches avoid materializing every recipient in memory.
+    let before=null,total=0;
+    for(;;){
+      const batch=rows(db,'SELECT l.id link_id,l.student_id,s.name,s.account_expires_at,l.relationship'+from+
+        (before===null?'':' AND l.id<?')+' ORDER BY l.id DESC LIMIT 500',before===null?args:[...args,before]);
+      for(const x of batch){
+        if(accountExpiryError(x,now))continue;
+        if(total>=pg.offset&&data.length<pg.page_size)data.push({link_id:x.link_id,student_id:x.student_id,student_name:guardianStudentLabel(x),relationship:x.relationship});
+        total++;
+      }
+      if(batch.length<500)break;
+      before=batch[batch.length-1].link_id;
+    }
+    return {data,total,page:pg.page,page_size:pg.page_size};
    });
   },
   orgHistory(req){

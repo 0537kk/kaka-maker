@@ -1,6 +1,6 @@
 
 const ORG_ROLES=new Set(['org_admin','teacher','student']);
-const IDENTITY_ERRORS=new Set(['session_revoked','token_expired','unauthorized','account_disabled','org_disabled','invalid_identity','no_org','org_service_not_started','org_service_expired','org_service_window_invalid']);
+const IDENTITY_ERRORS=new Set(['session_revoked','token_expired','unauthorized','account_disabled','org_disabled','invalid_identity','no_org','org_service_not_started','org_service_expired','org_service_window_invalid','account_expired','account_expiry_invalid']);
 function capabilitiesFromMe(me){
   const a=Array.isArray(me?.capabilities)?me.capabilities.filter(x=>typeof x==='string'):null;
   const b=Array.isArray(me?.user?.capabilities)?me.user.capabilities.filter(x=>typeof x==='string'):null;

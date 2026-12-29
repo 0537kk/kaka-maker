@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import {openDb,insertRow,row} from '../src/db.js';
+import {openDb,insertRow,row,CURRENT_SCHEMA_VERSION} from '../src/db.js';
 import {buildApp,VERSION} from '../src/app.js';
 import {signToken} from '../src/auth.js';
 
@@ -90,7 +90,7 @@ test('public readiness is fixed non-sensitive read-only 200/503 response; health
   r=await f.call(READY);assert.equal(r.statusCode,503,r.body);assert.deepEqual(r.json(),{ok:false,service:'kaka-cloud'});noStore(r);assert.equal(fs.existsSync(f.cloudDir),false);
   fs.mkdirSync(f.cloudDir);f.db.exec('PRAGMA user_version=15');
   r=await f.call(READY);assert.equal(r.statusCode,503);assert.equal(row(f.db,'PRAGMA user_version').user_version,15);
-  f.db.exec('PRAGMA user_version=16');r=await f.call(READY);assert.equal(r.statusCode,200);
+  f.db.exec('PRAGMA user_version='+CURRENT_SCHEMA_VERSION);r=await f.call(READY);assert.equal(r.statusCode,200);
   const platformAuthorization=f.auth('platform_admin');f.closeDb();
   const privateUnavailable=await f.call(OPS,null,{headers:{authorization:platformAuthorization}});assert.equal(privateUnavailable.statusCode,503);noStore(privateUnavailable);assert.ok(!Object.hasOwn(privateUnavailable.json(),'data'));
   r=await f.call(READY);assert.equal(r.statusCode,503);assert.deepEqual(r.json(),{ok:false,service:'kaka-cloud'});noStore(r);
@@ -104,7 +104,7 @@ test('private platform operations fixed DTO, cumulative categories, all other ro
   const baseline=r.json().data;
   assert.deepEqual(Object.keys(baseline).sort(),['ready','service','version','schema_version','uptime_seconds','checked_at','checks','requests'].sort());
   assert.deepEqual(baseline.checks,{database:'ok',schema:'ok',cloud_storage:'ok',admin_web:'ok'});
-  assert.equal(baseline.ready,true);assert.equal(baseline.service,'kaka-cloud');assert.equal(baseline.version,VERSION);assert.equal(baseline.schema_version,16);
+  assert.equal(baseline.ready,true);assert.equal(baseline.service,'kaka-cloud');assert.equal(baseline.version,VERSION);assert.equal(baseline.schema_version,CURRENT_SCHEMA_VERSION);
   assert.equal(new Date(baseline.checked_at).toISOString(),baseline.checked_at);
   assert.ok(Number.isSafeInteger(baseline.uptime_seconds)&&baseline.uptime_seconds>=0);
   assert.deepEqual(baseline.requests,{total:0,success:0,redirect:0,client_error:0,server_error:0,other:0});
@@ -120,7 +120,7 @@ test('private platform operations fixed DTO, cumulative categories, all other ro
   assert.deepEqual(Object.keys(s.requests),countsKeys);
   assert.deepEqual(s.requests,{total:9,success:2,redirect:1,client_error:5,server_error:1,other:0});
   assert.ok(!r.body.includes('fixture-secret')&&!r.body.includes(f.dir)&&!r.body.includes('Synthetic org'));
-  fs.mkdirSync(f.cloudDir);f.db.exec('PRAGMA user_version=16');
+  fs.mkdirSync(f.cloudDir);f.db.exec('PRAGMA user_version='+CURRENT_SCHEMA_VERSION);
   const me=await f.call('/api/auth/me','platform_admin');assert.equal(me.statusCode,200);
   assert.ok(me.json().user?.capabilities?.includes('operations.read')||me.json().data?.user?.capabilities?.includes('operations.read')||me.json().capabilities?.includes('operations.read'));
 });

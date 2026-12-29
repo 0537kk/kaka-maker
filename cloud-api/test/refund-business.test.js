@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import {openDb,row,rows,run,insertRow} from '../src/db.js';
+import {openDb,row,rows,run,insertRow,CURRENT_SCHEMA_VERSION} from '../src/db.js';
 import {buildApp} from '../src/app.js';
 import {signToken} from '../src/auth.js';
 
@@ -147,7 +147,7 @@ test('v10 additive migration preserves original paid receipts/points without gue
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'refund-migrate-')),file=path.join(dir,'db.sqlite');t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
  let db=openDb(file),o=insertRow(db,'orgs',{name:'Preserve',code:'M',balance_points:42});
  db.exec('PRAGMA user_version=9');db.close();db=openDb(file);
- assert.equal(row(db,'PRAGMA user_version').user_version,16);assert.equal(row(db,'SELECT balance_points FROM orgs WHERE id=?',[o]).balance_points,42);
+ assert.equal(row(db,'PRAGMA user_version').user_version,CURRENT_SCHEMA_VERSION);assert.equal(row(db,'SELECT balance_points FROM orgs WHERE id=?',[o]).balance_points,42);
  assert.equal(row(db,'SELECT COUNT(*) n FROM recharge_refunds').n,0);db.close();
 });
 

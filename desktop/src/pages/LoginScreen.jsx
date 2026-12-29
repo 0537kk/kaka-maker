@@ -1,6 +1,7 @@
 import {brand,brandText,isDefaultBrand} from '../brand.mjs';
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {localDemoEligible,verifiedDemoStatus} from '../demo-visibility.mjs';
+import {accountSessionMessage} from '../session-access.mjs';
 import { BrandMark, Icon } from '../components/Icons.jsx';
 import { k } from '../cloud.js';
 import PasswordRecovery from './PasswordRecovery.jsx';
@@ -58,7 +59,7 @@ export default function LoginScreen({ info, onLogged, notice }) {
         if(!await refreshDemo()||!mounted.current||submittedRevision!==inputRevision.current){setError('演示账号当前未启用，请输入已分配的账号。');return;}
       }
       const res = await k.auth.login({ account: account.trim(), password });
-      if (!res.ok) { setError(res.error?.message || '登录失败，请稍后再试'); return; }
+      if (!res.ok) { setError(accountSessionMessage(res.error)); return; }
       onLogged(res);
     } catch (err) {
       setError(err.message || '登录失败，请稍后再试');

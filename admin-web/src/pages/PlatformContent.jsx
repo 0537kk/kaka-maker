@@ -1,4 +1,6 @@
 import {brand} from '../brand.js';
+import {accountExpiryDraft,accountExpiryPayload} from './account-expiry.js';
+import {AccountExpiryField,AccountExpiryBadge} from './AccountExpiryField.jsx';
 // 平台管理端 · 知识库 / 素材中心 / 宣传物料 / 平台管理员（原创本地实现）
 import React, { useEffect, useMemo, useState } from 'react';
 import {
@@ -240,17 +242,18 @@ export function SuperAdmins() {
   const [search, setSearch] = useState(''); const [modal, setModal] = useState(null); const [f, setF] = useState({ name: '', phone: '', password: '', status: 'active' }); const [err, setErr] = useState(''); const [busy, setBusy] = useState(false); const [pwdUser, setPwdUser] = useState(null); const [newPwd, setNewPwd] = useState(''); const [pwdBusy, setPwdBusy] = useState(false);
   const admins = q.data || [];
   const rows = useMemo(() => admins.filter((a) => { if (!search.trim()) return true; const k = search.trim().toLowerCase(); return `${a.name || ''}${a.phone || ''}`.toLowerCase().includes(k); }), [admins, search]);
-  const open = (a) => { setErr(''); if (a) { setModal({ id: a.id, self: Number(a.id) === Number(me?.id) }); setF({ name: a.name || '', phone: a.phone || '', password: '', status: a.status || 'active' }); } else { setModal({}); setF({ name: '', phone: '', password: '', status: 'active' }); } };
+  const open = (a) => { setErr(''); if (a) { setModal({ id: a.id, self: Number(a.id) === Number(me?.id) }); setF({ name: a.name || '', phone: a.phone || '', password: '', status: a.status || 'active',expiry:accountExpiryDraft(a.account_expires_at) }); } else { setModal({}); setF({ name: '', phone: '', password: '', status: 'active',expiry:accountExpiryDraft(undefined,{creating:true}) }); } };
   const save = async () => {
     setErr('');
     if (!f.name.trim()) { setErr('请填写管理员姓名'); return; }
     if (!/^1\d{10}$/.test(String(f.phone).trim())) { setErr('请输入 11 位手机号（登录账号）'); return; }
     if (!modal?.id && String(f.password || '').length < 6) { setErr('初始密码至少 6 位'); return; }
     if (modal?.id && f.password && String(f.password).length < 6) { setErr('新密码至少 6 位'); return; }
+    let expiry;try{expiry=accountExpiryPayload(f.expiry);}catch(e){setErr(e.message);return;}
     setBusy(true);
     try {
-      if (modal?.id) { const body = { name: f.name.trim(), phone: f.phone.trim() }; if (!modal.self) body.status = f.status; if (f.password) body.password = String(f.password); await api(`/admin/users/${modal.id}`, { method: 'PUT', body }); toast.success('管理员信息已保存'); }
-      else { await api('/admin/users', { method: 'POST', body: { name: f.name.trim(), phone: f.phone.trim(), password: String(f.password), role: 'platform_admin', status: 'active' } }); toast.success('平台管理员已创建，请妥善告知初始密码'); }
+      if (modal?.id) { const body = { name: f.name.trim(), phone: f.phone.trim(),...expiry }; if (!modal.self) body.status = f.status; if (f.password) body.password = String(f.password); await api(`/admin/users/${modal.id}`, { method: 'PUT', body }); toast.success('管理员信息已保存'); }
+      else { await api('/admin/users', { method: 'POST', body: { name: f.name.trim(), phone: f.phone.trim(), password: String(f.password), role: 'platform_admin', status: 'active',...expiry } }); toast.success('平台管理员已创建，请妥善告知初始密码'); }
       setModal(null); await q.reload(true);
     } catch (e) { setErr(e.message); } finally { setBusy(false); }
   };
@@ -263,10 +266,10 @@ export function SuperAdmins() {
   const savePwd = async () => { if (String(newPwd).length < 6) { setErr('新密码至少 6 位'); return; } setPwdBusy(true); try { await api(`/admin/users/${pwdUser.id}`, { method: 'PUT', body: { password: String(newPwd) } }); toast.success(`已重置「${pwdUser.name}」的登录密码`); setPwdUser(null); } catch (e) { setErr(e.message); } finally { setPwdBusy(false); } };
   return (
     <>
-      <PageHeader title="平台管理员" icon={UserCog} sub="管理可登录平台管理端的最高权限账号：新增管理员、修改姓名与手机号、启用 / 禁用或重置密码。" actions={<div className="row wrap" style={{ gap: 8 }}><Button variant="outline" icon={RefreshCw} onClick={() => q.reload().catch(() => {})}>刷新</Button><Button icon={Plus} onClick={() => open(null)}>新增平台管理员</Button></div>} />
+      <PageHeader title="平台管理员" icon={UserCog} sub="管理可登录平台管理端的最高权限账号：新增管理员、修改姓名、手机号和账号有效期、启用 / 禁用或重置密码。" actions={<div className="row wrap" style={{ gap: 8 }}><Button variant="outline" icon={RefreshCw} onClick={() => q.reload().catch(() => {})}>刷新</Button><Button icon={Plus} onClick={() => open(null)}>新增平台管理员</Button></div>} />
       <div className="grid g3 mb16">
         <StatCard label="平台管理员总数" value={fmtNum(admins.length)} icon={UserCog} tone="purple" hint="拥有平台管理端全部权限" />
-        <StatCard label="正常状态" value={fmtNum(admins.filter((a) => a.status === 'active').length)} icon={ShieldCheck} tone="green" hint="可正常登录平台管理端" />
+        <StatCard label="已启用" value={fmtNum(admins.filter((a) => a.status === 'active').length)} icon={ShieldCheck} tone="green" hint="账号有效期另行核验" />
         <StatCard label="已禁用" value={fmtNum(admins.filter((a) => a.status === 'disabled').length)} icon={CircleSlash2} tone="red" hint="被禁用后将无法登录" />
       </div>
       <div className="card pad-0">
@@ -279,6 +282,7 @@ export function SuperAdmins() {
               { key: 'name', title: '管理员', render: (a) => <div className="row" style={{ gap: 10 }}><div style={{ width: 36, height: 36, borderRadius: 11, background: 'linear-gradient(135deg,#6c5ce7,#9b8afb)', color: '#fff', display: 'grid', placeItems: 'center', fontWeight: 800, flex: '0 0 auto' }}>{(a.name || 'A').slice(0, 1)}</div><div><div className="row" style={{ gap: 6 }}><b style={{ fontSize: 13.5 }}>{a.name}</b>{Number(a.id) === Number(me?.id) ? <Badge tone="blue">当前登录</Badge> : null}</div><div className="mono small muted" style={{ marginTop: 2 }}>{a.phone}</div></div></div> },
               { key: 'role', title: '身份', render: () => <Badge tone="purple"><ShieldCheck size={11} />平台管理员</Badge> },
               { key: 'status', title: '状态', render: (a) => a.status === 'disabled' ? <Badge tone="red" dot>已禁用</Badge> : a.status === 'active' ? <Badge tone="green" dot>正常</Badge> : <Badge tone="gray" dot>{a.status}</Badge> },
+              {key:'account_expires_at',title:'账号有效期',render:a=><AccountExpiryBadge value={a.account_expires_at}/>},
               { key: 'created_at', title: '创建时间', render: (a) => <span className="small muted" style={{ whiteSpace: 'nowrap' }}>{fmtTime(a.created_at)}</span> },
               { key: 'last', title: '最近更新', render: (a) => <span className="small muted" style={{ whiteSpace: 'nowrap' }}>{fmtTime(a.updated_at || a.created_at)}</span> },
               { key: '__ops', title: '操作', width: 1, render: (a) => <div className="actions"><Button size="sm" variant="ghost" icon={KeyRound} onClick={() => openPwd(a)}>重置密码</Button><Button size="sm" variant="ghost" icon={Pencil} onClick={() => open(a)}>编辑</Button>{Number(a.id) === Number(me?.id) ? <span className="small muted">当前账号不可禁用</span> : a.status === 'disabled' ? <Button size="sm" variant="ghost" icon={CheckCircle2} onClick={() => toggle(a)}>启用</Button> : <Button size="sm" variant="ghost-danger" icon={CircleSlash2} onClick={() => toggle(a)}>禁用</Button>}</div> },
@@ -286,7 +290,7 @@ export function SuperAdmins() {
           </div>
         )}
       </div>
-      <div className="notice warning mt16"><AlertTriangle size={15} /><span>平台管理员拥有全平台数据的最高权限，请遵循最小授权原则，仅为必要人员开通账号，并定期更换高强度密码。当前登录管理员不能禁用自己或修改自己的管理员角色。</span></div>
+      <div className="notice warning mt16"><AlertTriangle size={15} /><span>平台管理员拥有全平台数据的最高权限，请遵循最小授权原则，仅为必要人员开通账号，并定期更换高强度密码。当前登录管理员不能禁用自己或修改自己的管理员角色。平台须至少保留一名启用的永久无限期平台管理员，服务端实时防止锁死。</span></div>
 
       <Modal open={!!modal} title={modal?.id ? `编辑管理员 · ${f.name}` : '新增平台管理员'} onClose={() => setModal(null)} width={500} footer={<><Button variant="outline" onClick={() => setModal(null)}>取消</Button><Button icon={Save} loading={busy} onClick={save}>{modal?.id ? '保存修改' : '创建管理员'}</Button></>}>
         <div className="stack" style={{ gap: 12 }}>
@@ -294,6 +298,7 @@ export function SuperAdmins() {
           <Field label="姓名" required><Input value={f.name} onChange={(e) => setF((x) => ({ ...x, name: e.target.value }))} maxLength={30} placeholder="真实姓名或工作称呼" /></Field>
           <Field label="手机号（登录账号）" required><Input value={f.phone} onChange={(e) => setF((x) => ({ ...x, phone: e.target.value.replace(/\D/g, '').slice(0, 11) }))} placeholder="11 位手机号" /></Field>
           <Field label={modal?.id ? '重置密码（选填，留空则不修改）' : '初始密码'} required={!modal?.id} hint="至少 6 位；请通过安全渠道告知管理员本人"><Input type="password" value={f.password} onChange={(e) => setF((x) => ({ ...x, password: e.target.value }))} placeholder={modal?.id ? '不修改请留空' : '至少 6 位'} autoComplete="new-password" /></Field>
+          <AccountExpiryField draft={f.expiry} onChange={expiry=>setF(x=>({...x,expiry}))}/>
           {modal?.id && !modal.self ? <Field label="账号状态"><Select value={f.status} onChange={(e) => setF((x) => ({ ...x, status: e.target.value }))} options={[{ value: 'active', label: '正常（可登录）' }, { value: 'disabled', label: '已禁用（不可登录）' }]} /></Field> : null}
           {!modal?.id ? <div className="notice info" style={{ marginBottom: 0 }}><Info size={15} /><span>新管理员创建后即拥有平台管理端全部菜单权限，其登录身份为「平台管理员」。</span></div> : null}
         </div>

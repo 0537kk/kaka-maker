@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {DatabaseSync} from 'node:sqlite';
-import {openDb,insertRow,row,run} from '../src/db.js';import {buildApp} from '../src/app.js';import {signToken} from '../src/auth.js';
+import {openDb,insertRow,row,run,CURRENT_SCHEMA_VERSION} from '../src/db.js';import {buildApp} from '../src/app.js';import {signToken} from '../src/auth.js';
 const platformBase='/api/admin/teaching-features',orgBase='/api/org/teaching-features',catalog=orgBase+'/catalog',MCP='/api/org/mcp',V='2025-06-18';
 const course='course_lesson_outline',timer='classroom_timer',skill='storyboard_plan';
 async function fixture(t){
@@ -99,6 +99,6 @@ test('old v4 database with enabled legacy connector migrates safely and preserve
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'kaka-tools-migration-')),file=path.join(dir,'legacy.sqlite');t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
  let db=openDb(file);const id=insertRow(db,'mcp_connectors',{name:'Legacy',endpoint:'https://example.invalid/path?token=unshareable',enabled:1});
  db.exec('PRAGMA user_version=4');db.close();db=openDb(file);
- assert.equal(row(db,'PRAGMA user_version').user_version,16);assert.equal(row(db,'SELECT enabled FROM mcp_connectors WHERE id=?',[id]).enabled,0);
+ assert.equal(row(db,'PRAGMA user_version').user_version,CURRENT_SCHEMA_VERSION);assert.equal(row(db,'SELECT enabled FROM mcp_connectors WHERE id=?',[id]).enabled,0);
  assert.equal(row(db,'SELECT endpoint FROM mcp_connectors WHERE id=?',[id]).endpoint,'https://example.invalid/path?token=unshareable');db.close();
 });

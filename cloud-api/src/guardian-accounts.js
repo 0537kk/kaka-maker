@@ -5,6 +5,7 @@ import {row,rows,run,tx,insertRow} from './db.js';
 import {HttpError} from './crud.js';
 import {auditAction,identityError} from './permissions.js';
 import {orgServiceError} from './org-service-window.js';
+import {accountExpiryError} from './account-expiry.js';
 import {guardianConfig,generateGuardianToken,guardianTokenDigest,generateGuardianLoginId,normalizeGuardianLoginId,validGuardianPassword,hashGuardianPassword,verifyGuardianPassword,parseGuardianAuthorization,guardianRateKey} from './guardian-security.js';
 
 const SCOPE='learning_summary',INVITE_MS=24*60*60*1000,SESSION_MS=8*60*60*1000,DAY_MS=86400000,WINDOW_MS=15*60*1000,PERIOD_DAYS=90,MAX_LINKS=5,MAX_SESSIONS=5;
@@ -30,16 +31,19 @@ function verifyOrgAdmin(db,req){
  check(a&&a.role==='org_admin'&&a.org_id===u.org_id&&Number(a.token_version||0)===Number(u.token_version||0)&&!req.auth?.scope&&!identityError(db,a),403,'无权访问机构家长授权','forbidden');
  return a;
 }
-function student(db,orgId,id){
- const child=row(db,"SELECT u.id,u.name,u.org_id,o.contract_start,o.contract_end FROM users u JOIN orgs o ON o.id=u.org_id WHERE u.id=? AND u.org_id=? AND u.role='student' AND u.status='active' AND o.status='active'",[id,orgId]);
- // Independent guardian invitation/session proof must re-check the current
- // operational service window without introducing an account-enumerating error.
- return child&&!orgServiceError(child)?{id:child.id,name:child.name,org_id:child.org_id}:null;
+function studentRecord(db,orgId,id){
+ return row(db,"SELECT u.id,u.name,u.org_id,u.account_expires_at,o.contract_start,o.contract_end FROM users u JOIN orgs o ON o.id=u.org_id WHERE u.id=? AND u.org_id=? AND u.role='student' AND u.status='active' AND o.status='active'",[id,orgId]);
+}
+function student(db,orgId,id,now=Date.now()){
+ const child=studentRecord(db,orgId,id);
+ // Independent guardian invitation/session proof re-checks both effective
+ // service windows without introducing an account-enumerating error.
+ return child&&!orgServiceError(child,now)&&!accountExpiryError(child,now)?{id:child.id,name:child.name,org_id:child.org_id}:null;
 }
 function label(s){return String(s?.name||'学生').replace(/[\p{Cc}\p{Cf}\p{Cs}]/gu,'').trim().slice(0,120)||'学生';}
 const link=(db,id)=>row(db,'SELECT * FROM guardian_links WHERE id=?',[id]);
 function linkDto(db,l){
- const now=Date.now(),ok=!!student(db,l.org_id,l.student_id);
+ const now=Date.now(),ok=!!student(db,l.org_id,l.student_id,now);
  const status=l.status==='revoked'?'revoked':!ok?'ineligible':l.status==='pending'&&l.invite_expires_ms<=now?'expired':l.status;
  return {id:l.id,student_id:l.student_id,relationship:l.relationship,scope:l.scope,status,created_at:iso(l.created_ms),expires_at:l.claimed_ms===null?iso(l.invite_expires_ms):null,claimed_at:iso(l.claimed_ms),revoked_at:iso(l.revoked_ms),can_revoke:status==='pending'||status==='active'||status==='ineligible'};
 }
@@ -78,7 +82,7 @@ function issuanceQuota(db,actor,child,now){
 }
 function exactLink(db,l,now=Date.now()){
  if(!l||l.scope!==SCOPE||l.consent_verified!==1||l.status!=='active'||l.invite_digest!==null||l.revoked_ms!==null||!validId(l.claimed_ms)||l.claimed_ms>now||!validId(l.student_id)||!validId(l.org_id))return null;
- return student(db,l.org_id,l.student_id)||null;
+ return student(db,l.org_id,l.student_id,now)||null;
 }
 function accountProof(db,a,now=Date.now()){
  if(!a||a.consent_scope!==SCOPE||!validId(a.link_id))return null;
@@ -137,7 +141,9 @@ export function createGuardianManager(db){
    return readTx(db,()=>{
     const actor=verifyOrgAdmin(db,req),id=parseId(req.query?.student_id);
     check(Object.keys(req.query||{}).every(k=>k==='student_id'),400,'查询条件不合法','invalid_request');
-    if(!student(db,actor.org_id,id))throw notFound();
+    // An administrator may list/revoke existing records for an expired (still
+    // active) student; invitation, claim and receipt use strict eligibility.
+    if(!studentRecord(db,actor.org_id,id))throw notFound();
     // History is bounded in response; no invitations or credentials selected.
     const params=[actor.org_id,id],data=rows(db,"SELECT id,org_id,student_id,relationship,scope,status,created_ms,invite_expires_ms,claimed_ms,revoked_ms FROM guardian_links WHERE org_id=? AND student_id=? ORDER BY CASE WHEN status='active' OR (status='pending' AND invite_expires_ms>?) THEN 0 ELSE 1 END,id DESC LIMIT 200",[...params,Date.now()]).map(l=>linkDto(db,l));
     return {data,total:row(db,'SELECT COUNT(*) n FROM guardian_links WHERE org_id=? AND student_id=?',params).n};
@@ -175,7 +181,7 @@ export function createGuardianManager(db){
    // without holding a global SQLite write lock during the expensive KDF.
    const pw=hashGuardianPassword(b.password);
    const data=tx(db,()=>{
-    config();const now=Date.now(),l=digest&&row(db,'SELECT * FROM guardian_links WHERE invite_digest=?',[digest]),child=l&&student(db,l.org_id,l.student_id);
+    config();const now=Date.now(),l=digest&&row(db,'SELECT * FROM guardian_links WHERE invite_digest=?',[digest]),child=l&&student(db,l.org_id,l.student_id,now);
     if(!l||!child||l.status!=='pending'||l.scope!==SCOPE||l.consent_verified!==1||l.invite_expires_ms<=now||l.invite_expires_ms!==l.created_ms+INVITE_MS||l.created_ms>now||l.claimed_ms!==null||l.revoked_ms!==null)throw authFailed();
     const loginId=generateGuardianLoginId(),stored=loginDigest(loginId);
     check(run(db,"UPDATE guardian_links SET status='active',invite_digest=NULL,claimed_ms=? WHERE id=? AND status='pending' AND invite_digest=? AND invite_expires_ms>?",[now,l.id,digest,now]).changes===1,401,'登录信息或授权无效，请重新确认','guardian_auth_failed');
@@ -231,8 +237,20 @@ export function createGuardianManager(db){
      SUM(g.status='pending' AND g.invite_expires_ms<=?) expired_count,
      SUM(g.status='revoked') revoked_count `+from+' GROUP BY g.org_id ORDER BY g.org_id LIMIT ? OFFSET ?',[now,now,...args,size,(page-1)*size])
      .map(item=>{
-      const org=row(db,'SELECT contract_start,contract_end FROM orgs WHERE id=?',[item.org_id]);
-      return orgServiceError(org,now)?{...item,pending_count:0,active_count:0}:item;
+      const org=row(db,'SELECT status,contract_start,contract_end FROM orgs WHERE id=?',[item.org_id]);
+      if(!org||org.status!=='active'||orgServiceError(org,now))return {...item,pending_count:0,active_count:0};
+      // Group by persisted expiry, reuse the same strict canonical check, and
+      // expose only aggregate counts (never individual expiry or link details).
+      const grouped=rows(db,`SELECT u.account_expires_at,
+       SUM(g.status='pending' AND g.invite_expires_ms>?) pending_count,SUM(g.status='active') active_count
+       FROM guardian_links g JOIN users u ON u.id=g.student_id AND u.org_id=g.org_id
+         AND u.role='student' AND u.status='active' WHERE g.org_id=?
+       GROUP BY u.account_expires_at`,[now,item.org_id]);
+      let pending_count=0,active_count=0;
+      for(const sample of grouped)if(!accountExpiryError(sample,now)){
+        pending_count+=Number(sample.pending_count||0);active_count+=Number(sample.active_count||0);
+      }
+      return {...item,pending_count,active_count};
      });
     return {data,total:row(db,'SELECT COUNT(DISTINCT g.org_id) n'+from,args).n,page,page_size:size};
    });
