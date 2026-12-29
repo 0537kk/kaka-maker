@@ -5,6 +5,7 @@ import { HttpError } from './crud.js';
 import { getMediaRuntime, upstreamUrl, upstreamErrorMessage, getProviderState } from './ai-provider.js';
 import { PROVIDER_DEFAULTS } from './ai-provider-catalog.js';
 import {assertStudentAiRequest} from './student-protection.js';
+import {safeStudentUsage} from './student-ai-output.js';
 
 const mask = (text, secret) => {
   let s = String(text || '').replace(/[\u0000-\u001f\u007f]/g, ' ').slice(0, 300);
@@ -12,7 +13,7 @@ const mask = (text, secret) => {
   return s.replace(/sk-[A-Za-z0-9_-]{8,}/g, 'sk-***').replace(/ark-[A-Za-z0-9_-]{8,}/g, 'ark-***');
 };
 
-async function upstreamFetch(rt, suffix, { method = 'POST', body, timeout = 180000, noChargeNote = '；本次未扣积分' } = {}) {
+async function upstreamFetch(rt, suffix, { method = 'POST', body, student=false, timeout = 180000, noChargeNote = '；本次未扣积分' } = {}) {
   let res;
   try {
     res = await fetch(upstreamUrl(rt.baseUrl, suffix), {
@@ -23,9 +24,10 @@ async function upstreamFetch(rt, suffix, { method = 'POST', body, timeout = 1800
     const why = e?.name === 'TimeoutError' ? '响应超时' : '无法连接';
     throw new HttpError(502, `${rt.label} 媒体服务${why}，请稍后重试${noChargeNote}`, 'upstream_unreachable');
   }
+  if(student&&!res.ok){try{await res.body?.cancel();}catch{}throw new HttpError(res.status===429?429:502,'外部媒体服务请求未成功，请稍后重试或联系机构管理员。','upstream_error');}
   const text = await res.text();
   if (!res.ok) {
-    const message = upstreamErrorMessage(res.status, mask(text, rt.apiKey), rt.apiKey, rt.provider);
+    const message = student?'外部媒体服务请求未成功，请稍后重试或联系机构管理员。':upstreamErrorMessage(res.status, mask(text, rt.apiKey), rt.apiKey, rt.provider);
     throw new HttpError(res.status === 429 ? 429 : 502, message, 'upstream_error');
   }
   try {
@@ -75,7 +77,7 @@ function settleMedia(db, { model, rt, orgId, userId, meetingId, prompt, points, 
   const usage_id = insertRow(db, 'usage_records', {
     org_id: orgId, user_id: userId, meeting_id: meetingId ?? null, model: model.name, modality,
     input_tokens: 0, output_tokens: 0, points, upstream_cost: 0, source: rt.provider,
-    detail: JSON.stringify({ prompt: prompt.slice(0, 200), provider_label: label, upstream_model: rt.upstreamModel, cost_basis: `按次平台积分；${label} 供应商费用以官方账单为准`, ...detail }),
+    detail: JSON.stringify({ provider_label: label, upstream_model: rt.upstreamModel, cost_basis: `按次平台积分；${label} 供应商费用以官方账单为准`, ...detail }),
     created_at: stamp,
   });
   return { points, balance_points: balance, usage_id };
@@ -106,10 +108,10 @@ export async function generateImage(db, { req, orgId, userId, prompt, model, mee
   const balance = row(db, 'SELECT balance_points FROM orgs WHERE id = ?', [orgId]);
   if (!balance || Number(balance.balance_points || 0) < points) throw new HttpError(402, '机构积分余额不足，请联系机构管理员充值后再试', 'insufficient_points');
   assertStudentAiRequest(db,req,{text:prompt});
-  const payload = await upstreamFetch(rt, '/images/generations', { body: { model: rt.upstreamModel, prompt, response_format: 'b64_json', sequential_image_generation: 'disabled', watermark: false } });
+  const payload = await upstreamFetch(rt, '/images/generations', {student:req.user?.role==='student', body: { model: rt.upstreamModel, prompt, response_format: 'b64_json', sequential_image_generation: 'disabled', watermark: false } });
   const url = findMediaUrl(payload, 'image');
   if (!url) throw new HttpError(502, `${rt.label} 未返回图片数据，请检查 ${model.name} 绑定的模型是否支持图片生成；本次未扣积分`, 'upstream_bad_response');
-  const billed = tx(db, () => settleMedia(db, { model, rt, orgId, userId, meetingId, prompt, points, modality: 'image', detail: { images: Array.isArray(payload.data) ? payload.data.length : 1, upstream_usage: payload.usage || null } }));
+  const billed = tx(db, () => settleMedia(db, { model, rt, orgId, userId, meetingId, prompt, points, modality: 'image', detail: { images: Array.isArray(payload.data) ? payload.data.length : 1, upstream_usage: safeStudentUsage(payload.usage) } }));
   return { url, prompt, model: model.name, upstream_model: rt.upstreamModel, provider: rt.provider, provider_label: rt.label, ...billed, demo_notice: null };
 }
 
@@ -119,7 +121,7 @@ export async function submitVideo(db, { req, orgId, userId, prompt, model, meeti
   const before = row(db, 'SELECT balance_points FROM orgs WHERE id = ?', [orgId]);
   if (!before || Number(before.balance_points || 0) < points) throw new HttpError(402, '机构积分余额不足，请联系机构管理员充值后再试', 'insufficient_points');
   assertStudentAiRequest(db,req,{text:prompt});
-  const payload = await upstreamFetch(rt, '/contents/generations/tasks', { body: { model: rt.upstreamModel, content: [{ type: 'text', text: prompt }] }, timeout: 45000 });
+  const payload = await upstreamFetch(rt, '/contents/generations/tasks', {student:req.user?.role==='student', body: { model: rt.upstreamModel, content: [{ type: 'text', text: prompt }] }, timeout: 45000 });
   const upstreamTaskId = typeof payload?.id === 'string' ? payload.id.slice(0, 256) : '';
   if (!upstreamTaskId || !/^[A-Za-z0-9_.:-]+$/.test(upstreamTaskId)) throw new HttpError(502, `${rt.label} 未返回视频任务编号，本次未扣积分`, 'upstream_bad_response');
   const stamp = now();
@@ -171,7 +173,7 @@ function refundedVideoReceipt(db,job){
 }
 
 /** 查询上游异步任务；只允许发起人在本机构查询自己的任务，课堂令牌也必须匹配课堂。失败只退一次积分。 */
-export async function pollVideo(db, { orgId, userId, meetingId=null, taskId }) {
+export async function pollVideo(db, { orgId, userId, meetingId=null, taskId,student=false }) {
   const loadJob=()=>row(db, 'SELECT j.*, u.meeting_id,u.id AS proof_usage_id,u.model AS proof_model,u.modality AS proof_modality,u.source AS proof_source,u.points AS proof_points,u.detail AS proof_detail FROM ai_media_jobs j LEFT JOIN usage_records u ON u.id=j.usage_id AND u.org_id=j.org_id AND u.user_id=j.user_id WHERE j.id=? AND j.org_id=? AND j.user_id=?', [Number(taskId), orgId,userId]);
   const job=loadJob();
   if (!job || (meetingId!==null && Number(job.meeting_id)!==Number(meetingId))) throw new HttpError(404, '视频任务不存在', 'task_not_found');
@@ -190,7 +192,7 @@ export async function pollVideo(db, { orgId, userId, meetingId=null, taskId }) {
   if (!providerState.enabled || !providerState.apiKey || providerState.keyError) throw new HttpError(503, `${providerState.label} 凭据尚未就绪，暂时无法查询已提交的视频任务`, 'provider_not_configured');
   const rt = { provider: providerState.provider, label: providerState.label, apiKey: providerState.apiKey, baseUrl: providerState.base_url || PROVIDER_DEFAULTS[providerState.provider].baseUrl };
   const p = await upstreamFetch(rt, `/contents/generations/tasks/${encodeURIComponent(job.upstream_task_id)}`, {
-    method: 'GET', timeout: 30000, noChargeNote: '；任务仍在处理中，本次查询不重复扣积分',
+    method: 'GET', student, timeout: 30000, noChargeNote: '；任务仍在处理中，本次查询不重复扣积分',
   });
   // Another authorized in-flight poll may already have settled a refund.
   const current=loadJob();
@@ -207,7 +209,7 @@ export async function pollVideo(db, { orgId, userId, meetingId=null, taskId }) {
     const url = p?.content?.video_url || p?.content?.video?.url || p?.video_url || p?.data?.video_url;
     if (typeof url !== 'string' || !url) throw new HttpError(502, `${rt.label} 标记任务成功但未返回视频地址，请稍后重试`, 'upstream_bad_response');
     run(db, 'UPDATE ai_media_jobs SET status = ?, updated_at = ? WHERE id = ?', ['succeeded', now(), job.id]);
-    return { task_id: job.id, status: 'succeeded', url, model: job.model_name, upstream_model: job.upstream_model, provider: job.provider, provider_label: rt.label, points: job.points, balance_points: row(db, 'SELECT balance_points FROM orgs WHERE id = ?', [orgId])?.balance_points, usage: p?.usage || null };
+    return { task_id: job.id, status: 'succeeded', url, model: job.model_name, upstream_model: job.upstream_model, provider: job.provider, provider_label: rt.label, points: job.points, balance_points: row(db, 'SELECT balance_points FROM orgs WHERE id = ?', [orgId])?.balance_points, usage: student?safeStudentUsage(p?.usage):(p?.usage||null) };
   }
   const next = ['queued', 'running', 'pending', 'submitted'].includes(state) ? state : 'running';
   run(db, 'UPDATE ai_media_jobs SET status = ?, updated_at = ? WHERE id = ?', [next, now(), job.id]);
@@ -220,9 +222,9 @@ export async function generateAudio(db, { req, orgId, userId, prompt, model, mee
   const before = row(db, 'SELECT balance_points FROM orgs WHERE id = ?', [orgId]);
   if (!before || Number(before.balance_points || 0) < points) throw new HttpError(402, '机构积分余额不足，请联系机构管理员充值后再试', 'insufficient_points');
   assertStudentAiRequest(db,req,{text:prompt});
-  const payload = await upstreamFetch(rt, '/contents/generations', { body: { model: rt.upstreamModel, content: [{ type: 'text', text: prompt }] }, timeout: 240000 });
+  const payload = await upstreamFetch(rt, '/contents/generations', {student:req.user?.role==='student', body: { model: rt.upstreamModel, content: [{ type: 'text', text: prompt }] }, timeout: 240000 });
   const url = findMediaUrl(payload, 'audio');
   if (!url) throw new HttpError(502, `${rt.label} 未返回音频数据，请确认 ${model.name} 选择的是支持文生音频的 SeedAudio 模型；本次未扣积分`, 'upstream_bad_response');
-  const billed = tx(db, () => settleMedia(db, { model, rt, orgId, userId, meetingId, prompt, points, modality: 'audio', detail: { upstream_usage: payload.usage || null } }));
+  const billed = tx(db, () => settleMedia(db, { model, rt, orgId, userId, meetingId, prompt, points, modality: 'audio', detail: { upstream_usage: safeStudentUsage(payload.usage) } }));
   return { url, prompt, model: model.name, upstream_model: rt.upstreamModel, provider: rt.provider, provider_label: rt.label, ...billed, demo_notice: null };
 }

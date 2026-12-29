@@ -1,0 +1,2 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {protectedContentMessage} from '../src/safety-reports.mjs';
+test('学生输出安全提示不回显模拟私密原文，明确已发生计量，不冒充输入拒绝',()=>{const message=protectedContentMessage('student_output_protected','SYNTHETIC PRIVATE');assert.match(message,/原始内容未展示/);assert.match(message,/实际发生/);assert.doesNotMatch(message,/SYNTHETIC/);assert.equal(protectedContentMessage('', '本次回复未通过学生内容保护检查，未展示原始内容。'),message);assert.equal(protectedContentMessage('other_error','其他错误'),null);});

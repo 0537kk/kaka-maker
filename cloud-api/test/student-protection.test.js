@@ -197,3 +197,90 @@ test('student outbound text preflight blocks privacy or explicit harmful request
  await f.call(f.student,'POST',H,withText('How does an array work?'));assert.equal(f.calls.length,1);
  await f.call(f.teacher,'POST',H,withText('Synthetic contact '+contact));assert.equal(f.calls.length,2);
 });
+
+test('student output is withheld before delivery, actual accepted usage settles once; review events contain only fixed metadata',async t=>{
+ const f=await fixture(t);f.configure();await f.consent('external_ai');
+ const privateText='synthetic.response@example.invalid',safe='A safe educational answer';
+ const baseline=f.usage();
+ globalThis.fetch=async()=>Response.json({choices:[{message:{content:privateText,reasoning_content:'hidden fixture reasoning'}}],usage:{prompt_tokens:100,completion_tokens:20},arbitrary:'hidden fixture extension'});
+ for(const url of ['/api/org/ai/chat',H]){
+  const result=await f.call(f.student,'POST',url,chat,422);
+  assert.equal(result.error.code,'student_output_protected');assert.ok(!JSON.stringify(result).includes(privateText));
+ }
+ assert.equal(f.usage(),baseline+2);
+ globalThis.fetch=async()=>Response.json({choices:[{message:{content:safe,reasoning_content:'hidden fixture reasoning'}}],usage:{prompt_tokens:100,completion_tokens:20},arbitrary:'hidden fixture extension'});
+ const acceptable=await f.call(f.student,'POST',H,chat);assert.equal(acceptable.choices[0].message.content,safe);assert.equal(acceptable.choices[0].message.reasoning_content,undefined);assert.equal(acceptable.arbitrary,undefined);
+ const path='/api/org/student-content-events',list=await f.call(f.admin,'GET',path);
+ assert.equal(list.total,2);assert.ok(list.data.every(x=>x.stage==='output'&&x.reason==='privacy_or_secret'&&x.status==='open'&&Number.isInteger(x.usage_id)));assert.ok(!JSON.stringify(list).includes(privateText));
+ await f.call(f.teacher,'GET',path,undefined,403);await f.call(f.student,'GET',path,undefined,403);
+ assert.equal((await f.call(f.foreignAdmin,'GET',path)).total,0);
+ const e=list.data[0];await f.call(f.foreignAdmin,'POST',path+'/'+e.id+'/acknowledge',{revision:e.revision,confirm:true},404);
+ const ack=await f.call(f.admin,'POST',path+'/'+e.id+'/acknowledge',{revision:e.revision,confirm:true});assert.equal(ack.data.status,'acknowledged');
+ await f.call(f.admin,'POST',path+'/'+e.id+'/acknowledge',{revision:e.revision,confirm:true},409);
+});
+
+test('student streaming waits for the full assembled content and tool argument before releasing any chunk',async t=>{
+ const f=await fixture(t);f.configure();await f.consent('external_ai');
+ const sse=(events)=>new Response(events.map(e=>'data: '+JSON.stringify(e)+'\n\n').join('')+'data: [DONE]\n\n',{headers:{'content-type':'text/event-stream'}});
+ const delta=(delta,finish_reason=null)=>({choices:[{index:0,delta,finish_reason}]});
+ const usage={choices:[],usage:{prompt_tokens:100,completion_tokens:20,total_tokens:120}};
+ globalThis.fetch=async()=>sse([delta({role:'assistant',content:'Example safe prefix.'}),delta({content:' synthetic.contact@'}),delta({content:'example.invalid'},'stop'),usage]);
+ const before=f.usage(),resp=await f.app.inject({method:'POST',url:H,headers:{authorization:f.token(f.student)},payload:{...chat,stream:true}});
+ assert.equal(resp.statusCode,422,resp.body);assert.equal(resp.json().error.code,'student_output_protected');assert.ok(!resp.body.includes('Example safe prefix'));assert.ok(!resp.body.includes('synthetic.contact'));assert.equal(f.usage(),before+1);
+ globalThis.fetch=async()=>sse([delta({tool_calls:[{index:0,id:'call_fixture',type:'function',function:{name:'write_file',arguments:'{"text":"synthetic.contact@'}}]}),delta({tool_calls:[{index:0,function:{arguments:'example.invalid"}'}}]},'tool_calls'),usage]);
+ const tool=await f.app.inject({method:'POST',url:H,headers:{authorization:f.token(f.student)},payload:{...chat,stream:true,tools:[{type:'function',function:{name:'write_file'}}]}});
+ assert.equal(tool.statusCode,422,tool.body);assert.ok(!tool.body.includes('write_file'));assert.equal(f.usage(),before+2);
+ globalThis.fetch=async()=>sse([delta({role:'assistant',content:'Safe prefix',reasoning_content:'Do not disclose'}),delta({content:' and finish.'},'stop'),usage]);
+ const good=await f.app.inject({method:'POST',url:H,headers:{authorization:f.token(f.student)},payload:{...chat,stream:true}});
+ assert.equal(good.statusCode,200,good.body);assert.ok(good.body.includes('Safe prefix'));assert.ok(good.body.includes(' and finish.'));assert.ok(good.body.includes('[DONE]'));assert.ok(!good.body.includes('Do not disclose'));assert.equal(f.usage(),before+3);
+});
+
+test('upstream provider error and external media links are not relayed to students; teacher compatibility preserved',async t=>{
+ const f=await fixture(t);f.configure();await f.consent('external_ai');
+ const secret='synthetic.provider@example.invalid',before=f.usage();
+ globalThis.fetch=async()=>Response.json({error:{message:secret}},{status:400});
+ const blocked=await f.call(f.student,'POST',H,chat,502);assert.ok(!JSON.stringify(blocked).includes(secret));assert.equal(f.usage(),before);
+ globalThis.fetch=async()=>Response.json({choices:[{message:{content:'Click https://example.invalid/private'}}],usage:{prompt_tokens:100,completion_tokens:20}});
+ const rejected=await f.call(f.student,'POST',H,chat,422);assert.equal(rejected.error.code,'student_output_protected');assert.equal(f.usage(),before+1);
+ const allowed=await f.call(f.teacher,'POST',H,chat);assert.ok(allowed.choices[0].message.content.includes('https://example.invalid/private'));
+});
+
+test('real loopback client sees no HTTP response headers or prefix while student SSE is incomplete; accepted request is charged despite later consent revocation',async t=>{
+ const f=await fixture(t);f.configure();await f.consent('external_ai');
+ const http=await import('node:http');await f.app.listen({host:'127.0.0.1',port:0});
+ let unblock,observed=false,first;const ready=new Promise(r=>first=r);
+ globalThis.fetch=async()=>new Response(new ReadableStream({async start(controller){
+  controller.enqueue(Buffer.from('data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"Safe prefix then "},"finish_reason":null}]}\n\n'));first();
+  await new Promise(r=>unblock=r);
+  controller.enqueue(Buffer.from('data: {"choices":[{"index":0,"delta":{"content":"synthetic.child@example.invalid"},"finish_reason":"stop"}]}\n\ndata: {"choices":[],"usage":{"prompt_tokens":100,"completion_tokens":20}}\n\ndata: [DONE]\n\n'));controller.close();
+ }}),{headers:{'content-type':'text/event-stream'}});
+ const wire=JSON.stringify({...chat,stream:true});
+ const result=new Promise((resolve,reject)=>{const r=http.request({port:f.app.server.address().port,host:'127.0.0.1',path:H,method:'POST',headers:{authorization:f.token(f.student),'content-type':'application/json','content-length':Buffer.byteLength(wire)}},res=>{observed=true;const chunks=[];res.on('data',c=>chunks.push(c));res.on('end',()=>resolve({status:res.statusCode,body:Buffer.concat(chunks).toString()}));});r.on('error',reject);r.end(wire);});
+ await ready;await new Promise(r=>setTimeout(r,35));assert.equal(observed,false);
+ unblock();const blocked=await result;assert.equal(blocked.status,422);assert.ok(!blocked.body.includes('Safe prefix'));assert.equal(f.usage(),1);
+ globalThis.fetch=async()=>{await f.consent('external_ai',false);return Response.json({choices:[{message:{content:'This content must never be delivered'}}],usage:{prompt_tokens:100,completion_tokens:20}});};
+ const revoked=await f.call(f.student,'POST',H,chat,403);assert.equal(revoked.error.code,'student_consent_required');assert.ok(!JSON.stringify(revoked).includes('This content'));assert.equal(f.usage(),2);
+});
+
+test('input protection events are metadata only, same-minute repeated identical decisions are sparse and never bill',async t=>{
+ const f=await fixture(t);f.configure();await f.consent('external_ai');
+ const bad={...chat,messages:[{role:'user',content:'synthetic.input@example.invalid'}]};
+ for(let i=0;i<3;i++)assert.equal((await f.call(f.student,'POST',H,bad,422)).error.code,'student_content_protected');
+ assert.equal(f.calls.length,0);assert.equal(f.usage(),0);
+ const list=await f.call(f.admin,'GET','/api/org/student-content-events?status=open&page=1&page_size=10');
+ assert.equal(list.total,1);assert.equal(list.data[0].stage,'input');assert.equal(list.data[0].usage_id,null);assert.equal(list.data[0].reason,'privacy_or_secret');
+ assert.ok(!JSON.stringify(list).includes('synthetic.input'));assert.ok(!JSON.stringify(rows(f.db,'SELECT * FROM student_content_events')).includes('synthetic.input'));
+});
+
+test('v20-to-v21 migration removes only definite student raw metering detail, preserves accounting proof and safely leaves malformed history',t=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'content-safety-migration-')),file=path.join(dir,'fixture.sqlite');t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+ let db=openDb(file),org=insertRow(db,'orgs',{name:'Migration synthetic',balance_points:100});
+ const user=(role,phone)=>insertRow(db,'users',{role,org_id:org,name:'Fixture',phone,status:'active',password_hash:'fixture'});
+ const student=user('student','13985850001'),teacher=user('teacher','13985850002');
+ const detail={prompt:'fixture private prompt',reply_preview:'fixture private reply',upstream_usage:{arbitrary:'fixture private field'},job_id:42,refunded:true,refund_points:3,refund_reason:'failed',balance_after_refund:100};
+ const insert=(u,d)=>insertRow(db,'usage_records',{org_id:org,user_id:u,model:'kaka-video',modality:'video',input_tokens:5,output_tokens:7,points:0,source:'fixture',detail:d,created_at:'2026-01-01 00:00:00'});
+ const sensitive=insert(student,JSON.stringify(detail)),adult=insert(teacher,JSON.stringify(detail)),malformed=insert(student,'legacy not json');const original=row(db,'SELECT * FROM usage_records WHERE id=?',[sensitive]);db.exec('PRAGMA user_version=22');db.close();
+ db=openDb(file);const changed=row(db,'SELECT * FROM usage_records WHERE id=?',[sensitive]);assert.equal(row(db,'PRAGMA user_version').user_version,CURRENT_SCHEMA_VERSION);assert.deepEqual({...changed,detail:original.detail},{...original});
+ assert.deepEqual(JSON.parse(changed.detail),{job_id:42,refunded:true,refund_points:3,refund_reason:'failed',balance_after_refund:100});
+ assert.deepEqual(JSON.parse(row(db,'SELECT detail FROM usage_records WHERE id=?',[adult]).detail),detail);assert.equal(row(db,'SELECT detail FROM usage_records WHERE id=?',[malformed]).detail,'legacy not json');assert.equal(row(db,'SELECT balance_points FROM orgs WHERE id=?',[org]).balance_points,100);db.close();
+});

@@ -719,3 +719,23 @@ CREATE TABLE IF NOT EXISTS account_batch_receipts (
  request_digest TEXT NOT NULL, operation TEXT NOT NULL, result_json TEXT NOT NULL, created_at TEXT NOT NULL,
  UNIQUE(actor_id,request_id)
 );
+
+-- v23: fixed metadata only; no generated or user content is retained.
+CREATE TABLE IF NOT EXISTS student_content_events(
+ id INTEGER PRIMARY KEY AUTOINCREMENT,org_id INTEGER NOT NULL,student_id INTEGER NOT NULL,
+ stage TEXT NOT NULL CHECK(stage IN ('input','output')),modality TEXT NOT NULL CHECK(modality IN ('chat','code','vision','asr','knowledge','image','video','audio','demo')),
+ reason TEXT NOT NULL CHECK(reason IN ('privacy_or_secret','explicit_harm_request','unsafe_output','external_link','inspect_limit','invalid_output')),
+ usage_id INTEGER,status TEXT NOT NULL CHECK(status IN ('open','acknowledged')),revision INTEGER NOT NULL DEFAULT 1,
+ created_ms INTEGER NOT NULL,acknowledged_ms INTEGER,acknowledged_by INTEGER,
+ CHECK((status='open' AND revision=1 AND acknowledged_ms IS NULL AND acknowledged_by IS NULL) OR (status='acknowledged' AND revision=2 AND acknowledged_ms>=created_ms AND acknowledged_by IS NOT NULL))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_student_content_usage ON student_content_events(usage_id,stage) WHERE usage_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_student_content_org ON student_content_events(org_id,status,created_ms);
+CREATE INDEX IF NOT EXISTS idx_student_content_sparse ON student_content_events(org_id,student_id,stage,modality,reason,created_ms);
+CREATE TRIGGER IF NOT EXISTS student_content_event_immutable BEFORE UPDATE ON student_content_events
+ WHEN NEW.id IS NOT OLD.id OR NEW.org_id IS NOT OLD.org_id OR NEW.student_id IS NOT OLD.student_id OR NEW.stage IS NOT OLD.stage OR NEW.modality IS NOT OLD.modality OR NEW.reason IS NOT OLD.reason OR NEW.usage_id IS NOT OLD.usage_id OR NEW.created_ms IS NOT OLD.created_ms OR OLD.status<>'open' OR NEW.status<>'acknowledged' OR NEW.revision<>OLD.revision+1
+ BEGIN SELECT RAISE(ABORT,'immutable content safety event'); END;
+CREATE TRIGGER IF NOT EXISTS student_content_event_no_delete BEFORE DELETE ON student_content_events BEGIN SELECT RAISE(ABORT,'content safety event retained'); END;
+CREATE TRIGGER IF NOT EXISTS student_content_event_no_replace BEFORE INSERT ON student_content_events
+ WHEN EXISTS(SELECT 1 FROM student_content_events WHERE id=NEW.id OR (usage_id IS NOT NULL AND usage_id=NEW.usage_id AND stage=NEW.stage))
+ BEGIN SELECT RAISE(ABORT,'immutable content safety event'); END;

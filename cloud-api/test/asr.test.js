@@ -169,3 +169,10 @@ test('student ASR requires both independent permissions before claim, multipart 
  grantSyntheticStudentConsents(f.db,[f.peer],['external_ai']);
  await f.call(f.peer,'POST',API,req);assert.equal(f.calls.length,1);
 });
+
+test('student ASR with a protected transcript executes once, settles actual duration without storing transcript or retrying',async t=>{
+ const f=await fixture(t);await f.bind();const req=await f.payload(),text='synthetic.voice@example.invalid';
+ f.setResponse({text});const rejected=await f.call(f.peer,'POST',API,req,422);assert.equal(rejected.error.code,'student_output_protected');assert.ok(!JSON.stringify(rejected).includes(text));
+ const u=row(f.db,'SELECT * FROM usage_records');assert.equal(u.points,2);const record=row(f.db,'SELECT * FROM asr_requests');assert.equal(record.status,'succeeded');assert.equal(record.usage_id,u.id);const event=row(f.db,'SELECT * FROM student_content_events');assert.equal(event.modality,'asr');assert.equal(event.usage_id,u.id);
+ assert.ok(!JSON.stringify({u,record,event}).includes(text));assert.equal((await f.call(f.peer,'POST',API,req,409)).error.code,'asr_already_processed');assert.equal(f.calls.length,1);
+});

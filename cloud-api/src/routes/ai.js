@@ -14,6 +14,9 @@ import {
 import { generateImage, submitVideo, pollVideo, generateAudio } from '../ai-media.js';
 import { validateVisionImage } from '../vision-input.js';
 import {assertStudentAiRequest,studentConsentGranted} from '../student-protection.js';
+import {assertStudentContentSafe} from '../student-content-safety.js';
+import {recordStudentContentEvent} from '../student-content-events.js';
+import {isStudentRequest,readStudentResponse,safeStudentUsage,projectStudentCompletion,projectStudentStream,measureStudentCompletion,enforceStudentOutput,rejectStudentOutput,cancelStudentProviderError} from '../student-ai-output.js';
 import { resolveKnowledgeReferences } from './knowledge.js';
 import { auditAction,identityError,hasPermission } from '../permissions.js';
 import {assertPackageModel,assertPackageState,getPackageEntitlement,packageModelError,entitledCatalog} from '../package-entitlements.js';
@@ -109,7 +112,7 @@ export default async function aiRoutes(app, { db }) {
     return Math.min(n,8192);
   };
   // 课堂上下文：属于机构、进行中、本人加入且仍是本班成员。
-  const checkMeeting = (meetingId, req, reservedMeetingId=null) => {
+  const checkMeeting = (meetingId, req, reservedMeetingId=null, delivery=false) => {
     const m = row(db, 'SELECT * FROM meetings WHERE id = ?', [meetingId]);
     if (!m || Number(m.org_id) !== orgOf(req)) throw new HttpError(404, '课堂不存在', 'not_found');
     if (m.state !== 'live') throw new HttpError(409, '课堂已结束，请使用课后模式继续学习', 'meeting_ended');
@@ -125,17 +128,17 @@ export default async function aiRoutes(app, { db }) {
     if (req.user.role === 'student') {
       if(!row(db,'SELECT 1 AS ok FROM class_members WHERE class_id=? AND user_id=?',[m.class_id,req.user.id]))throw new HttpError(403,'你不在该班级','not_in_class');
       const used = Number(row(db, 'SELECT COUNT(*) AS n FROM usage_records WHERE meeting_id = ? AND user_id = ?', [m.id, req.user.id]).n);
-      if (used+Math.max(0,(pendingMeeting.get(meetingKey(m.id,req.user.id))||0)-(reservedMeetingId===m.id?1:0)) >= Number(m.cap_per_student)) throw new HttpError(429, `本堂课 AI 对话次数已用完（上限 ${m.cap_per_student} 次），请完成作品或举手请老师调整`, 'meeting_cap_reached');
+      if (!delivery&&used+Math.max(0,(pendingMeeting.get(meetingKey(m.id,req.user.id))||0)-(reservedMeetingId===m.id?1:0)) >= Number(m.cap_per_student)) throw new HttpError(429, `本堂课 AI 对话次数已用完（上限 ${m.cap_per_student} 次），请完成作品或举手请老师调整`, 'meeting_cap_reached');
     }
     return m;
   };
-  const contextMeeting=(req,body={},reservedMeetingId=null)=>{
+  const contextMeeting=(req,body={},reservedMeetingId=null,delivery=false)=>{
     const provided=body.meeting_id!==undefined&&body.meeting_id!==null;
     if(provided&&(!Number.isSafeInteger(Number(body.meeting_id))||Number(body.meeting_id)<1))throw new HttpError(400,'课堂编号不正确','invalid_meeting');
     if(req.auth?.scope==='meeting'){
       const id=Number(req.auth.meeting_id);
       if(provided&&Number(body.meeting_id)!==id)throw new HttpError(403,'课堂令牌不允许切换课堂','forbidden');
-      return checkMeeting(id,req,reservedMeetingId);
+      return checkMeeting(id,req,reservedMeetingId,delivery);
     }
     // 老桌面/Hermes 不传 meeting_id，仍须结算已参加的正在进行课堂。
     if(req.user.role==='student'){
@@ -143,9 +146,9 @@ export default async function aiRoutes(app, { db }) {
         JOIN meeting_members mm ON mm.meeting_id=m.id JOIN class_members cm ON cm.class_id=c.id AND cm.user_id=mm.user_id
         WHERE m.org_id=? AND mm.user_id=? AND m.state='live' ORDER BY m.started_at DESC,m.id DESC`,[orgOf(req),req.user.id]);
       if(active.length&&provided&&Number(body.meeting_id)!==active[0].id)throw new HttpError(403,'当前课堂已确定，不能切换计费课堂','forbidden');
-      if(active.length)return checkMeeting(active[0].id,req,reservedMeetingId);
+      if(active.length)return checkMeeting(active[0].id,req,reservedMeetingId,delivery);
     }
-    return provided?checkMeeting(Number(body.meeting_id),req,reservedMeetingId):null;
+    return provided?checkMeeting(Number(body.meeting_id),req,reservedMeetingId,delivery):null;
   };
 
   // URL绑定课堂供 Hermes 工具续轮使用；即使后续请求不带 meeting_id，也不能退回个人计费。
@@ -157,6 +160,16 @@ export default async function aiRoutes(app, { db }) {
     return {...body,meeting_id:id};
   };
 
+  // A completed call is already metered. Recheck actual identity, consent,
+  // live classroom membership and original context without reserving or
+  // consuming another classroom slot before delivering student content.
+  const studentDelivery=(req,body,meeting,{media=false}={})=>{
+    if(!isStudentRequest(req))return;
+    assertStudentAiRequest(db,req,{media});
+    const active=contextMeeting(req,body,meeting?.id??null,true);
+    if((active?.id??null)!==(meeting?.id??null))throw new HttpError(409,'当前课堂已变更，结果不再展示','meeting_changed');
+  };
+  const fixedStudentProviderError=()=> '外部模型服务请求未成功，请稍后重试或联系机构管理员。';
   app.get('/api/org/ai/models', { preHandler: orgAny }, async (req) => {
     orgOf(req);
     const list = rows(db, 'SELECT name, provider, modality, upstream_model, input_price, output_price, price_per_call, currency, enabled, is_default FROM ai_models WHERE enabled = 1 ORDER BY id');
@@ -239,15 +252,29 @@ export default async function aiRoutes(app, { db }) {
           signal: AbortSignal.timeout(120000),
         });
       } catch { throw new HttpError(502, `无法连接 ${rt.label} 上游，请检查服务器网络和 Base URL`, 'upstream_unreachable'); }
-      const rawText = await resp.text();
+      if(isStudentRequest(req)&&!resp.ok){await cancelStudentProviderError(resp);throw new HttpError(resp.status===429?429:502,fixedStudentProviderError(),'upstream_error');}
+      let rawText='';
+      if(isStudentRequest(req)){
+        let readFailure=null;try{rawText=await readStudentResponse(resp);}catch(e){readFailure=e;}
+        if(readFailure){const billed=chargeChatUsage(db,{orgId,userId:req.user.id,meetingId:meeting?.id??null,modelRow,inputTokens:estimatedIn,outputTokens:0,source:rt.provider,detail:{mode:'direct-chat',provider_label:rt.label,upstream_model:rt.upstreamModel}});rejectStudentOutput(db,req,readFailure.safetyReason||'invalid_output',{usageId:billed.usage_id,secret:rt.apiKey,modality:'chat'});}
+      }else rawText=await resp.text();
       if (!resp.ok) throw new HttpError(resp.status === 429 ? 429 : 502, upstreamErrorMessage(resp.status, rawText, rt.apiKey, rt.provider), 'upstream_error');
-      let payload; try { payload = JSON.parse(rawText); } catch { throw new HttpError(502, `${rt.label} 返回了无法解析的响应`, 'upstream_bad_response'); }
+      let payload; try { payload = JSON.parse(rawText); } catch {
+        if(isStudentRequest(req)){const billed=chargeChatUsage(db,{orgId,userId:req.user.id,meetingId:meeting?.id??null,modelRow,inputTokens:estimatedIn,outputTokens:0,source:rt.provider,detail:{mode:'direct-chat',provider_label:rt.label,upstream_model:rt.upstreamModel}});rejectStudentOutput(db,req,'invalid_output',{usageId:billed.usage_id,modality:'chat'});}
+        throw new HttpError(502, `${rt.label} 返回了无法解析的响应`, 'upstream_bad_response');
+      }
       const content = payload?.choices?.[0]?.message?.content || '';
-      const input_tokens = Number(payload?.usage?.prompt_tokens || payload?.usage?.input_tokens) || roughTokens(messagesText);
-      const output_tokens = Number(payload?.usage?.completion_tokens || payload?.usage?.output_tokens) || roughTokens(content);
+      const safeUsage=isStudentRequest(req)?safeStudentUsage(payload?.usage):null;
+      const input_tokens = isStudentRequest(req)?(safeUsage?.prompt_tokens??roughTokens(messagesText)):(Number(payload?.usage?.prompt_tokens || payload?.usage?.input_tokens) || roughTokens(messagesText));
+      const output_tokens = isStudentRequest(req)?(safeUsage?.completion_tokens??roughTokens(typeof content==='string'?content:'')):(Number(payload?.usage?.completion_tokens || payload?.usage?.output_tokens) || roughTokens(content));
       let billed;
       try { billed = chargeChatUsage(db, { orgId, userId: req.user.id, meetingId: meeting?.id ?? null, modelRow, inputTokens: input_tokens, outputTokens: output_tokens, source: rt.provider, detail: { messages: messages.length, real_provider: rt.provider, provider_label: rt.label, model: modelRow.name, upstream_model: rt.upstreamModel } }); }
       catch (e) { if (e?.code === 'insufficient_points' || e?.statusCode === 402) throw new HttpError(402, '机构积分余额不足，无法完成本次 AI 结算，请联系机构管理员充值', 'insufficient_points'); throw e; }
+      if(isStudentRequest(req)){
+        if(!Array.isArray(payload?.choices)||payload.choices.length!==1||typeof content!=='string'||!content.trim()||content.length>200000||payload.choices[0].message?.tool_calls||payload.choices[0].message?.function_call)rejectStudentOutput(db,req,'invalid_output',{usageId:billed.usage_id,modality:'chat'});
+        enforceStudentOutput(db,req,content,{usageId:billed.usage_id,secret:rt.apiKey,modality:'chat'});
+        studentDelivery(req,b,meeting);
+      }
       return { data: { reply: { role: 'assistant', content }, model: modelRow.name, upstream_model: rt.upstreamModel, usage: { input_tokens, output_tokens, points: billed.points }, balance_points: billed.balance_points, meeting: meeting ? { id: meeting.id, cap_per_student: meeting.cap_per_student } : null, real_provider: rt.provider, demo_notice: null } };
       } finally { release(); }
     }
@@ -255,7 +282,9 @@ export default async function aiRoutes(app, { db }) {
     const model = requested === LOCAL_MODEL_ID
       ? { name: LOCAL_MODEL_ID, input_price: 1, output_price: 2 }
       : resolveModel(requested, 'chat');
+    if(isStudentRequest(req)){try{assertStudentContentSafe(messages.map(m=>m.content));}catch(e){if(e.code==='student_content_protected')recordStudentContentEvent(db,req,{stage:'input',reason:e.safetyReason,modality:'demo'});throw e;}}
     const reply = mockChatReply(lastUser.content, { lessonTitle: lesson?.title, meetingTitle: meeting?.title });
+    enforceStudentOutput(db,req,reply,{modality:'demo'});
     const inText = messages.map(m => m.content).join('\n');
     const input_tokens = estimateTokens(inText);
     const output_tokens = estimateTokens(reply);
@@ -269,7 +298,7 @@ export default async function aiRoutes(app, { db }) {
       balance = addPoints(db, orgId, { userId: req.user.id, kind: 'ai_usage', points: -points, note: `AI 对话 · ${model.name}`, refType: 'ai_chat', refId: null });
       insertRow(db, 'usage_records', {
         org_id: orgId, user_id: req.user.id, meeting_id: meeting?.id ?? null, model: model.name, modality: 'chat',
-        input_tokens, output_tokens, points, upstream_cost: 0, source: 'demo', detail: JSON.stringify({ messages: messages.length, reply_preview: reply.slice(0, 80) }), created_at: nowStr,
+        input_tokens, output_tokens, points, upstream_cost: 0, source: 'demo', detail: JSON.stringify({ messages: messages.length }), created_at: nowStr,
       });
     });
     return {
@@ -331,6 +360,7 @@ export default async function aiRoutes(app, { db }) {
       return reply.code(502).send({ error: { message, type: 'provider_unreachable', code: 'upstream_unreachable' } });
     }
     if (!upstream.ok) {
+      if(isStudentRequest(req)){await cancelStudentProviderError(upstream);return reply.code(upstream.status===429?429:502).send({error:{message:fixedStudentProviderError(),type:'provider_error',code:'upstream_error'}});}
       const text = await upstream.text().catch(() => '');
       const status = upstream.status === 429 ? 429 : 502;
       return reply.code(status).send({ error: { message: upstreamErrorMessage(upstream.status, text, rt.apiKey, rt.provider), type: 'provider_error', code: 'upstream_error' } });
@@ -346,6 +376,29 @@ export default async function aiRoutes(app, { db }) {
       } catch (e) { req.log.error({ err: e, org_id: orgId, provider: rt.provider, model: requested }, 'provider proxy usage settlement failed'); return null; }
     };
 
+    if(isStudentRequest(req)){
+      // No response header/body is sent until every delta has been collected,
+      // normalized, checked as assembled text/JSON arguments, settled and
+      // authorized again. This includes SSE requests from local Hermes.
+      let raw='',projection=null,rejected=null;
+      try{raw=await readStudentResponse(upstream);projection=wantsStream?projectStudentStream(raw,body,rt.upstreamModel):projectStudentCompletion(JSON.parse(raw),body,rt.upstreamModel);}
+      catch(e){rejected=e.safetyReason||'invalid_output';}
+      const measured=measureStudentCompletion(raw,wantsStream);
+      const usage=projection?.usage||measured.usage;
+      const inTok=usage?.prompt_tokens??inputHint,outTok=usage?.completion_tokens??Math.max(0,Math.ceil(measured.characters/2));
+      const billed=settle(inTok,outTok,{stream:wantsStream,buffered_review:true,tool_call_chars:projection?.toolArgs.length||0});
+      if(!billed)return reply.code(402).send({error:{message:'本次 AI 结算失败，请联系机构管理员',type:'insufficient_quota',code:'insufficient_points'}});
+      const proof={usageId:billed.usage_id,secret:rt.apiKey,modality:named?'code':'chat'};
+      if(rejected)rejectStudentOutput(db,req,rejected,proof);
+      enforceStudentOutput(db,req,projection.inspect,proof);
+      studentDelivery(req,body,meeting);
+      if(wantsStream){
+        const wire=projection.frames.map(x=>'data: '+JSON.stringify(x)+'\n\n').join('')+'data: [DONE]\n\n';
+        return reply.header('Cache-Control','no-store, no-transform').type('text/event-stream; charset=utf-8').send(wire);
+      }
+      projection.payload.kaka_usage={input_tokens:Math.max(1,Math.round(inTok)),output_tokens:Math.max(0,Math.round(outTok)),points:billed.points,balance_points:billed.balance_points};
+      return reply.header('Cache-Control','no-store').send(projection.payload);
+    }
     if (!wantsStream) {
       const text = await upstream.text();
       let payload; try { payload = JSON.parse(text); } catch { return reply.code(502).send({ error: { message: `${rt.label} 返回了无法解析的响应。`, type: 'provider_bad_response', code: 'upstream_bad_response' } }); }
@@ -448,11 +501,12 @@ export default async function aiRoutes(app, { db }) {
       if(!upstream.ok)throw new HttpError(upstream.status===429?429:502,'图像理解供应商请求失败，请稍后重试或联系管理员','upstream_error');
       let data;
       try{
-        const raw=await upstream.text();if(raw.length>262144)throw new Error('response too large');data=JSON.parse(raw);
+        const raw=isStudentRequest(req)?await readStudentResponse(upstream):await upstream.text();if(!isStudentRequest(req)&&raw.length>262144)throw new Error('response too large');data=JSON.parse(raw);
       }catch{throw new HttpError(502,'图像理解供应商返回无效响应','upstream_bad_response');}
       const content=data?.choices?.[0]?.message?.content;
       const answer=typeof content==='string'?content:(Array.isArray(content)&&content.every(x=>x?.type==='text'&&typeof x.text==='string')?content.map(x=>x.text).join('\n'):'');
-      if(!answer.trim()||answer.length>20000)throw new HttpError(502,'图像理解供应商未返回有效文本','upstream_bad_response');
+      const validAnswer=!!answer.trim()&&answer.length<=20000;
+      if(!validAnswer&&!isStudentRequest(req))throw new HttpError(502,'图像理解供应商未返回有效文本','upstream_bad_response');
       const reported=data?.usage;
       const inputTokens=reported?.prompt_tokens??reported?.input_tokens,outputTokens=reported?.completion_tokens??reported?.output_tokens;
       if(!Number.isSafeInteger(inputTokens)||inputTokens<1||!Number.isSafeInteger(outputTokens)||outputTokens<0)
@@ -461,6 +515,9 @@ export default async function aiRoutes(app, { db }) {
       try{billed=chargeChatUsage(db,{orgId,userId:req.user.id,meetingId:meeting?.id??null,modelRow,inputTokens,outputTokens,source:rt.provider,
         detail:{mode:'vision-analysis',real_provider:rt.provider,provider_label:rt.label,upstream_model:rt.upstreamModel,width:image.width,height:image.height,bytes:image.bytes}});}
       catch(e){if(e?.code==='insufficient_points'||e?.statusCode===402)throw new HttpError(402,'机构积分余额不足，无法完成本次AI结算','insufficient_points');throw e;}
+      if(!validAnswer)rejectStudentOutput(db,req,'invalid_output',{usageId:billed.usage_id,modality:'vision'});
+      enforceStudentOutput(db,req,answer,{usageId:billed.usage_id,secret:rt.apiKey,modality:'vision'});
+      studentDelivery(req,classroomRouteBody(req,b),meeting,{media:true});
       return {data:{text:answer,model:'kaka-vision',upstream_model:rt.upstreamModel,provider:rt.provider,provider_label:rt.label,
         usage:{input_tokens:inputTokens,output_tokens:outputTokens,points:billed.points},balance_points:billed.balance_points,
         meeting:meeting?{id:meeting.id,cap_per_student:meeting.cap_per_student}:null}};
@@ -503,8 +560,10 @@ export default async function aiRoutes(app, { db }) {
       }
       // A revoked identity or ended classroom cannot receive the result or
       // settle a request as a different meeting. Charge only valid text.
-      validateContext();
-      const billed=settleAsr(db,{id,orgId,userId,meetingId,rt,audio,points,revalidate:validateContext});
+      if(!isStudentRequest(req))validateContext();
+      const billed=settleAsr(db,{id,orgId,userId,meetingId,rt,audio,points,revalidate:isStudentRequest(req)?()=>{}:validateContext});
+      enforceStudentOutput(db,req,text,{usageId:billed.usage_id,secret:rt.apiKey,modality:'asr'});
+      studentDelivery(req,scoped,meeting,{media:true});
       return {data:{text,model:ASR_ID,provider:rt.provider,provider_label:rt.providerLabel,upstream_model:rt.upstreamModel,request_id:b.request_id,
         usage:{duration_ms:audio.duration_ms,points},balance_points:billed.balance_points,
         meeting:meeting?{id:meeting.id,cap_per_student:meeting.cap_per_student}:null}};
@@ -555,10 +614,11 @@ export default async function aiRoutes(app, { db }) {
       catch{throw new HttpError(502,'无法连接知识回答模型供应商，请稍后重试','upstream_unreachable');}
       if(!upstream.ok)throw new HttpError(upstream.status===429?429:502,'知识回答供应商请求失败，请稍后重试','upstream_error');
       let payload;
-      try{const raw=await upstream.text();if(raw.length>262144)throw new Error('response too large');payload=JSON.parse(raw);}
+      try{const raw=isStudentRequest(req)?await readStudentResponse(upstream):await upstream.text();if(!isStudentRequest(req)&&raw.length>262144)throw new Error('response too large');payload=JSON.parse(raw);}
       catch{throw new HttpError(502,'知识回答供应商未返回有效文本','upstream_bad_response');}
       const message=payload?.choices?.[0]?.message,reason=payload?.choices?.[0]?.finish_reason;
-      if(message?.tool_calls?.length||message?.function_call||reason==='tool_calls'||reason==='function_call'||typeof message?.content!=='string'||!message.content.trim()||message.content.length>20000)
+      const validAnswer=!(message?.tool_calls?.length||message?.function_call||reason==='tool_calls'||reason==='function_call'||typeof message?.content!=='string'||!message.content.trim()||message.content.length>20000);
+      if(!validAnswer&&!isStudentRequest(req))
         throw new HttpError(502,'知识回答仅接受有效的纯文本响应','upstream_bad_response');
       const usage=payload.usage,inputTokens=usage?.prompt_tokens??usage?.input_tokens,outputTokens=usage?.completion_tokens??usage?.output_tokens;
       if(!Number.isSafeInteger(inputTokens)||inputTokens<1||!Number.isSafeInteger(outputTokens)||outputTokens<0)throw new HttpError(502,'供应商未返回实际用量，未扣除机构积分','upstream_usage_missing');
@@ -566,6 +626,9 @@ export default async function aiRoutes(app, { db }) {
       try{billed=chargeChatUsage(db,{orgId,userId:req.user.id,meetingId:meeting?.id??null,modelRow,inputTokens,outputTokens,source:rt.provider,
         detail:{mode:'knowledge-answer',real_provider:rt.provider,provider_label:rt.label,upstream_model:rt.upstreamModel,reference_count:references.length,doc_ids:[...new Set(references.map(x=>x.doc_id))]}});}
       catch(e){if(e?.code==='insufficient_points'||e?.statusCode===402)throw new HttpError(402,'机构积分余额不足，无法完成本次AI结算','insufficient_points');throw e;}
+      if(!validAnswer)rejectStudentOutput(db,req,'invalid_output',{usageId:billed.usage_id,modality:'knowledge'});
+      enforceStudentOutput(db,req,message.content,{usageId:billed.usage_id,secret:rt.apiKey,modality:'knowledge'});
+      studentDelivery(req,classroomRouteBody(req,b),meeting);
       auditAction(db,req,{action:'knowledge.answer',target_type:'knowledge',org_id:orgId,detail:{model:modelRow.name,reference_count:references.length,doc_ids:[...new Set(references.map(x=>x.doc_id))],usage_id:billed.usage_id}});
       return {data:{text:message.content.split(rt.apiKey).join('[redacted]'),model:modelRow.name,provider:rt.provider,provider_label:rt.label,upstream_model:rt.upstreamModel,references,
         usage:{input_tokens:inputTokens,output_tokens:outputTokens,points:billed.points},balance_points:billed.balance_points,meeting:meeting?{id:meeting.id,cap_per_student:meeting.cap_per_student}:null}};
@@ -597,7 +660,7 @@ export default async function aiRoutes(app, { db }) {
   app.get('/api/org/ai/video-generate/:taskId', { preHandler: orgAny }, async (req) => {
     const orgId = orgOf(req);
     if (!/^\d+$/.test(String(req.params.taskId || ''))) throw new HttpError(400, '视频任务编号不正确', 'invalid_task_id');
-    return { data: await pollVideo(db, { orgId, userId:req.user.id, meetingId:req.auth?.scope==='meeting'?req.auth.meeting_id:null, taskId: Number(req.params.taskId) }) };
+    return { data: await pollVideo(db, { orgId, userId:req.user.id, meetingId:req.auth?.scope==='meeting'?req.auth.meeting_id:null, taskId: Number(req.params.taskId),student:isStudentRequest(req) }) };
   });
 
   app.post('/api/org/ai/audio-generate', { preHandler: orgAny }, async (req) => {

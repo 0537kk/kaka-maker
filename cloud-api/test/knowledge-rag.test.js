@@ -148,9 +148,12 @@ test('independently configured code model answers references while legacy chat r
  globalThis.fetch=async(url,opts)=>{n++;assert.equal(url,endpoint+'/chat/completions');const b=JSON.parse(opts.body);assert.equal(b.model,'fixture-code-chat');assert.equal(b.tools,undefined);assert.equal(b.messages.length,2);
   if(n===1)return Response.json({choices:[{message:{tool_calls:[{type:'function'}]},finish_reason:'tool_calls'}],usage:{prompt_tokens:1000,completion_tokens:500}});
   if(n===2)return Response.json({choices:[{message:{content:'no usage'}}]});
-  return Response.json({choices:[{message:{content:'mock code reference'}}],usage:{prompt_tokens:1000,completion_tokens:500}});
+  return Response.json({choices:[{message:{content:n===4?'synthetic.rag@example.invalid':'mock code reference'}}],usage:{prompt_tokens:1000,completion_tokens:500}});
  };
  await f.call(f.teacher,'POST',answer,body,502);await f.call(f.teacher,'POST',answer,body,502);assert.equal(row(f.db,'SELECT COUNT(*) n FROM usage_records').n,0);
  const r=(await f.call(f.teacher,'POST',answer,body)).data;assert.equal(r.usage.points,13);
  const u=row(f.db,'SELECT * FROM usage_records');assert.deepEqual([u.model,u.modality,u.source,u.points],['kaka-code','code','doubao',13]);
+ const blocked=await f.call(f.student,'POST',answer,body,422);assert.equal(blocked.error.code,'student_output_protected');assert.ok(!JSON.stringify(blocked).includes('synthetic.rag'));
+ const evt=row(f.db,'SELECT * FROM student_content_events');assert.equal(evt.modality,'knowledge');assert.equal(row(f.db,'SELECT points FROM usage_records WHERE id=?',[evt.usage_id]).points,13);
+
 });

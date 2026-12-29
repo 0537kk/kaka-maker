@@ -35,6 +35,7 @@ export function safeReport(v,detail=false,teacher=false){
 }
 export function protectedContentMessage(code,message){
  const s=String(message||'');
+ if(code==='student_output_protected'||/student_output_protected|本次回复未通过学生内容保护检查/.test(s))return '本次回复未通过学生内容保护检查，原始内容未展示。可以换一个安全的学习问题；需要帮助请找可信任的成年人。已实际发生的服务用量按原规则结算。';
  if(code!=='student_content_protected'&&!/student_content_protected|这段请求可能包含个人联系方式|这段请求可能涉及伤害方法|请求文本过长，暂无法安全核对/.test(s))return null;
  if(/伤害方法/.test(s))return '这段请求可能涉及伤害方法，暂不能发送。如果你或身边的人可能有危险，请先找可信任的成年人，紧急时联系当地应急服务。';
  if(/文本过长/.test(s))return '请求文本过长，暂无法安全核对；请缩短后再次确认发送。';

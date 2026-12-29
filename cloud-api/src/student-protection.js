@@ -3,6 +3,7 @@
 import {row,rows,run,tx,insertRow} from './db.js';
 import {HttpError} from './crud.js';
 import {assertStudentContentSafe} from './student-content-safety.js';
+import {recordStudentContentEvent} from './student-content-events.js';
 import {auditAction,identityError,hasPermission} from './permissions.js';
 import {verifyGuardianOrgAdmin,guardianStudentLabel} from './guardian-accounts.js';
 
@@ -158,5 +159,5 @@ export function assertStudentAiRequest(db,req,{media=false,text,hermesBody}={}){
  // Both independent permissions and current tenant/role are checked against
  // one SQLite snapshot. Do not hold the transaction across external I/O.
  if(db.isTransaction)return verify();
- db.exec('BEGIN');try{verify();db.exec('COMMIT');}catch(e){db.exec('ROLLBACK');throw e;}
+ db.exec('BEGIN');try{verify();db.exec('COMMIT');}catch(e){db.exec('ROLLBACK');if(e.code==='student_content_protected')recordStudentContentEvent(db,req,{stage:'input',reason:e.safetyReason});throw e;}
 }

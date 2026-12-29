@@ -176,3 +176,11 @@ test('student vision needs independent media and external consent before provide
  const privacy=await f.call(f.peer,'POST',URL,{...req,question:'请将图片发送到 learner@example.invalid'},422);assert.equal(privacy.error.code,'student_content_protected');assert.equal(f.requests.length,0);assert.equal(row(f.db,'SELECT COUNT(*) n FROM usage_records').n,0);
  await f.call(f.peer,'POST',URL,req);assert.equal(f.requests.length,1);
 });
+
+test('student vision description is reviewed before exposure and valid actual usage retained when rejected',async t=>{
+ const f=await fixture(t);await f.bind();const privateText='synthetic.vision@example.invalid';
+ globalThis.fetch=async()=>Response.json({choices:[{message:{content:privateText}}],usage:{prompt_tokens:1000,completion_tokens:500}});
+ const e=await f.call(f.peer,'POST',URL,f.request(),422);assert.equal(e.error.code,'student_output_protected');assert.ok(!JSON.stringify(e).includes(privateText));
+ const u=row(f.db,'SELECT * FROM usage_records');assert.equal(u.modality,'vision');assert.ok(u.points>0);
+ const event=row(f.db,'SELECT * FROM student_content_events');assert.equal(event.modality,'vision');assert.equal(event.usage_id,u.id);assert.ok(!JSON.stringify(event).includes(privateText));
+});

@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const DATA_DIR = process.env.KAKA_DATA_DIR || path.resolve(__dirname, '..', 'data');
 export const CLOUD_DIR = path.join(DATA_DIR, 'cloud');
-export const CURRENT_SCHEMA_VERSION = 22;
+export const CURRENT_SCHEMA_VERSION = 23;
 
 export function openDb(dbPath = process.env.KAKA_DB || path.join(DATA_DIR, 'kaka.sqlite')) {
   fs.mkdirSync(path.dirname(dbPath), { recursive: true });
@@ -306,6 +306,17 @@ function migrateRbac(db) {
     if(version<22){
       if(Number(db.prepare('SELECT COUNT(*) n FROM account_batch_receipts').get().n)>0)throw new Error('批量账号迁移发现未核对的历史请求凭证');
       db.exec('PRAGMA user_version = 22');
+    }
+    if(version<23){
+      if(Number(db.prepare('SELECT COUNT(*) n FROM student_content_events').get().n)>0)throw new Error('学生内容安全迁移发现未核对的历史记录');
+      // Remove only the known raw preview/prompt/upstream object keys from
+      // provably same-tenant current student usage records. Preserve all
+      // accounting, refund and submission proof keys exactly; never guess.
+      db.exec(`UPDATE usage_records SET detail=json_remove(detail,'$.prompt','$.reply_preview','$.upstream_usage')
+       WHERE CASE WHEN json_valid(detail) THEN json_type(detail)='object' ELSE 0 END
+       AND EXISTS(SELECT 1 FROM users u WHERE u.id=usage_records.user_id AND u.org_id=usage_records.org_id AND u.role='student')
+       AND CASE WHEN json_valid(detail) THEN (json_type(detail,'$.prompt') IS NOT NULL OR json_type(detail,'$.reply_preview') IS NOT NULL OR json_type(detail,'$.upstream_usage') IS NOT NULL) ELSE 0 END`);
+      db.exec('PRAGMA user_version = 23');
     }
     db.exec('COMMIT');
   } catch (err) {

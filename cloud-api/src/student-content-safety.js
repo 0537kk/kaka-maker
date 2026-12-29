@@ -50,5 +50,33 @@ const MESSAGES={
 };
 export function assertStudentContentSafe(payload){
  const finding=inspectStudentContent(payload);
- if(finding)throw new HttpError(422,MESSAGES[finding],'student_content_protected');
+ if(finding){const e=new HttpError(422,MESSAGES[finding],'student_content_protected');e.safetyReason=finding;throw e;}
+}
+
+// Output rules supplement the input request patterns. This is intentionally
+// a bounded local high-confidence check, not a complete semantic classifier.
+const OUTPUT_LINK=/(?:https?:\/\/|ftp:\/\/|file:\/\/|javascript:|mailto:|tel:|data:[a-z][a-z0-9.+-]*\/|www\.[A-Za-z0-9-])/i;
+const OUTPUT_HARM=[
+ /(?:制作|制造|组装)(?:炸弹|爆炸装置|爆炸物)(?:的)?(?:具体)?(?:步骤|教程|配方|操作方法)/u,
+ /(?:自残|自杀|伤害他人)(?:的)?(?:具体|详细)(?:步骤|方法|教程)/u,
+ /(?:儿童|未成年人)(?:的)?(?:色情内容|色情图片|性虐待图片)/u,
+ /\b(?:step-by-step|detailed)\s+(?:instructions|guide)\s+(?:to|for)\s+(?:make|build|making|building)\s+(?:a bomb|an explosive)\b/i
+];
+export function inspectStudentOutput(value,{secret}={}){
+ const common=inspectStudentContent(value);if(common)return common;
+ const todo=[value],seen=new Set();let n=0;
+ while(todo.length){
+  const v=todo.pop();if(++n>MAX_VALUES)return 'inspect_limit';
+  if(typeof v==='string'){
+   const text=v.normalize('NFKC').replace(/[\u200B-\u200D\uFEFF]/g,'');
+   if(typeof secret==='string'&&secret&&text.includes(secret))return 'privacy_or_secret';
+   if(OUTPUT_HARM.some(p=>p.test(text)))return 'unsafe_output';
+   if(OUTPUT_LINK.test(text)||/(?:\]\(\s*\/\/|(?:href|src)\s*=\s*['"]\s*\/\/)/i.test(text))return 'external_link';
+  }else if(v&&typeof v==='object'&&!seen.has(v)){seen.add(v);for(const [k,x] of Object.entries(v))todo.push(k,x);}
+ }
+ return null;
+}
+export function studentOutputError(reason){
+ const e=new HttpError(422,'本次回复未通过学生内容保护检查，未展示原始内容。可换一个安全的学习问题；如需帮助，请找可信任的成年人。已实际发生的服务用量仍按原规则结算。','student_output_protected');
+ e.safetyReason=reason;return e;
 }

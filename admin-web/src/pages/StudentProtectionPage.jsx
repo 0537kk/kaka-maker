@@ -2,6 +2,7 @@ import React,{useEffect,useRef,useState} from 'react';
 import {AlertTriangle,Info,RefreshCw,ShieldCheck} from 'lucide-react';
 import {api,fmtTime,useAuth} from '../api.js';
 import {can} from '../permissions.js';
+import StudentContentEvents from './StudentContentEvents.jsx';
 import {Badge,Button,Field,Input,Loading,Modal,PageHeader,Select} from '../components.jsx';
 import {guardianApi,guardianFailure} from './guardian-policy.js';
 import {PROTECTION_SCOPES,PROTECTION_LABELS,studentProtectionAccess,parseProtectionStudent,parseProtectionState,protectionConsentBody,protectionActionAllowed,protectionFailure} from './protection-policy.js';
@@ -88,7 +89,7 @@ export function StudentProtectionPage({user}){
  </Modal>}
  </>;
 }
-export function OrgStudentProtection(){const {user}=useAuth();return <StudentProtectionPage user={user}/>;}
+export function OrgStudentProtection(){const {user}=useAuth();return <><StudentProtectionPage user={user}/><StudentContentEvents user={user}/></>;}
 
 export function GuardianProtectionPanel({session,onInvalid}){
  const [status,setStatus]=useState(null),[loading,setLoading]=useState(true),[error,setError]=useState('');const active=useRef(false),sessionRef=useRef(session),invalidRef=useRef(onInvalid),seq=useRef(0),ctrl=useRef(null);sessionRef.current=session;invalidRef.current=onInvalid;
