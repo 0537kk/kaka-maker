@@ -727,7 +727,10 @@ export default async function orgRoutes(app, { db }) {
   app.get('/api/org/permission-audit-logs',{preHandler:guard(db,['org_admin'],['audit.read'])},staffWrap(async req=>{
     const orgId=requireOrg(req), q=req.query||{};
     const page=Math.max(1,Math.trunc(Number(q.page))||1), size=Math.min(200,Math.max(1,Math.trunc(Number(q.page_size))||50));
-    const where=['org_id=?'], p=[orgId];
+    // Internal contract drafts remain platform-private, including audit IDs,
+    // hashes, timestamps, archive events and counts. Only explicitly shared
+    // version actions are visible to the institution's audit reader.
+    const where=['org_id=?',"(target_type IS NOT 'org_contract' OR action IN ('contract.share_review','contract.confirm_for_offline_review','contract.request_changes','contract.offline_record'))"], p=[orgId];
     if(q.action){where.push('action=?');p.push(String(q.action));}
     if(q.user_id){where.push('user_id=?');p.push(Number(q.user_id));}
     const base=' FROM permission_audit_logs WHERE '+where.join(' AND ');

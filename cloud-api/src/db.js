@@ -61,7 +61,7 @@ function migrateRbac(db) {
   db.exec('BEGIN IMMEDIATE');
   try {
     const version = Number(db.prepare('PRAGMA user_version').get().user_version);
-    if (version > 11) throw new Error('数据库版本超出当前服务端支持范围');
+    if (version > 12) throw new Error('数据库版本超出当前服务端支持范围');
     db.exec(fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8'));
     if (version === 0) {
       const columns = new Set(db.prepare('PRAGMA table_info(handoffs)').all().map(c => c.name));
@@ -187,6 +187,14 @@ function migrateRbac(db) {
         if(Number(db.prepare("SELECT COUNT(*) AS n FROM "+t).get().n)>0)throw new Error('发票迁移发现未验证历史记录，请先人工核对备份：'+t);
       }
       db.exec('PRAGMA user_version = 11');
+    }
+    if(version<12){
+      // Pre-v12 operational dates are not verified signed contract evidence.
+      // Do not synthesize a contract or retroactively infer any sharing/review.
+      for(const t of ['org_contracts','org_contract_versions','org_contract_reviews','org_contract_offline_records']){
+        if(Number(db.prepare("SELECT COUNT(*) AS n FROM "+t).get().n)>0)throw new Error('合同迁移发现未验证历史记录，请先人工核对备份：'+t);
+      }
+      db.exec('PRAGMA user_version = 12');
     }
     db.exec('COMMIT');
   } catch (err) {

@@ -314,3 +314,78 @@ CREATE TABLE IF NOT EXISTS invoice_evidence (
  sha256 TEXT NOT NULL UNIQUE, size_bytes INTEGER NOT NULL CHECK(size_bytes>0 AND size_bytes<=5242880),
  pdf_blob BLOB NOT NULL, created_by INTEGER NOT NULL, created_at TEXT NOT NULL, UNIQUE(invoice_id,kind)
 );
+
+-- v12 internal contract archive: immutable version/review/external evidence.
+-- No signature, dispatch, operational entitlement or accounting side effects.
+CREATE TABLE IF NOT EXISTS org_contracts (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,org_id INTEGER NOT NULL, request_digest TEXT NOT NULL,
+ created_by INTEGER NOT NULL, status TEXT NOT NULL CHECK(status IN ('draft','awaiting_org_review','review_confirmed','changes_requested','offline_recorded','archived')),
+ current_version_id INTEGER,shared_version_id INTEGER,confirmed_version_id INTEGER,
+ revision INTEGER NOT NULL DEFAULT 1 CHECK(revision>=1),
+ shared_revision INTEGER,shared_updated_at TEXT,created_at TEXT NOT NULL,updated_at TEXT NOT NULL,
+ archived_from TEXT,archived_by INTEGER,archived_at TEXT,archive_reason TEXT, UNIQUE(org_id,request_digest)
+);
+CREATE INDEX IF NOT EXISTS idx_org_contracts_scope ON org_contracts(org_id,status,id);
+CREATE TABLE IF NOT EXISTS org_contract_versions (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,contract_id INTEGER NOT NULL,org_id INTEGER NOT NULL,
+ number INTEGER NOT NULL CHECK(number>=1),title TEXT NOT NULL,party_a TEXT NOT NULL,party_b TEXT NOT NULL,
+ start_date TEXT NOT NULL,end_date TEXT NOT NULL,amount_fen INTEGER CHECK(amount_fen IS NULL OR (amount_fen>=0 AND amount_fen<=1000000000000)),
+ terms TEXT NOT NULL,content_hash TEXT NOT NULL,created_by INTEGER NOT NULL,created_at TEXT NOT NULL,
+ shared_by INTEGER,shared_at TEXT,share_revision INTEGER,
+ UNIQUE(contract_id,number)
+);
+CREATE INDEX IF NOT EXISTS idx_contract_versions ON org_contract_versions(contract_id,org_id,number);
+CREATE TABLE IF NOT EXISTS org_contract_reviews (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,contract_id INTEGER NOT NULL,org_id INTEGER NOT NULL,version_id INTEGER NOT NULL UNIQUE,
+ content_hash TEXT NOT NULL,reviewed_by INTEGER NOT NULL,decision TEXT NOT NULL CHECK(decision IN ('confirm_for_offline_review','request_changes')),
+ reason TEXT NOT NULL DEFAULT '',reviewed_at TEXT NOT NULL,review_revision INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_contract_reviews ON org_contract_reviews(contract_id,org_id,version_id);
+CREATE TABLE IF NOT EXISTS org_contract_offline_records (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,contract_id INTEGER NOT NULL UNIQUE,org_id INTEGER NOT NULL,version_id INTEGER NOT NULL UNIQUE,
+ review_id INTEGER NOT NULL UNIQUE,content_hash TEXT NOT NULL,actual_contract_no TEXT NOT NULL COLLATE NOCASE UNIQUE,
+ signed_at TEXT NOT NULL,recorded_by INTEGER NOT NULL,recorded_at TEXT NOT NULL,sha256 TEXT NOT NULL UNIQUE,
+ size_bytes INTEGER NOT NULL CHECK(size_bytes>0 AND size_bytes<=5242880),pdf_blob BLOB NOT NULL CHECK(typeof(pdf_blob)='blob' AND length(pdf_blob)=size_bytes)
+);
+-- Retain legal/administrative history. Only initial share metadata can be
+-- added once to an existing immutable version. All mutations go through the
+-- explicitly authorized CAS state machine; no generic CRUD for these tables.
+CREATE TRIGGER IF NOT EXISTS contract_version_immutable BEFORE UPDATE ON org_contract_versions
+WHEN NEW.id IS NOT OLD.id OR NEW.contract_id IS NOT OLD.contract_id OR NEW.org_id IS NOT OLD.org_id
+ OR NEW.number IS NOT OLD.number OR NEW.title IS NOT OLD.title OR NEW.party_a IS NOT OLD.party_a OR NEW.party_b IS NOT OLD.party_b
+ OR NEW.start_date IS NOT OLD.start_date OR NEW.end_date IS NOT OLD.end_date OR NEW.amount_fen IS NOT OLD.amount_fen
+ OR NEW.terms IS NOT OLD.terms OR NEW.content_hash IS NOT OLD.content_hash OR NEW.created_at IS NOT OLD.created_at OR NEW.created_by IS NOT OLD.created_by
+ OR OLD.shared_at IS NOT NULL OR OLD.shared_by IS NOT NULL OR OLD.share_revision IS NOT NULL
+ OR NEW.shared_at IS NULL OR NEW.shared_by IS NULL OR NEW.share_revision IS NULL
+BEGIN SELECT RAISE(ABORT,'immutable contract version'); END;
+CREATE TRIGGER IF NOT EXISTS contract_version_no_delete BEFORE DELETE ON org_contract_versions
+BEGIN SELECT RAISE(ABORT,'contract version retained'); END;
+CREATE TRIGGER IF NOT EXISTS contract_review_immutable BEFORE UPDATE ON org_contract_reviews
+BEGIN SELECT RAISE(ABORT,'immutable contract review'); END;
+CREATE TRIGGER IF NOT EXISTS contract_review_no_delete BEFORE DELETE ON org_contract_reviews
+BEGIN SELECT RAISE(ABORT,'contract review retained'); END;
+CREATE TRIGGER IF NOT EXISTS contract_record_immutable BEFORE UPDATE ON org_contract_offline_records
+BEGIN SELECT RAISE(ABORT,'immutable external contract record'); END;
+CREATE TRIGGER IF NOT EXISTS contract_record_no_delete BEFORE DELETE ON org_contract_offline_records
+BEGIN SELECT RAISE(ABORT,'external contract record retained'); END;
+CREATE TRIGGER IF NOT EXISTS contract_identity_immutable BEFORE UPDATE ON org_contracts
+WHEN NEW.id IS NOT OLD.id OR NEW.org_id IS NOT OLD.org_id OR NEW.request_digest IS NOT OLD.request_digest OR NEW.created_by IS NOT OLD.created_by OR NEW.created_at IS NOT OLD.created_at
+BEGIN SELECT RAISE(ABORT,'immutable contract ownership'); END;
+CREATE TRIGGER IF NOT EXISTS contract_no_delete BEFORE DELETE ON org_contracts
+BEGIN SELECT RAISE(ABORT,'contract retained'); END;
+
+-- A direct SQLite maintenance INSERT OR REPLACE must not bypass immutable
+-- tables via its implicit delete (delete triggers need recursive_triggers).
+-- Guard every primary/unique key locally; do not change global trigger policy.
+CREATE TRIGGER IF NOT EXISTS contract_no_replace BEFORE INSERT ON org_contracts
+WHEN EXISTS(SELECT 1 FROM org_contracts WHERE id=NEW.id OR (org_id=NEW.org_id AND request_digest=NEW.request_digest))
+BEGIN SELECT RAISE(ABORT,'contract history conflict'); END;
+CREATE TRIGGER IF NOT EXISTS contract_version_no_replace BEFORE INSERT ON org_contract_versions
+WHEN EXISTS(SELECT 1 FROM org_contract_versions WHERE id=NEW.id OR (contract_id=NEW.contract_id AND number=NEW.number))
+BEGIN SELECT RAISE(ABORT,'contract history conflict'); END;
+CREATE TRIGGER IF NOT EXISTS contract_review_no_replace BEFORE INSERT ON org_contract_reviews
+WHEN EXISTS(SELECT 1 FROM org_contract_reviews WHERE id=NEW.id OR version_id=NEW.version_id)
+BEGIN SELECT RAISE(ABORT,'contract history conflict'); END;
+CREATE TRIGGER IF NOT EXISTS contract_record_no_replace BEFORE INSERT ON org_contract_offline_records
+WHEN EXISTS(SELECT 1 FROM org_contract_offline_records WHERE id=NEW.id OR contract_id=NEW.contract_id OR version_id=NEW.version_id OR review_id=NEW.review_id OR actual_contract_no=NEW.actual_contract_no COLLATE NOCASE OR sha256=NEW.sha256)
+BEGIN SELECT RAISE(ABORT,'contract history conflict'); END;

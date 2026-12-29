@@ -29,7 +29,7 @@ export function SuperDashboard() {
   const u = d.users || {}; const p = d.points || {};
   const roleRows = [{ key: 'platform_admin', label: '平台管理员', color: '#6c5ce7' }, { key: 'org_admin', label: '机构管理员', color: '#2f7cf6' }, { key: 'teacher', label: '老师', color: '#16a36a' }, { key: 'student', label: '学员', color: '#ff8a4c' }];
   const quick = [
-    { to: '/admin/orgs', label: '机构管理', desc: '入驻机构、席位与合同', icon: Building2, color: '#6c5ce7', bg: '#f0edff' },
+    { to: '/admin/orgs', label: '机构管理', desc: '入驻机构、席位与运营服务期限', icon: Building2, color: '#6c5ce7', bg: '#f0edff' },
     { to: '/admin/plaza', label: '课程广场审核', desc: `${d.plaza_pending || 0} 门课程待审核`, icon: Sparkles, color: '#e8508f', bg: '#fff0f6' },
     { to: '/admin/hackathon', label: '黑客松审核', desc: `${d.hackathon_pending || 0} 件作品待评审`, icon: Trophy, color: '#d97706', bg: '#fff7e8' },
     { to: '/admin/works', label: '作品库', desc: `${d.works || 0} 件已发布作品`, icon: FolderKanban, color: '#2f7cf6', bg: '#edf5ff' },
@@ -135,8 +135,8 @@ export function SuperOrgs() {
     { key: 'seats_teacher', label: '教师席位数', type: 'number' },
     { key: 'seats_student', label: '学员席位数', type: 'number' },
     { key: 'balance_points', label: '初始积分余额', type: 'number', createOnly: true, hint:'仅创建时发放，记录积分流水。档案编辑不能调整余额。' },
-    { key: 'contract_start', label: '合同开始日期', placeholder: 'YYYY-MM-DD' },
-    { key: 'contract_end', label: '合同结束日期', placeholder: 'YYYY-MM-DD' },
+    { key: 'contract_start', label: '运营服务开始日期（不表示签署）', placeholder: 'YYYY-MM-DD' },
+    { key: 'contract_end', label: '运营服务结束日期（不表示签署）', placeholder: 'YYYY-MM-DD' },
     { key: 'address', label: '详细地址', span: 2 },
     { key: 'notes', label: '备注', type: 'textarea', rows: 2 },
     { key: 'admin_name', label: '机构管理员姓名', placeholder: '仅新建时生效，可留空' },
@@ -169,7 +169,7 @@ export function SuperOrgs() {
         { key: 'seats', title: '席位（教师 / 学员）', render: (r) => <span className="small">教师 {fmtNum(r.seats_teacher)}<span className="muted"> / </span>学员 {fmtNum(r.seats_student)}</span> },
         { key: 'balance_points', title: '积分余额', align: 'right', render: (r) => <b className="mono">{fmtNum(r.balance_points)}</b> },
         { key: 'status', title: '合作状态', render: (r) => <Badge tone={r.status === 'active' ? 'green' : r.status === 'suspended' ? 'amber' : 'gray'} dot>{statusLabel[r.status] || r.status}</Badge> },
-        { key: 'contract', title: '合同期', render: (r) => <span className="small muted">{r.contract_start || '—'} ~<br />{r.contract_end || '—'}</span> },
+        { key: 'contract', title: '运营服务期限（不表示签署）', render: (r) => <span className="small muted">{r.contract_start || '—'} ~<br />{r.contract_end || '—'}</span> },
       ]}
       rowActions={(r) => <Link to={`/admin/orgs/${r.id}`} className="btn ghost sm" style={{ textDecoration: 'none' }}><Eye size={13} />详情</Link>}
     />
@@ -200,7 +200,7 @@ export function SuperOrgDetail() {
   const kindLabel = { initial_grant: '初始发放', package_grant: '套餐发放', admin_recharge: '管理员充值', recharge: '在线充值', recharge_refund: '充值退款', ai_usage: 'AI 用量扣减', hackathon_reward: '黑客松奖励', adjust: '余额调整', refund: '退款', recharge_bonus: '充值赠送', student_activate: '学员开通', booster: '加油包', manual_adjust: '人工调整', deduct: '扣减', grant: '发放' };
   const info = [
     ['机构编码', org.code || '—'], ['合作套餐', planLabel[org.plan] || org.plan || '—'], ['联系人', org.contact || '—'], ['联系电话', org.phone || '—'],
-    ['所在区域', org.region || '—'], ['详细地址', org.address || '—'], ['合同期限', `${org.contract_start || '—'} ~ ${org.contract_end || '—'}`], ['创建时间', fmtTime(org.created_at)],
+    ['所在区域', org.region || '—'], ['详细地址', org.address || '—'], ['运营服务期限（不表示签署）', `${org.contract_start || '—'} ~ ${org.contract_end || '—'}`], ['创建时间', fmtTime(org.created_at)],
   ];
   const adminRows = admins.data || [];
   return (
