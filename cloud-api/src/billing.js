@@ -1,6 +1,7 @@
 // 计费领域服务：模拟支付回调（幂等）、学员开通、套餐发放
 import { row, run, tx, now, addPoints, parseJson } from './db.js';
 import { HttpError } from './crud.js';
+import { assertAccountSeatChange } from './seat-entitlements.js';
 
 export { payRechargeOrder } from './payment-orders.js';
 
@@ -24,6 +25,9 @@ export function activateStudentOrder(db, orderId, {withinTransaction=false}={}) 
     if(student.status==='deleted') throw new HttpError(409,'已删除账号不能开通','invalid_state');
     if (o.package_id != null && (!pkg || Number(pkg.org_id)!==Number(o.org_id))) throw new HttpError(400,'套餐归属不符','invalid_package');
     validateOrderScope(db,o.org_id,parseJson(o.scope_json,{}));
+    // The existing order update leaves disabled accounts disabled, otherwise sets active.
+    // Check the actual resulting status in this transaction, including legacy invalid status.
+    assertAccountSeatChange(db,student,{...student,status:student.status==='disabled'?'disabled':'active'});
     const months = Math.max(1, Number(o.months) || 1);
     const expire = new Date();
     expire.setMonth(expire.getMonth() + months);

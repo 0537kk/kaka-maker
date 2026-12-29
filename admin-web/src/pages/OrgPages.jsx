@@ -1,3 +1,4 @@
+import {seatUsage,serviceWindowView,institutionOperationError,isSeatConflict} from './institution-entitlements.js';
 import {brand,brandText} from '../brand.js';
 import {OrgGuardianNotices} from './GuardianNoticePage.jsx';
 import { canAccessRoute, can } from '../permissions.js';
@@ -57,6 +58,7 @@ export function OrgHome() {
   if (home.loading && !home.data) return <Loading text="正在加载机构工作台…" />;
   if (home.error && !home.data) return <EmptyState icon={AlertTriangle} title="加载失败" desc={home.error.message} action={<Button onClick={() => home.reload().catch(() => {})}>重试</Button>} />;
   const d = home.data || {}; const org = d.org || {}; const c = d.counts || {};
+  const teacherSeat=seatUsage(d.entitlements,'teacher'),studentSeat=seatUsage(d.entitlements,'student'),service=serviceWindowView(d.entitlements||{});
   const live = meetings.data || [];
   const ledger = usage.data?.ledger || [];
   const hour = new Date().getHours();
@@ -90,8 +92,8 @@ export function OrgHome() {
       </div>
 
       <div className="grid g4 mb16">
-        <StatCard label="在职老师" value={fmtNum(c.teachers)} icon={GraduationCap} tone="blue" hint={`席位上限 ${org.seats_teacher ?? '—'}`} onClick={canAccessRoute(user,'/org/accounts')?()=>nav('/org/accounts'):undefined} />
-        <StatCard label="在读学员" value={fmtNum(c.students)} icon={Users} tone="purple" hint={`席位上限 ${org.seats_student ?? '—'}`} onClick={canAccessRoute(user,'/org/accounts')?()=>nav('/org/accounts'):undefined} />
+        <StatCard label="已启用教师（占用席位）" value={teacherSeat.known?fmtNum(teacherSeat.value):'—'} icon={GraduationCap} tone={teacherSeat.over?'amber':'blue'} hint={teacherSeat.hint} onClick={canAccessRoute(user,'/org/accounts')?()=>nav('/org/accounts'):undefined} />
+        <StatCard label="已启用学员（占用席位）" value={studentSeat.known?fmtNum(studentSeat.value):'—'} icon={Users} tone={studentSeat.over?'amber':'purple'} hint={studentSeat.hint} onClick={canAccessRoute(user,'/org/accounts')?()=>nav('/org/accounts'):undefined} />
         <StatCard label="进行中的班级" value={fmtNum(c.classes)} icon={BookOpen} tone="green" hint="活跃班级" onClick={canAccessRoute(user,'/org/classes')?()=>nav('/org/classes'):undefined} />
         <StatCard label="本校课包" value={fmtNum(c.courses)} icon={FolderKanban} tone="orange" hint="含草稿与已发布" onClick={canAccessRoute(user,'/org/courses')?()=>nav('/org/courses'):undefined} />
       </div>
@@ -182,7 +184,7 @@ export function OrgHome() {
             <div className="kv-grid">
               <div className="kv"><label>机构名称</label><div>{org.name}</div></div>
               <div className="kv"><label>所属地区</label><div>{org.region || '未设置'}</div></div>
-              <div className="kv"><label>席位</label><div>老师 {org.seats_teacher ?? '—'} · 学员 {org.seats_student ?? '—'}</div></div>
+              <div className="kv"><label>运营服务期限</label><div><Badge tone={service.tone}>{service.label}</Badge><p className="small muted">{service.period}</p></div></div>
               <div className="kv"><label>机构状态</label><div><StatusBadge status={org.status} label={STATUS_LABEL[org.status] || org.status} /></div></div>
             </div>
           </div>
@@ -219,6 +221,9 @@ export function OrgAccounts() {
     return true;
   });
   const counts = { student: home.data?.counts?.students, teacher: home.data?.counts?.teachers };
+  const entitlements=home.data?.entitlements,teacherSeat=seatUsage(entitlements,'teacher'),studentSeat=seatUsage(entitlements,'student');
+  const refreshSeat=()=>home.reload(true).catch(()=>{});
+  const seatFailure=e=>{if(isSeatConflict(e))void refreshSeat();return institutionOperationError(e);};
 
   const openAdd = () => {
     setErr('');
@@ -246,8 +251,8 @@ export function OrgAccounts() {
         await api(`/org/accounts/${modal.row.id}`, { method: 'PUT', body: payload });
       }
       toast.success(modal.mode === 'add' ? '账号已创建' : '账号信息已保存');
-      setModal(null); await list.reload(); home.reload().catch(() => {});
-    } catch (e) { setErr(e.message); } finally { setSaving(false); }
+      setModal(null); await list.reload(); void refreshSeat();
+    } catch (e) { setErr(seatFailure(e)); } finally { setSaving(false); }
   };
   const toggleStatus = async (row) => {
     const next = row.status === 'active' ? 'disabled' : 'active';
@@ -255,17 +260,17 @@ export function OrgAccounts() {
       const ok = await confirm({ title: '停用账号', danger: true, okText: '停用', message: `停用「${row.name}」后，该账号将立即无法登录（已登录的会话也会失效）。确定继续吗？` });
       if (!ok) return;
     }
-    try { await api(`/org/accounts/${row.id}`, { method: 'PUT', body: { status: next } }); toast.success(next === 'disabled' ? '账号已停用' : '账号已启用'); await list.reload(); }
-    catch (e) { toast.error(e); }
+    try { await api(`/org/accounts/${row.id}`, { method: 'PUT', body: { status: next } }); toast.success(next === 'disabled' ? '账号已停用' : '账号已启用'); await list.reload(); void refreshSeat(); }
+    catch (e) { toast.error(seatFailure(e)); }
   };
   const softDelete = async (row) => {
     const ok = await confirm({ title: '删除账号', danger: true, okText: '移入回收站', message: `将「${row.name}」移入回收站后，该账号将无法登录，可稍后在回收站恢复。` });
     if (!ok) return;
-    try { await api(`/org/accounts/${row.id}`, { method: 'DELETE' }); toast.success('已移入回收站'); await list.reload(); home.reload().catch(() => {}); }
-    catch (e) { toast.error(e); }
+    try { await api(`/org/accounts/${row.id}`, { method: 'DELETE' }); toast.success('已移入回收站'); await list.reload(); void refreshSeat(); }
+    catch (e) { toast.error(seatFailure(e)); }
   };
   const restore = async (row) => {
-    try { await api(`/org/accounts/${row.id}/restore`, { method: 'POST' }); toast.success('账号已恢复'); await list.reload(); home.reload().catch(() => {}); } catch (e) { toast.error(e); }
+    try { await api(`/org/accounts/${row.id}/restore`, { method: 'POST' }); toast.success('账号已恢复'); await list.reload(); void refreshSeat(); } catch (e) { toast.error(seatFailure(e)); }
   };
   const openAct = (row) => {
     setActErr(''); const first = pkgList.find((p) => Number(p.id) === Number(row.package_id)) || pkgList[0];
@@ -283,8 +288,8 @@ export function OrgAccounts() {
     try {
       const r = await api(`/org/accounts/${act.row.id}/activate`, { method: 'POST', body: { package_id: Number(actForm.package_id), months: Number(actForm.months), amount: Number(actForm.amount), note: actForm.note } });
       toast.success(`已为「${act.row.name}」开通，发放 ${fmtNum(r.data?.granted_points || 0)} 积分`);
-      setAct(null); await list.reload(); home.reload().catch(() => {});
-    } catch (e) { setActErr(e.message); } finally { setSaving(false); }
+      setAct(null); await list.reload(); void refreshSeat();
+    } catch (e) { setActErr(seatFailure(e)); } finally { setSaving(false); }
   };
   const cols = [
     { key: 'name', title: '账号', render: (r) => <div className="row"><Avatar name={r.name} tone={`c${(Number(r.id) % 5) + 1}`} /><div><b>{r.name}</b><div className="small muted mono">{r.phone}</div></div></div> },
@@ -307,21 +312,22 @@ export function OrgAccounts() {
   ];
   return (
     <>
-      <PageHeader title="账号管理" icon={Users} sub="管理本机构的老师与学员账号：新增账号、调整套餐、开通或续期，停用的账号会立即失去登录态，删除的账号进入回收站可恢复。"
+      <PageHeader title="账号管理" icon={Users} sub="管理本机构老师与学员。正常启用的账号占用席位，停用会立即释放席位并失去登录态；恢复、启用或新增须由服务器实时核验。"
         actions={<Button icon={Plus} onClick={openAdd}>新增{pkgList.length || tab === 'teacher' ? '' : ''}账号</Button>} />
       <div className="grid g4 mb16">
-        <StatCard label="在职老师" value={fmtNum(counts.teacher ?? '—')} icon={GraduationCap} tone="blue" hint={`剩余老师席位 ${Math.max(0, (home.data?.org?.seats_teacher || 0) - (counts.teacher || 0))}`} />
-        <StatCard label="在读学员" value={fmtNum(counts.student ?? '—')} icon={Users} tone="purple" hint={`剩余学员席位 ${Math.max(0, (home.data?.org?.seats_student || 0) - (counts.student || 0))}`} />
+        <StatCard label="已启用教师（占用席位）" value={teacherSeat.known?fmtNum(teacherSeat.value):'—'} icon={GraduationCap} tone={teacherSeat.over?'amber':'blue'} hint={teacherSeat.hint} />
+        <StatCard label="已启用学员（占用席位）" value={studentSeat.known?fmtNum(studentSeat.value):'—'} icon={Users} tone={studentSeat.over?'amber':'purple'} hint={studentSeat.hint} />
         <StatCard label="积分套餐" value={fmtNum(pkgList.length)} icon={PackageOpen} tone="green" hint="用于学员开通与续期" />
         <StatCard label="机构积分余额" value={fmtNum(home.data?.org?.balance_points)} icon={Wallet} tone="orange" hint="套餐发放将从机构余额扣除" />
       </div>
+      {(teacherSeat.over||studentSeat.over||teacherSeat.zero||studentSeat.zero)&&<div className="notice warn mb12" role="status"><AlertTriangle size={15}/><span>存在零席位、旧超额或待修复容量。既有账号不会自动停用；新增、恢复和启用由服务端实时检查。请联系平台核对席位。</span></div>}
       <div className="card pad-0">
         <div style={{ padding: '14px 16px 12px' }} className="row wrap between">
           <Tabs value={tab} onChange={(k) => { setTab(k); setPkgFilter(''); }} tabs={[{ key: 'student', label: '学员', count: counts.student }, { key: 'teacher', label: '老师', count: counts.teacher }, { key: 'trash', label: '回收站' }]} />
           <div className="row wrap">
             <SearchBox value={q} onChange={setQ} placeholder="搜索姓名或手机号…" />
             {tab !== 'trash' ? <Select value={pkgFilter} onChange={(e) => setPkgFilter(e.target.value)} placeholder="全部套餐" options={pkgList.map((p) => ({ value: String(p.id), label: p.name }))} style={{ width: 'auto', minWidth: 140 }} /> : null}
-            <button type="button" className="icon-btn" title="刷新" onClick={() => list.reload().catch(() => {})}><RefreshCw size={15} /></button>
+            <button type="button" className="icon-btn" title="刷新" onClick={() => {list.reload().catch(()=>{});void refreshSeat();}}><RefreshCw size={15} /></button>
           </div>
         </div>
         <DataTable columns={cols} rows={rows} loading={list.loading} emptyText="还没有账号" emptyDesc={tab === 'trash' ? '回收站是空的，删除的账号会出现在这里。' : '点击右上角「新增账号」为老师或学员开通账号。'} />

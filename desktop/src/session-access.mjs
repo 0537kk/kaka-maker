@@ -2,7 +2,7 @@ import {studentProtectionView} from './student-protection.mjs';
 import {safetyAccess} from './safety-reports.mjs';
 
 const ORG_ROLES=new Set(['org_admin','teacher','student']);
-const IDENTITY_ERRORS=new Set(['session_revoked','token_expired','unauthorized','account_disabled','org_disabled','invalid_identity','no_org']);
+const IDENTITY_ERRORS=new Set(['session_revoked','token_expired','unauthorized','account_disabled','org_disabled','invalid_identity','no_org','org_service_not_started','org_service_expired','org_service_window_invalid']);
 function capabilitiesOf(reply){
   const a=Array.isArray(reply?.capabilities)?reply.capabilities.filter(x=>typeof x==='string'):null;
   const b=Array.isArray(reply?.user?.capabilities)?reply.user.capabilities.filter(x=>typeof x==='string'):null;

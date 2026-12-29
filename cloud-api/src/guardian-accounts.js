@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import {row,rows,run,tx,insertRow} from './db.js';
 import {HttpError} from './crud.js';
 import {auditAction,identityError} from './permissions.js';
+import {orgServiceError} from './org-service-window.js';
 import {guardianConfig,generateGuardianToken,guardianTokenDigest,generateGuardianLoginId,normalizeGuardianLoginId,validGuardianPassword,hashGuardianPassword,verifyGuardianPassword,parseGuardianAuthorization,guardianRateKey} from './guardian-security.js';
 
 const SCOPE='learning_summary',INVITE_MS=24*60*60*1000,SESSION_MS=8*60*60*1000,DAY_MS=86400000,WINDOW_MS=15*60*1000,PERIOD_DAYS=90,MAX_LINKS=5,MAX_SESSIONS=5;
@@ -30,7 +31,10 @@ function verifyOrgAdmin(db,req){
  return a;
 }
 function student(db,orgId,id){
- return row(db,"SELECT u.id,u.name,u.org_id FROM users u JOIN orgs o ON o.id=u.org_id WHERE u.id=? AND u.org_id=? AND u.role='student' AND u.status='active' AND o.status='active'",[id,orgId]);
+ const child=row(db,"SELECT u.id,u.name,u.org_id,o.contract_start,o.contract_end FROM users u JOIN orgs o ON o.id=u.org_id WHERE u.id=? AND u.org_id=? AND u.role='student' AND u.status='active' AND o.status='active'",[id,orgId]);
+ // Independent guardian invitation/session proof must re-check the current
+ // operational service window without introducing an account-enumerating error.
+ return child&&!orgServiceError(child)?{id:child.id,name:child.name,org_id:child.org_id}:null;
 }
 function label(s){return String(s?.name||'学生').replace(/[\p{Cc}\p{Cf}\p{Cs}]/gu,'').trim().slice(0,120)||'学生';}
 const link=(db,id)=>row(db,'SELECT * FROM guardian_links WHERE id=?',[id]);
@@ -225,7 +229,11 @@ export function createGuardianManager(db){
      SUM(g.status='pending' AND g.invite_expires_ms>? AND u.id IS NOT NULL AND o.id IS NOT NULL) pending_count,
      SUM(g.status='active' AND u.id IS NOT NULL AND o.id IS NOT NULL) active_count,
      SUM(g.status='pending' AND g.invite_expires_ms<=?) expired_count,
-     SUM(g.status='revoked') revoked_count `+from+' GROUP BY g.org_id ORDER BY g.org_id LIMIT ? OFFSET ?',[now,now,...args,size,(page-1)*size]);
+     SUM(g.status='revoked') revoked_count `+from+' GROUP BY g.org_id ORDER BY g.org_id LIMIT ? OFFSET ?',[now,now,...args,size,(page-1)*size])
+     .map(item=>{
+      const org=row(db,'SELECT contract_start,contract_end FROM orgs WHERE id=?',[item.org_id]);
+      return orgServiceError(org,now)?{...item,pending_count:0,active_count:0}:item;
+     });
     return {data,total:row(db,'SELECT COUNT(DISTINCT g.org_id) n'+from,args).n,page,page_size:size};
    });
   }

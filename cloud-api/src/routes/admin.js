@@ -7,6 +7,8 @@ import { publicProviderConfig, saveProviderConfig, saveModelBinding, testProvide
 
 import {publicAsrConfig,saveAsrConfig} from '../asr-service.js';
 import {publicSmsStatus} from '../sms-service.js';
+import { validateOrgServiceWindow, orgServiceError } from '../org-service-window.js';
+import { assertAccountSeatChange, validateSeatCapacityChanges, orgEntitlements } from '../seat-entitlements.js';
 
 export default async function adminRoutes(app, { db }) {
   const admin = guard(db, ['platform_admin'], 'platform.manage');
@@ -60,7 +62,12 @@ export default async function adminRoutes(app, { db }) {
         return {...data,balance_points:0};
       },
       validate(data, req, existing) {
-        if (Object.hasOwn(req.body || {},'balance_points')) {
+        const raw=req.body || {};
+        validateSeatCapacityChanges(db,raw,data,existing);
+        const start=Object.hasOwn(raw,'contract_start')?raw.contract_start:existing?.contract_start;
+        const end=Object.hasOwn(raw,'contract_end')?raw.contract_end:existing?.contract_end;
+        Object.assign(data,validateOrgServiceWindow(start,end));
+        if (Object.hasOwn(raw,'balance_points')) {
           if (existing) throw new HttpError(400,'机构可用积分由积分流水管理，不能通过编辑档案覆盖','balance_read_only');
           const initial=req.body.balance_points;
           if (!Number.isSafeInteger(initial)||initial<0) throw new HttpError(400,'初始积分必须为非负安全整数','invalid_initial_balance');
@@ -92,8 +99,27 @@ export default async function adminRoutes(app, { db }) {
         auditAction(db,req,{action:'org.create',target_type:'org',target_id:org.id,org_id:org.id});
       },
       afterUpdate(updated,req,previous) {
-        if (updated.status!==previous.status) run(db,'UPDATE users SET token_version=token_version+1 WHERE org_id=?',[updated.id]);
-        auditAction(db,req,{action:'org.update',target_type:'org',target_id:updated.id,org_id:updated.id,detail:{previous_status:previous.status,status:updated.status}});
+        const serviceWindowChanged=updated.contract_start!==previous.contract_start||updated.contract_end!==previous.contract_end;
+        const capacityChanged=updated.seats_teacher!==previous.seats_teacher||updated.seats_student!==previous.seats_student;
+        if (updated.status!==previous.status || serviceWindowChanged) run(db,'UPDATE users SET token_version=COALESCE(token_version,0)+1 WHERE org_id=?',[updated.id]);
+        let guardianSessionsRevoked=0,publicLinksRetired=0;
+        if(serviceWindowChanged) {
+          const at=Date.now();
+          // Guardian authentication is independent of JWT/user token_version.
+          // Preserve links and account histories, revoke only established sessions.
+          guardianSessionsRevoked=Number(run(db,`UPDATE guardian_sessions SET revoked_ms=MAX(issued_ms,?)
+            WHERE revoked_ms IS NULL AND link_id IN (SELECT id FROM guardian_links WHERE org_id=?)`,[at,updated.id]).changes);
+          // If the service was not available, renewing it must not make an old
+          // anonymous bearer link accessible again. Keep the approved evidence
+          // and exact issuance history, invalidate the previous published share.
+          // Normal active-to-active extensions do not retire public cards.
+          if(previous.status!=='active' || updated.status!=='active' || orgServiceError(previous,at) || orgServiceError(updated,at)) {
+            publicLinksRetired=Number(run(db,`UPDATE public_work_shares SET status='revoked',token_digest=NULL,revoked_at=?,revoked_by=?,
+              revocation_reason='机构合同服务期限已变更，历史公开链接不自动恢复',revision=revision+1
+              WHERE org_id=? AND status='approved' AND token_digest IS NOT NULL`,[new Date(at).toISOString(),req.user.id,updated.id]).changes);
+          }
+        }
+        auditAction(db,req,{action:'org.update',target_type:'org',target_id:updated.id,org_id:updated.id,detail:{previous_status:previous.status,status:updated.status,service_window_changed:serviceWindowChanged,seat_capacity_changed:capacityChanged,guardian_sessions_revoked:guardianSessionsRevoked,public_links_retired:publicLinksRetired}});
       },
       afterDelete(org,req) {
         run(db,'UPDATE users SET token_version=token_version+1 WHERE org_id=?',[org.id]);
@@ -124,6 +150,7 @@ export default async function adminRoutes(app, { db }) {
     return {
       data: {
         org,
+        entitlements:orgEntitlements(db,org),
         stats: {
           teachers: n("SELECT COUNT(*) AS n FROM users WHERE org_id = ? AND role = 'teacher' AND status NOT IN ('deleted')"),
           students: n("SELECT COUNT(*) AS n FROM users WHERE org_id = ? AND role = 'student' AND status NOT IN ('deleted')"),
@@ -150,6 +177,7 @@ export default async function adminRoutes(app, { db }) {
         data.status=data.status??'active'; data.org_id=data.org_id??null;
         if (data.org_id!=null) data.org_id=Number(data.org_id);
         validateAccount(data);
+        assertAccountSeatChange(db,null,data);
         data.password_hash=passwordHash(b.password); data.created_at=now();
         if (data.status==='deleted') data.deleted_at=now();
         return data;
@@ -175,6 +203,7 @@ export default async function adminRoutes(app, { db }) {
             throw new HttpError(409,'账号存在机构业务记录，不能直接跨机构迁移','linked_account');
           }
         }
+        assertAccountSeatChange(db,existing,next);
         if (req.body?.password!==undefined) data.password_hash=passwordHash(req.body.password);
         if (data.password_hash!==undefined || changedOrg || changedRole || next.status!==existing.status || next.phone!==existing.phone) data.token_version=Number(existing.token_version||0)+1;
         if (next.status==='deleted' && existing.status!=='deleted') data.deleted_at=now();

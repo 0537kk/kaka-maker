@@ -16,7 +16,7 @@ const pdf=fixturePdf(),file=path.join(dir,'fixture-contract.pdf');fs.writeFileSy
 let app,db,browser;
 try{
  const {openDb,insertRow,row}=await import('../cloud-api/src/db.js'),{hashPassword,signToken}=await import('../cloud-api/src/auth.js'),{buildApp}=await import('../cloud-api/src/app.js');
- db=openDb(process.env.KAKA_DB);const org=insertRow(db,'orgs',{name:'Synthetic contract school',code:'CON-UI',balance_points:50,contract_start:'2025-01-01',contract_end:'2025-12-31'}),foreign=insertRow(db,'orgs',{name:'Other synthetic school',code:'CON-OTHER'});
+ db=openDb(process.env.KAKA_DB);const org=insertRow(db,'orgs',{name:'Synthetic contract school',code:'CON-UI',balance_points:50,contract_start:'2025-01-01',contract_end:null}),foreign=insertRow(db,'orgs',{name:'Other synthetic school',code:'CON-OTHER'});
  const account=(phone,role,org_id)=>{const id=insertRow(db,'users',{name:'Synthetic '+role,phone,role,org_id,status:'active',password_hash:hashPassword(crypto.randomBytes(16).toString('hex'))});return {id,token:signToken(row(db,'SELECT * FROM users WHERE id=?',[id]))};};
  const manager=account('13999840401','org_admin',org),other=account('13999840402','org_admin',foreign),platform=account('13999840403','platform_admin',null),teacher=account('13999840404','teacher',org);
  app=await buildApp({db,cloudDir:path.join(dir,'cloud')});const base=await app.listen({port:0,host:'127.0.0.1'});
@@ -62,6 +62,6 @@ try{
  const recorded=await detail(platform);assert.equal(recorded.status,'offline_recorded');assert.equal(recorded.current_version.id,second.current_version.id);
  const attached=await app.inject({method:'GET',url:'/api/org/contracts/'+id+'/evidence',headers:{authorization:'Bearer '+manager.token}});assert.equal(attached.statusCode,200);assert.equal(attached.headers['content-disposition'],'attachment; filename="contract-record.pdf"');assert.deepEqual(attached.rawPayload,pdf);
  const foreignEvidence=await app.inject({method:'GET',url:'/api/org/contracts/'+id+'/evidence',headers:{authorization:'Bearer '+other.token}});assert.equal(foreignEvidence.statusCode,404);
- assert.deepEqual({...row(db,'SELECT balance_points,contract_start,contract_end FROM orgs WHERE id=?',[org])},{balance_points:50,contract_start:'2025-01-01',contract_end:'2025-12-31'});assert.deepEqual(errors,[]);
+ assert.deepEqual({...row(db,'SELECT balance_points,contract_start,contract_end FROM orgs WHERE id=?',[org])},{balance_points:50,contract_start:'2025-01-01',contract_end:null});assert.deepEqual(errors,[]);
  console.log('PASS external synthetic signed-file registration, exact private bytes, original organization operating configuration unchanged (3/3)');
 }finally{await browser?.close();await app?.close();db?.close();fs.rmSync(dir,{recursive:true,force:true});}

@@ -1,6 +1,7 @@
 // Fixed four-role server policy; roles never imply row ownership. Callers must enforce their data scope separately.
 import { row, run, now } from './db.js';
 import { HttpError } from './crud.js';
+import { orgServiceError } from './org-service-window.js';
 
 const own = ['class.read','meeting.read','usage.read','course.read','work.read','work.manage','ai.use','assignment.read','knowledge.search','teaching_tools.use','public_share.manage'];
 const teaching = ['class.manage','meeting.manage','course.prepare','work.review','training.read','material.read','report.read'];
@@ -34,9 +35,9 @@ export function identityError(db, user) {
     return null;
   }
   if (!Number.isSafeInteger(Number(user.org_id)) || Number(user.org_id) <= 0) return { code:'no_org',message:'账号未归属有效机构' };
-  const org=row(db,'SELECT id,status FROM orgs WHERE id=?',[user.org_id]);
+  const org=row(db,'SELECT id,status,contract_start,contract_end FROM orgs WHERE id=?',[user.org_id]);
   if (!org || org.status !== 'active') return { code:'org_disabled',message:'机构已停用或不存在，请联系平台管理员' };
-  return null;
+  return orgServiceError(org);
 }
 
 const sensitive = /pass(word|wd)?|secret|token|code|key|credential|authorization|cookie|phone|api.?key/i;

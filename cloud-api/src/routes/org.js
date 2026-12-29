@@ -5,6 +5,7 @@ import { guard, hashPassword, publicUser } from '../auth.js';
 import { HttpError, registerCrud } from '../crud.js';
 import { auditAction } from '../permissions.js';
 import { activateStudentOrder, validateOrderScope } from '../billing.js';
+import { assertAccountSeatChange, orgEntitlements } from '../seat-entitlements.js';
 
 const COURSE_KINDS = ['web', 'game', 'python', 'cpp', 'arduino', 'microbit', 'image', 'video', 'audio', 'doc'];
 
@@ -67,6 +68,7 @@ export default async function orgRoutes(app, { db }) {
         data.password_hash = hashPassword(String(b.password || '123456'));
         data.role = b.role; data.status = b.status && b.status !== 'deleted' ? b.status : 'active'; data.created_at = now();
         data.org_id = Number(req.user.org_id);
+        assertAccountSeatChange(db,null,data);
         return data;
       },
       beforeUpdate(data, req, existing) {
@@ -79,6 +81,7 @@ export default async function orgRoutes(app, { db }) {
           if (row(db, 'SELECT id FROM users WHERE phone = ? AND id <> ?', [data.phone, existing.id])) throw new HttpError(409, '该手机号已存在', 'phone_taken');
         }
         checkAccountPackage(req,data.package_id); validAccountStatus(data.status); checkRoleChange(existing,data.role);
+        assertAccountSeatChange(db,existing,{...existing,...data});
         if (b.password) data.password_hash = hashPassword(String(b.password));
         if (b.password || ['role','phone','status','valid_until'].some(k => data[k] !== undefined && data[k] !== existing[k])) data.token_version = Number(existing.token_version || 0) + 1;
         if (data.status === 'active') data.deleted_at = null;
@@ -98,12 +101,17 @@ export default async function orgRoutes(app, { db }) {
   // 回收站恢复
   app.post('/api/org/accounts/:id/restore', { preHandler: guard(db,['org_admin'],'account.manage') }, staffWrap(async (req) => {
     const uid = req.params.id;
-    const u = row(db, 'SELECT * FROM users WHERE id = ? AND org_id = ?', [uid, req.user.org_id]);
-    if (!u) throw new HttpError(404, '账号不存在', 'not_found');
-    accountTarget(req,u);
-    if (u.status !== 'deleted') throw new HttpError(409, '账号不在回收站', 'not_deleted');
-    tx(db,()=>{run(db, "UPDATE users SET status = 'active', deleted_at = NULL, token_version=token_version+1 WHERE id = ?", [uid]); audit(req,'account.restore','user',u.id);});
-    return { data: publicUser(row(db, 'SELECT * FROM users WHERE id = ?', [uid])) };
+    const restored=tx(db,()=>{
+      const u=row(db,'SELECT * FROM users WHERE id=? AND org_id=?',[uid,req.user.org_id]);
+      if(!u) throw new HttpError(404,'账号不存在','not_found');
+      accountTarget(req,u);
+      if(u.status!=='deleted') throw new HttpError(409,'账号不在回收站','not_deleted');
+      assertAccountSeatChange(db,u,{...u,status:'active'});
+      run(db,"UPDATE users SET status='active',deleted_at=NULL,token_version=COALESCE(token_version,0)+1 WHERE id=?",[uid]);
+      audit(req,'account.restore','user',u.id);
+      return publicUser(row(db,'SELECT * FROM users WHERE id=?',[uid]));
+    });
+    return {data:restored};
   }));
 
   // 开通 / 续期（老师或学员）
@@ -746,7 +754,7 @@ export default async function orgRoutes(app, { db }) {
   app.get('/api/org/home', { preHandler: orgAny }, anyWrap(async (req) => {
     const orgId = requireOrg(req); const role = req.user.role; const uid=req.user.id;
     const isAdmin=role==='org_admin', isTeacher=role==='teacher';
-    const org = row(db, isAdmin ? 'SELECT id,name,code,status,plan,balance_points,seats_teacher,seats_student,region,contract_end FROM orgs WHERE id=?' : 'SELECT id,name,code,status FROM orgs WHERE id=?',[orgId]);
+    const org = row(db, isAdmin ? 'SELECT id,name,code,status,plan,balance_points,seats_teacher,seats_student,region,contract_start,contract_end FROM orgs WHERE id=?' : 'SELECT id,name,code,status FROM orgs WHERE id=?',[orgId]);
     const classWhere="c.org_id=? AND c.status='active'"+(isAdmin?'':isTeacher?' AND c.teacher_id=?':' AND EXISTS(SELECT 1 FROM class_members cm WHERE cm.class_id=c.id AND cm.user_id=?)');
     const classParams=[orgId,...(isAdmin?[]:[uid])];
     const workWhere="w.org_id=?"+(isAdmin?'':isTeacher?' AND '+ownClassWork():' AND w.user_id=?');
@@ -775,6 +783,6 @@ export default async function orgRoutes(app, { db }) {
     }
     const usage=row(db,'SELECT COUNT(*) AS calls,COALESCE(SUM(points),0) AS points FROM usage_records WHERE org_id=?'+(isAdmin?'':' AND user_id=?'),[orgId,...(isAdmin?[]:[uid])]);
     const inbox_unread=Number(row(db,'SELECT COUNT(*) n FROM inbox_messages WHERE org_id=? AND read_at IS NULL'+(isAdmin?'':' AND user_id=?'),[orgId,...(isAdmin?[]:[uid])]).n);
-    return {data:{org,counts,mine,usage,inbox_unread,kinds:COURSE_KINDS}};
+    return {data:{org,counts,mine,usage,inbox_unread,kinds:COURSE_KINDS,...(isAdmin?{entitlements:orgEntitlements(db,org)}:{})}};
   }));
 }

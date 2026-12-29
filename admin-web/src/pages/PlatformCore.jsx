@@ -1,11 +1,12 @@
+import {SERVICE_DATE_HINT,SEAT_HINT,changedServiceWindow,changedSeatCapacity,capacityLabel,seatUsage,serviceWindowView,institutionOperationError,isSeatConflict} from './institution-entitlements.js';
 import {brand,brandText} from '../brand.js';
 import { canAccessRoute } from '../permissions.js';
 // 平台管理端 · 总览 / 机构 / 用户 / 平台管理员（原创）
-import React, { useMemo, useState } from 'react';
+import React, { useEffect,useMemo,useRef,useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   LayoutDashboard, Building2, Users, GraduationCap, BookOpen, FolderKanban, Sparkles, Trophy, Activity, Wallet,
-  ArrowRight, ArrowUpRight, CircleDollarSign, TrendingUp, ShieldCheck, Clock, CheckCircle2, XCircle, LogIn, Layers,
+  ArrowRight, ArrowUpRight, CircleDollarSign, TrendingUp, ShieldCheck, Clock, CheckCircle2, XCircle, LogIn, Layers, Info,
   RefreshCw, Smartphone, Receipt, UserCog, Star, Zap, BarChart3, AlertTriangle, UserPlus, Pencil, KeyRound, Plus,
   Search, ChevronLeft, Save, UserRound, Phone, MapPin, LockKeyhole, Power, X, Check, Ban, RotateCcw, Coins,
   CalendarDays, BadgeCheck, Crown, Server, Gauge, Eye, UserX, Network, Presentation, Inbox, Megaphone, Store,
@@ -133,11 +134,11 @@ export function SuperOrgs() {
     { key: 'region', label: '所在区域', placeholder: '例如：浙江·杭州' },
     { key: 'plan', label: '合作套餐', type: 'select', options: [{ value: 'standard', label: '标准版' }, { value: 'flagship', label: '旗舰版' }, { value: 'trial', label: '试用版' }] },
     { key: 'status', label: '合作状态', type: 'select', options: [{ value: 'active', label: '合作中' }, { value: 'suspended', label: '已暂停' }, { value: 'closed', label: '已终止' }] },
-    { key: 'seats_teacher', label: '教师席位数', type: 'number' },
-    { key: 'seats_student', label: '学员席位数', type: 'number' },
+    { key: 'seats_teacher', label: '教师席位数', type: 'number', hint:SEAT_HINT },
+    { key: 'seats_student', label: '学员席位数', type: 'number', hint:SEAT_HINT },
     { key: 'balance_points', label: '初始积分余额', type: 'number', createOnly: true, hint:'仅创建时发放，记录积分流水。档案编辑不能调整余额。' },
-    { key: 'contract_start', label: '运营服务开始日期（不表示签署）', placeholder: 'YYYY-MM-DD' },
-    { key: 'contract_end', label: '运营服务结束日期（不表示签署）', placeholder: 'YYYY-MM-DD' },
+    { key: 'contract_start', label: '运营服务开始日期（不表示签署）', placeholder: 'YYYY-MM-DD',hint:SERVICE_DATE_HINT },
+    { key: 'contract_end', label: '运营服务结束日期（不表示签署）', placeholder: 'YYYY-MM-DD',hint:SERVICE_DATE_HINT },
     { key: 'address', label: '详细地址', span: 2 },
     { key: 'notes', label: '备注', type: 'textarea', rows: 2 },
     { key: 'admin_name', label: '机构管理员姓名', placeholder: '仅新建时生效，可留空' },
@@ -148,15 +149,14 @@ export function SuperOrgs() {
     const out = {
       name: String(form.name || '').trim(), code: form.code || '', contact: form.contact || '', phone: form.phone || '', region: form.region || '',
       address: form.address || '', status: form.status || 'active', plan: form.plan || 'standard', notes: form.notes || '',
-      contract_start: form.contract_start || null, contract_end: form.contract_end || null,
-      seats_teacher: num(form.seats_teacher) ?? 0, seats_student: num(form.seats_student) ?? 0,
+      ...changedServiceWindow(form,editing),...changedSeatCapacity(form,editing),
     };
     if (!editing) { out.balance_points = num(form.balance_points) ?? 0; out.admin_name = form.admin_name || ''; out.admin_phone = String(form.admin_phone || '').trim(); out.admin_password = form.admin_password || ''; }
     return out;
   };
   return (
     <CrudPage
-      title="机构管理" sub="维护平台上的合作机构及其套餐、席位、服务期限。积分余额由台账管理，档案编辑不会改写。新建机构时可同时开通首个机构管理员账号，进入机构详情还能查看积分台账并追加管理员。" icon={Building2}
+      title="机构管理" sub="维护平台上的合作机构及其套餐、席位、服务期限。积分余额由台账管理，档案编辑不会改写。新建机构时可同时开通首个机构管理员账号。席位 0 表示无席位；运营日期按北京时间（含结束日）。进入机构详情核对实时用量、续期或恢复服务。" icon={Building2}
       endpoint="/admin/orgs" itemLabel="机构" fields={fields} toPayload={toPayload}
       defaultValues={{ plan: 'standard', status: 'active', seats_teacher: 5, seats_student: 100, balance_points: 0 }}
       filterFields={[{ key: 'status', label: '状态', options: [{ value: 'active', label: '合作中' }, { value: 'suspended', label: '已暂停' }, { value: 'closed', label: '已终止' }] }, { key: 'plan', label: '套餐', options: [{ value: 'standard', label: '标准版' }, { value: 'flagship', label: '旗舰版' }, { value: 'trial', label: '试用版' }] }]}
@@ -167,10 +167,10 @@ export function SuperOrgs() {
         { key: 'contact', title: '联系人 / 电话', render: (r) => <div><div>{r.contact || '—'}</div><div className="small muted">{r.phone || '—'}</div></div> },
         { key: 'region', title: '区域', render: (r) => r.region || <span className="muted">—</span> },
         { key: 'plan', title: '套餐', render: (r) => <Badge tone={planTone[r.plan] || 'gray'}>{planLabel[r.plan] || r.plan || '—'}</Badge> },
-        { key: 'seats', title: '席位（教师 / 学员）', render: (r) => <span className="small">教师 {fmtNum(r.seats_teacher)}<span className="muted"> / </span>学员 {fmtNum(r.seats_student)}</span> },
+        { key: 'seats', title: '席位（教师 / 学员）', render: (r) => <span className="small">教师 {capacityLabel(r.seats_teacher)}<span className="muted"> / </span>学员 {capacityLabel(r.seats_student)}<br/><span className="muted">实际用量见详情</span></span> },
         { key: 'balance_points', title: '积分余额', align: 'right', render: (r) => <b className="mono">{fmtNum(r.balance_points)}</b> },
         { key: 'status', title: '合作状态', render: (r) => <Badge tone={r.status === 'active' ? 'green' : r.status === 'suspended' ? 'amber' : 'gray'} dot>{statusLabel[r.status] || r.status}</Badge> },
-        { key: 'contract', title: '运营服务期限（不表示签署）', render: (r) => <span className="small muted">{r.contract_start || '—'} ~<br />{r.contract_end || '—'}</span> },
+        { key: 'contract', title: '运营服务期限（不表示签署）', render: (r) => <span className="small muted">{serviceWindowView(r).period}</span> },
       ]}
       rowActions={(r) => <Link to={`/admin/orgs/${r.id}`} className="btn ghost sm" style={{ textDecoration: 'none' }}><Eye size={13} />详情</Link>}
     />
@@ -182,7 +182,31 @@ export function SuperOrgDetail() {
   const s = useAsync(() => api(`/admin/orgs/${id}/summary`), [id]);
   const admins = useAsync(() => api(`/admin/users?role=org_admin&org_id=${id}&page_size=100`), [id]);
   const [open, setOpen] = useState(false); const [form, setForm] = useState({ name: '', phone: '', password: '' }); const [err, setErr] = useState(''); const [saving, setSaving] = useState(false);
+  const [serviceOpen,setServiceOpen]=useState(false),[serviceForm,setServiceForm]=useState({}),[serviceError,setServiceError]=useState(''),[serviceSaving,setServiceSaving]=useState(false),[serviceTarget,setServiceTarget]=useState(null);
+
   const d = s.data; const org = d?.org; const stats = d?.stats || {}; const ledger = d?.ledger || [];
+  const entitlements=d?.entitlements,teacherSeat=seatUsage(entitlements,'teacher'),studentSeat=seatUsage(entitlements,'student');
+  const service=serviceWindowView(entitlements||org||{});
+  const currentServiceRoute=useRef(String(id));currentServiceRoute.current=String(id);
+  useEffect(()=>{setServiceOpen(false);setServiceTarget(null);setServiceError('');setServiceSaving(false);},[id]);
+  const openService=()=>{
+    if(!org||String(org.id)!==String(id))return;setServiceError('');setServiceTarget({...org});
+    setServiceForm({status:org.status,contract_start:org.contract_start??'',contract_end:org.contract_end??'',seats_teacher:String(org.seats_teacher??''),seats_student:String(org.seats_student??'')});setServiceOpen(true);
+  };
+  const saveService=async()=>{
+    if(serviceSaving||!org||!serviceTarget)return;setServiceError('');
+    if(String(serviceTarget.id)!==String(id)||String(org.id)!==String(id)){setServiceError('机构已切换，请关闭并重新打开当前机构的运营设置。');return;}
+    const targetId=String(serviceTarget.id);
+    try{
+      if(!['active','suspended','closed'].includes(serviceForm.status))throw Error('请选择合作状态。');
+      const payload={...changedServiceWindow(serviceForm,serviceTarget),...changedSeatCapacity(serviceForm,serviceTarget),...(serviceForm.status!==serviceTarget.status?{status:serviceForm.status}:{})};
+      if(!Object.keys(payload).length){setServiceOpen(false);return;}
+      setServiceSaving(true);await api(`/admin/orgs/${serviceTarget.id}`,{method:'PUT',body:payload});
+      if(currentServiceRoute.current!==targetId)return;toast.success('运营服务期限与席位已保存');setServiceOpen(false);await s.reload(true).catch(()=>{});
+    }catch(e){if(currentServiceRoute.current===targetId){setServiceError(institutionOperationError(e));if(isSeatConflict(e))s.reload(true).catch(()=>{});}}
+    finally{if(currentServiceRoute.current===targetId)setServiceSaving(false);}
+  };
+
   const openModal = () => { setForm({ name: '', phone: '', password: '' }); setErr(''); setOpen(true); };
   const saveAdmin = async () => {
     setErr('');
@@ -201,16 +225,16 @@ export function SuperOrgDetail() {
   const kindLabel = { initial_grant: '初始发放', package_grant: '套餐发放', admin_recharge: '管理员充值', recharge: '在线充值', recharge_refund: '充值退款', ai_usage: 'AI 用量扣减', hackathon_reward: '黑客松奖励', adjust: '余额调整', refund: '退款', recharge_bonus: '充值赠送', student_activate: '学员开通', booster: '加油包', manual_adjust: '人工调整', deduct: '扣减', grant: '发放' };
   const info = [
     ['机构编码', org.code || '—'], ['合作套餐', planLabel[org.plan] || org.plan || '—'], ['联系人', org.contact || '—'], ['联系电话', org.phone || '—'],
-    ['所在区域', org.region || '—'], ['详细地址', org.address || '—'], ['运营服务期限（不表示签署）', `${org.contract_start || '—'} ~ ${org.contract_end || '—'}`], ['创建时间', fmtTime(org.created_at)],
+    ['所在区域', org.region || '—'], ['详细地址', org.address || '—'], ['运营服务期限（不表示签署）', service.period], ['创建时间', fmtTime(org.created_at)],
   ];
   const adminRows = admins.data || [];
   return (
     <>
       <PageHeader title={org.name} sub={org.notes || '机构档案、账号规模、积分台账与管理员账号。'} icon={Building2}
-        actions={<><Button variant="outline" icon={ArrowLeft} onClick={() => nav('/admin/orgs')}>返回列表</Button><Button variant="outline" icon={RefreshCw} onClick={() => { s.reload(true).catch(() => {}); admins.reload(true).catch(() => {}); }}>刷新</Button><Button icon={UserPlus} onClick={openModal}>添加机构管理员</Button></>} />
+        actions={<><Button variant="outline" icon={ArrowLeft} onClick={() => nav('/admin/orgs')}>返回列表</Button><Button variant="outline" icon={RefreshCw} onClick={() => { s.reload(true).catch(() => {}); admins.reload(true).catch(() => {}); }}>刷新</Button><Button variant="outline" icon={CalendarDays} onClick={openService}>编辑服务期限与席位</Button><Button icon={UserPlus} onClick={openModal}>添加机构管理员</Button></>} />
       <div className="card mb16" style={{ padding: 20 }}>
         <div className="row wrap between" style={{ gap: 10, marginBottom: 14 }}>
-          <div className="row wrap" style={{ gap: 8 }}><Badge tone={org.status === 'active' ? 'green' : org.status === 'suspended' ? 'amber' : 'gray'} dot>{org.status === 'active' ? '合作中' : org.status === 'suspended' ? '已暂停' : org.status === 'closed' ? '已终止' : org.status}</Badge><Badge tone="purple"><Coins size={12} />余额 {fmtNum(org.balance_points)} 积分</Badge><Badge tone="blue">教师席位 {fmtNum(org.seats_teacher)}</Badge><Badge tone="orange">学员席位 {fmtNum(org.seats_student)}</Badge></div>
+          <div className="row wrap" style={{ gap: 8 }}><Badge tone={org.status === 'active' ? 'green' : org.status === 'suspended' ? 'amber' : 'gray'} dot>{org.status === 'active' ? '合作中' : org.status === 'suspended' ? '已暂停' : org.status === 'closed' ? '已终止' : org.status}</Badge><Badge tone="purple"><Coins size={12} />余额 {fmtNum(org.balance_points)} 积分</Badge><Badge tone={service.tone} dot>{service.label}</Badge><Badge tone="blue">教师席位 {capacityLabel(org.seats_teacher)}</Badge><Badge tone="orange">学员席位 {capacityLabel(org.seats_student)}</Badge></div>
           <span className="small muted">机构 ID #{org.id}</span>
         </div>
         <div className="grid g4" style={{ gap: 14 }}>
@@ -219,8 +243,8 @@ export function SuperOrgDetail() {
       </div>
 
       <div className="grid g3 mb16">
-        <StatCard label="教师账号" value={fmtNum(stats.teachers)} icon={GraduationCap} tone="blue" hint={`席位上限 ${fmtNum(org.seats_teacher)}`} />
-        <StatCard label="学员账号" value={fmtNum(stats.students)} icon={Users} tone="purple" hint={`席位上限 ${fmtNum(org.seats_student)}`} />
+        <StatCard label="已启用教师（占用席位）" value={teacherSeat.known?fmtNum(teacherSeat.value):'—'} icon={GraduationCap} tone={teacherSeat.over?'amber':'blue'} hint={teacherSeat.hint} />
+        <StatCard label="已启用学员（占用席位）" value={studentSeat.known?fmtNum(studentSeat.value):'—'} icon={Users} tone={studentSeat.over?'amber':'purple'} hint={studentSeat.hint} />
         <StatCard label="班级数量" value={fmtNum(stats.classes)} icon={Presentation} tone="green" hint="机构内已创建的班级" />
         <StatCard label="校本课程" value={fmtNum(stats.school_courses)} icon={BookOpen} tone="orange" hint="机构自建课程数" />
         <StatCard label="已发布作品" value={fmtNum(stats.published_works)} icon={FolderKanban} tone="pink" hint="学员发布到社区的作品" />
@@ -269,6 +293,20 @@ export function SuperOrgDetail() {
         </div>
       </div>
 
+      <Modal open={serviceOpen} title="编辑运营服务期限与席位" onClose={()=>{if(!serviceSaving)setServiceOpen(false);}} width={560}
+        footer={<><Button variant="outline" disabled={serviceSaving} onClick={()=>setServiceOpen(false)}>取消</Button><Button loading={serviceSaving} onClick={saveService}>保存运营设置</Button></>}>
+        <div className="notice info mb12"><Info size={15}/><span>这里只维护机构运营服务，不表示合同签署。日期按北京时间，开始与结束日均包含当天；调整日期不会自动将已暂停机构恢复合作中，须明确选择合作状态。</span></div>
+        {serviceError&&<div className="login-err" role="alert">{serviceError}</div>}
+        <div className="form-grid">
+          <Field label="合作状态" required className="span2"><Select aria-label="合作状态" value={serviceForm.status||''} onChange={e=>setServiceForm(f=>({...f,status:e.target.value}))} options={[{value:'active',label:'合作中'},{value:'suspended',label:'已暂停'},{value:'closed',label:'已终止'}]}/></Field>
+          <Field label="运营服务开始日期" hint={SERVICE_DATE_HINT}><Input aria-label="运营服务开始日期" placeholder="YYYY-MM-DD" value={serviceForm.contract_start??''} onChange={e=>setServiceForm(f=>({...f,contract_start:e.target.value}))}/></Field>
+          <Field label="运营服务结束日期" hint={SERVICE_DATE_HINT}><Input aria-label="运营服务结束日期" placeholder="YYYY-MM-DD" value={serviceForm.contract_end??''} onChange={e=>setServiceForm(f=>({...f,contract_end:e.target.value}))}/></Field>
+          <Field label="教师席位数" hint={teacherSeat.hint}><Input aria-label="教师席位数" inputMode="numeric" value={serviceForm.seats_teacher??''} onChange={e=>setServiceForm(f=>({...f,seats_teacher:e.target.value}))}/></Field>
+          <Field label="学员席位数" hint={studentSeat.hint}><Input aria-label="学员席位数" inputMode="numeric" value={serviceForm.seats_student??''} onChange={e=>setServiceForm(f=>({...f,seats_student:e.target.value}))}/></Field>
+        </div>
+        <p className="small muted mt12">{SEAT_HINT} 历史已超额用量不自动停用账号。</p>
+      </Modal>
+
       <Modal open={open} title="添加机构管理员" onClose={() => setOpen(false)} width={460}
         footer={<><Button variant="outline" onClick={() => setOpen(false)}>取消</Button><Button onClick={saveAdmin} loading={saving}>创建账号</Button></>}>
         {err ? <div className="login-err">{err}</div> : null}
@@ -307,7 +345,7 @@ export function SuperUsers() {
   const counts = useMemo(() => all.reduce((m, u) => { m.total += 1; m[u.role] = (m[u.role] || 0) + 1; if (u.status === 'disabled') m.disabled += 1; if (u.status === 'active') m.active += 1; return m; }, { total: 0, active: 0, disabled: 0 }), [all]);
   const refresh = async () => { try { await usersQ.reload(true); await reloadOrgs(true); } catch { /* toast handled below */ } };
   const openCreate = () => { setErr(''); setForm({ name: '', phone: '', role: 'student', org_id: orgs.find((o) => o.status === 'active')?.id ? String(orgs.find((o) => o.status === 'active').id) : '', password: '', status: 'active' }); setModal({ mode: 'create' }); };
-  const openEdit = (u) => { setErr(''); setForm({ name: u.name || '', phone: u.phone || '', role: u.role, org_id: u.org_id ? String(u.org_id) : '', password: '', status: u.status === 'disabled' ? 'disabled' : 'active' }); setModal({ mode: 'edit', user: u }); };
+  const openEdit = (u) => { setErr(''); setForm({ name: u.name || '', phone: u.phone || '', role: u.role, org_id: u.org_id ? String(u.org_id) : '', password: '', status: u.status || 'active' }); setModal({ mode: 'edit', user: u }); };
   const openReset = (u) => { setErr(''); setForm((f) => ({ ...f, password: '' })); setModal({ mode: 'reset', user: u }); };
   const closeModal = () => { setModal(null); setErr(''); };
 
@@ -317,7 +355,7 @@ export function SuperUsers() {
     if (modal.mode === 'reset') {
       if (!form.password || form.password.length < 6) { setErr('新密码至少 6 位'); return; }
       setSaving(true);
-      try { await api(`/admin/users/${modal.user.id}`, { method: 'PUT', body: { password: form.password } }); toast.success(`已重置「${modal.user.name}」的登录密码`); closeModal(); } catch (e) { setErr(e.message); } finally { setSaving(false); }
+      try { await api(`/admin/users/${modal.user.id}`, { method: 'PUT', body: { password: form.password } }); toast.success(`已重置「${modal.user.name}」的登录密码`); closeModal(); } catch (e) { setErr(institutionOperationError(e)); } finally { setSaving(false); }
       return;
     }
     if (!name) { setErr('请填写姓名'); return; }
@@ -333,7 +371,7 @@ export function SuperUsers() {
       if (modal.mode === 'create') { await api('/admin/users', { method: 'POST', body: payload }); toast.success('账号已创建'); }
       else { await api(`/admin/users/${modal.user.id}`, { method: 'PUT', body: payload }); toast.success('账号已更新'); }
       closeModal(); await refresh();
-    } catch (e) { setErr(e.message); } finally { setSaving(false); }
+    } catch (e) { setErr(institutionOperationError(e)); } finally { setSaving(false); }
   };
 
   const toggleStatus = async (u) => {
@@ -342,7 +380,10 @@ export function SuperUsers() {
       const ok = await confirm({ title: '禁用账号', danger: true, okText: '确认禁用', message: `禁用后「${u.name}」（${u.phone}）将无法登录，已签发的登录令牌会立即失效。确定继续吗？` });
       if (!ok) return;
     }
-    try { await api(`/admin/users/${u.id}`, { method: 'PUT', body: { status: u.status === 'active' ? 'disabled' : 'active' } }); toast.success(u.status === 'active' ? '账号已禁用' : '账号已恢复启用'); await usersQ.reload(true); } catch (e) { toast.error(e); }
+    if(u.status==='deleted'){
+      const ok=await confirm({title:'恢复账号',okText:'确认恢复',message:`恢复「${u.name}」将重新启用该账号；教师或学员需有可用所属机构席位，由服务端实时核验。确定恢复吗？`});if(!ok)return;
+    }
+    try { await api(`/admin/users/${u.id}`, { method: 'PUT', body: { status: u.status === 'active' ? 'disabled' : 'active' } }); toast.success(u.status === 'active' ? '账号已禁用' : '账号已恢复启用'); await refresh(); } catch(e){toast.error(institutionOperationError(e));if(isSeatConflict(e))refresh().catch(()=>{});}
   };
 
   return (
@@ -376,7 +417,7 @@ export function SuperUsers() {
             <div className="actions">
               <Button variant="ghost" size="sm" icon={Pencil} onClick={() => openEdit(u)}>编辑</Button>
               <Button variant="ghost" size="sm" icon={KeyRound} onClick={() => openReset(u)}>重置密码</Button>
-              {u.status !== 'deleted' ? <Button variant={u.status === 'active' ? 'ghost-danger' : 'ghost'} size="sm" icon={u.status === 'active' ? Ban : RotateCcw} disabled={Number(u.id) === Number(me?.id)} onClick={() => toggleStatus(u)}>{u.status === 'active' ? '禁用' : '启用'}</Button> : null}
+              <Button variant={u.status === 'active' ? 'ghost-danger' : 'ghost'} size="sm" icon={u.status === 'active' ? Ban : RotateCcw} disabled={Number(u.id) === Number(me?.id)} onClick={() => toggleStatus(u)}>{u.status === 'active' ? '禁用' : u.status==='deleted'?'恢复':'启用'}</Button>
             </div>
           ) },
         ]} rows={rows} emptyText={all.length === 0 ? '还没有账号' : '没有符合条件的账号'} emptyDesc={all.length === 0 ? '点击右上角「新建账号」创建第一个用户。' : '调整关键词或筛选条件后再试。'} />
@@ -395,7 +436,7 @@ export function SuperUsers() {
             <Field label="姓名" required><Input value={form.name} onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))} placeholder="真实姓名或昵称" /></Field>
             <Field label="手机号（登录账号）" required><Input value={form.phone} onChange={(e) => setForm((f) => ({ ...f, phone: e.target.value }))} placeholder="11 位手机号" maxLength={11} /></Field>
             <Field label="角色" required><Select value={form.role} onChange={(e) => setForm((f) => ({ ...f, role: e.target.value, org_id: e.target.value === 'platform_admin' ? '' : f.org_id }))} options={[{ value: 'platform_admin', label: '平台管理员' }, { value: 'org_admin', label: '机构管理员' }, { value: 'teacher', label: '老师' }, { value: 'student', label: '学员' }]} /></Field>
-            <Field label="状态">{modal?.mode === 'edit' ? <Select value={form.status} onChange={(e) => setForm((f) => ({ ...f, status: e.target.value }))} options={[{ value: 'active', label: '正常' }, { value: 'disabled', label: '已禁用' }]} /> : <Input value="正常（创建后可随时禁用）" disabled />}</Field>
+            <Field label="状态">{modal?.mode === 'edit' ? (modal.user?.status==='deleted'?<Input value="已注销（请使用列表「恢复」单独确认）" disabled/>:<Select value={form.status} onChange={(e) => setForm((f) => ({ ...f, status: e.target.value }))} options={[{ value: 'active', label: '正常' }, { value: 'disabled', label: '已禁用' }]} />) : <Input value="正常（创建后可随时禁用）" disabled />}</Field>
             {form.role !== 'platform_admin' ? (
               <Field label="所属机构" required className="span2"><Select value={form.org_id} onChange={(e) => setForm((f) => ({ ...f, org_id: e.target.value }))} placeholder="请选择所属机构" options={OrgSelectOptions(orgs)} /></Field>
             ) : <div className="notice purple span2" style={{ gridColumn: 'span 2' }}><ShieldCheck size={15} /><span>平台管理员不隶属任何机构，登录后进入平台管理端并拥有全部平台权限，请谨慎授予。</span></div>}
