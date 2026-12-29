@@ -72,6 +72,7 @@ function prospectiveCanonical(target){
 function initializeBrandIdentity(app,brand,{userDataOverride,apiOverride}={}){
   brand=validateBrandConfig(brand);
   const apiBase=resolveBrandApiBase(brand,apiOverride);
+  if(app.isPackaged===true&&!originAllowed(apiBase))fail('正式桌面客户端的机构服务地址须为纯 HTTPS origin 或本机回环 HTTP。');
   if(isDefaultBrand(brand)){
     if(userDataOverride){
       const explicit=path.resolve(userDataOverride);fs.mkdirSync(explicit,{recursive:true});verifyBrandStorage(explicit,brand);app.setPath('userData',explicit);

@@ -11,6 +11,7 @@ const { RuntimeBootstrap } = require('./runtime-bootstrap.cjs');
 const {createUpdateClient,offlineUpdateInfo,errorResult:updateErrorResult}=require('./update-client.cjs');
 const {loadBrandConfig,initializeBrandIdentity,verifyBrandStorage,isDefaultBrand}=require('./brand-identity.cjs');
 const {safeProjectRelative,assertPe64,completePythonAllowed}=require('./runtime-platform.cjs');
+const institutionProfile=require('./server-profile.cjs');
 const projectTransfer=require('./project-transfer.cjs');
 const { decodeMediaDataUrl, downloadMediaUrl, saveMediaAsset } = require('./media-assets.cjs');
 const { capabilitiesFromMe, identityValid, desktopAllowed, sessionFailure } = require('./session-policy.cjs');
@@ -39,7 +40,9 @@ const APP_ROOT = path.join(__dirname, '..');
 const RENDERER_DIST = path.join(APP_ROOT, 'dist');
 const BRAND_CONFIG=loadBrandConfig(path.join(APP_ROOT,'brand.json'));
 const brandStartup=initializeBrandIdentity(app,BRAND_CONFIG,{userDataOverride:process.env.KAKA_USER_DATA,apiOverride:process.env.KAKA_CLOUD_API});
-const API_BASE=brandStartup.apiBase;
+let API_BASE=brandStartup.apiBase;
+let profileState=null,profileInvalid=false,profileCheck=null,profileOperation=null,profileRestartPending=false;
+const profileLocked=Boolean(process.env.KAKA_CLOUD_API);
 const BRAND={name:BRAND_CONFIG.product_name,en:BRAND_CONFIG.name_en,persona:BRAND_CONFIG.persona};
 
 const DEV_ENGINE_ROOT = path.join(__dirname, '..', '..', 'engine');
@@ -1673,7 +1676,28 @@ function registerIpc() {
       apiBase: API_BASE, isPackaged: app.isPackaged, platform: process.platform,
       paths: { projects: storageSummary().projects, engine: activeRuntimeEnv?.root || engineRootDir() }, legacy_projects_pending:storageSummary().legacy_projects_pending, shareSite: false,
       engineOnline: engine.state === 'ready' && engine.ready, engine,
+      serverProfile:{configured:Boolean(profileState),locked:profileLocked,invalid:profileInvalid,label:profileState?.label||'默认机构服务'},
     };
+  });
+  const profileProblem=(message,code='server_profile_unavailable',status=400)=>({ok:false,status,error:{code,message}});
+  const profileCanChange=()=>!profileRestartPending&&!profileLocked&&!sessionVerified&&!activeAccount&&!pendingLogin&&!loginTransitions.size&&!recoveryOperation&&!projectRuns.size;
+  const profileStatus=()=>({ok:true,data:{origin:API_BASE,label:profileState?.label||'默认机构服务',configured:Boolean(profileState),locked:profileLocked,invalid:profileInvalid,can_change:profileCanChange()}});
+  ipcMain.handle('app:server-profile-status',()=>profileStatus());
+  ipcMain.handle('app:import-server-profile',async()=>{
+    if(!profileCanChange()||profileOperation)return profileProblem('请退出当前账号，完成正在进行的验证后再配置机构地址。','profile_busy',409);
+    if(!dialog?.showOpenDialog)return profileProblem('当前客户端无法选择配置文件。');const operation={};profileOperation=operation;const authAt=authOperation;
+    try{const result=await dialog.showOpenDialog(mainWindow,{title:'选择机构提供的连接配置（不会自动连接）',properties:['openFile'],filters:[{name:'机构连接配置',extensions:['json']}]});if(profileOperation!==operation||authAt!==authOperation||!profileCanChange())return changedSession();if(result.canceled||result.filePaths?.length!==1)return {ok:false,canceled:true};const p=institutionProfile.readProfileFile(result.filePaths[0],BRAND_CONFIG);return {ok:true,data:{label:p.label,origin:p.origin}};}catch(e){return profileProblem(e.message||'机构连接配置无效。');}finally{if(profileOperation===operation)profileOperation=null;}
+  });
+  ipcMain.handle('app:check-server-profile',async(_e,input={})=>{
+    if(!profileCanChange()||profileOperation)return profileProblem('请在退出当前账号后配置机构服务。','profile_busy',409);
+    if(!input||Object.keys(input).sort().join(',')!=='label,origin')return profileProblem('配置参数不正确。');const operation={};profileOperation=operation;const authAt=authOperation;profileCheck=null;
+    try{const p=institutionProfile.validateProfile({schema:1,product_id:BRAND_CONFIG.product_id,label:input.label,origin:input.origin},BRAND_CONFIG);const result=await institutionProfile.probeProfile(p,BRAND_CONFIG);if(profileOperation!==operation||authAt!==authOperation||!profileCanChange())return changedSession();const id=crypto.randomBytes(16).toString('hex');profileCheck={id,profile:p,authAt,expires:Date.now()+120000};return {ok:true,data:{...result,check_id:id}};}catch(e){return profileProblem(e.message||'机构服务校验未完成。');}finally{if(profileOperation===operation)profileOperation=null;}
+  });
+  ipcMain.handle('app:apply-server-profile',async(_e,input={})=>{
+    const checked=profileCheck;if(!profileCanChange()||profileOperation)return profileProblem('请在退出当前账号后配置机构服务。','profile_busy',409);
+    if(!checked||!input||Object.keys(input).sort().join(',')!=='check_id,confirm_origin'||input.check_id!==checked.id||input.confirm_origin!==checked.profile.origin||checked.authAt!==authOperation||Date.now()>=checked.expires)return profileProblem('机构地址确认已过期或不匹配，请重新检查。','profile_confirmation_required',409);
+    const operation={};profileOperation=operation;profileCheck=null;
+    try{await institutionProfile.probeProfile(checked.profile,BRAND_CONFIG);if(profileOperation!==operation||checked.authAt!==authOperation||!profileCanChange())return changedSession();if(typeof app.relaunch!=='function'||typeof app.quit!=='function')return profileProblem('客户端暂无法安全重启。');verifyBrandStorage(userData,BRAND_CONFIG);institutionProfile.writeProfile(userData,checked.profile,BRAND_CONFIG);profileRestartPending=true;profileInvalid=true;authOperation++;clearSession();await restartRuntimePipeline({start:false}).catch(()=>{});setTimeout(()=>{app.relaunch();app.quit();},150);return {ok:true,requires_restart:true};}catch(e){return profileProblem(e.message||'机构配置未保存。');}finally{if(profileOperation===operation)profileOperation=null;}
   });
   ipcMain.handle('app:update-info', () => readUpdateInfo());
   ipcMain.handle('app:check-update', (event,...args)=>{
@@ -1693,10 +1717,10 @@ function registerIpc() {
   });
 
   // ---- auth ----
-  ipcMain.handle('auth:demo-status',(_e,...args)=>demoStatus(...args));
-  ipcMain.handle('auth:recovery-status',(_e,input)=>recoveryStatus(input));
-  ipcMain.handle('auth:send-reset-code',(_e,input)=>recoveryRequest('send',input));
-  ipcMain.handle('auth:reset-password',(_e,input)=>recoveryRequest('reset',input));
+  ipcMain.handle('auth:demo-status',(_e,...args)=>profileInvalid?{ok:true,enabled:false}:demoStatus(...args));
+  ipcMain.handle('auth:recovery-status',(_e,input)=>profileInvalid?{ok:false,status:403,error:{code:'invalid_server_profile',message:'请先核对机构服务地址。'}}:recoveryStatus(input));
+  ipcMain.handle('auth:send-reset-code',(_e,input)=>profileInvalid||profileOperation?{ok:false,status:403,error:{code:'invalid_server_profile',message:'请先核对机构服务地址。'}}:recoveryRequest('send',input));
+  ipcMain.handle('auth:reset-password',(_e,input)=>profileInvalid||profileOperation?{ok:false,status:403,error:{code:'invalid_server_profile',message:'请先核对机构服务地址。'}}:recoveryRequest('reset',input));
   const authChallengeError=(message,code='invalid_auth_challenge',status=400)=>({ok:false,status,error:{message,code}});
   const authSecure=()=>accountSecurity.secureAuthTransport(API_BASE);
   const invalidHttps=()=>authChallengeError('账号安全操作需要 HTTPS 机构服务（本机开发地址除外）。','auth_https_required',403);
@@ -1734,6 +1758,8 @@ function registerIpc() {
     return {ok:true,user:session.user,org:session.org,capabilities:session.user.capabilities,session_epoch:epoch,storage:storageSummary(),student_protection:isStudent()?studentProtection:null,mode:selected.mode,model:selected.id,modelLabel:realModelLabel(selected)};
   }
   ipcMain.handle('auth:login',async(_e,payload={})=>{
+    if(profileInvalid)return authChallengeError('机构服务配置需要明确重新选择和确认，当前不能发送登录凭据。','invalid_server_profile',403);
+    if(profileOperation)return authChallengeError('机构服务连接正处于检查或切换，请等待完成。','profile_busy',409);
     if(!authSecure())return invalidHttps();
     if(!payload||Object.keys(payload).sort().join(',')!=='account,password'||typeof payload.account!=='string'||typeof payload.password!=='string'||payload.account.length>32||payload.password.length>128)return authChallengeError('请输入账号和密码');
     const account=payload.account.trim(),password=payload.password;
@@ -2629,8 +2655,9 @@ app.whenReady().then(async () => {
   fs.mkdirSync(userData, { recursive: true });
   if(brandStartup.userData&&fs.realpathSync.native(userData)!==fs.realpathSync.native(brandStartup.userData))throw Error('本机品牌数据目录绑定失败。');
   verifyBrandStorage(userData,BRAND_CONFIG);
+  if(!profileLocked){try{profileState=institutionProfile.readProfile(userData,BRAND_CONFIG);if(profileState)API_BASE=profileState.origin;}catch{profileInvalid=true;profileState=null;}}
   projectsRoot=null;activeAccount=null; // 旧共同目录只保留，直至经授权另行迁移。
-  restoreSession();
+  if(!profileInvalid)restoreSession();
   preferredModelId = loadPreferredModel();
   reasoningPreferences = loadReasoningPreferences();
   try { await refreshCloudModelCatalog(); } catch { cloudModelCatalog = localModelCatalog('fallback', '读取云端模型配置失败；本机已回退到 kaka-local 本地演示模型。'); }

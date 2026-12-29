@@ -6,6 +6,10 @@ const invoke = (channel) => (...args) => ipcRenderer.invoke(channel, ...args);
 contextBridge.exposeInMainWorld('kaka', {
   app: {
     info: invoke('app:info'),
+    serverProfileStatus:invoke('app:server-profile-status'),
+    importServerProfile:invoke('app:import-server-profile'),
+    checkServerProfile:invoke('app:check-server-profile'),
+    applyServerProfile:invoke('app:apply-server-profile'),
     updateInfo: invoke('app:update-info'),
     checkUpdate: invoke('app:check-update'),
     openProjectsDir: invoke('app:open-projects-dir'),

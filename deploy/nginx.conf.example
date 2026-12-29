@@ -35,7 +35,9 @@ server {
     # rather than enabling request diagnostics on production private routes.
     error_log /dev/null emerg;
     server_tokens off;
-    client_max_body_size 32m;
+    # Actual private course/material uploads support up to 100 MiB.
+    # The application still enforces tighter per-route and tenant caps.
+    client_max_body_size 100m;
 
     add_header Strict-Transport-Security "max-age=31536000" always;
     add_header X-Content-Type-Options "nosniff" always;

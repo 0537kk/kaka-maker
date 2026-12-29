@@ -110,6 +110,11 @@ export function checkProductionConfig({env=process.env,repoRoot=rootDefault,plat
  if(parts&&sqliteBuiltin&&(Number(parts[1])>22||Number(parts[1])===22&&Number(parts[2])>=17))pass('runtime','node_supported','当前 Node 版本与内置 SQLite 模块满足预检要求。');else error('runtime','node_unsupported','请使用受支持的 Node LTS，最低 Node 22.17 且包含内置 SQLite 模块。');
  if(['darwin','linux'].includes(platform))pass('platform','platform_supported','当前系统支持本预检的私有文件权限检查。');else error('platform','platform_not_verified','当前生产预检仅核验 macOS/Linux 的文件权限。');
  if(strong(env.KAKA_JWT_SECRET))pass('jwt','jwt_secret_ok','已明确设置非默认长会话密钥。');else error('jwt','jwt_secret_invalid','请独立配置至少 32 字符的随机会话密钥，不能使用默认值或占位符。');
+ if(env.KAKA_AUTH_MFA_KEY!==undefined&&env.KAKA_AUTH_MFA_KEY!==''){
+  const mfa=env.KAKA_AUTH_MFA_KEY;
+  if(strong(mfa)&&mfa.length<=1024&&![env.KAKA_JWT_SECRET,env.KAKA_AI_ENC_KEY,env.KAKA_GUARDIAN_RATE_SECRET,env.KAKA_SMS_OTP_SECRET,env.KAKA_WXPAY_API_V3_KEY].includes(mfa))pass('mfa','mfa_secret_ok','管理员多因素认证密钥配置形态有效。');
+  else error('mfa','mfa_secret_invalid','管理员多因素认证需要独立的随机长密钥，且不得与其他服务密钥复用。');
+ }
  const data=safeStat(env.KAKA_DATA_DIR),dirOK=data.st?.isDirectory()&&owned(data.st)&&isPrivate(data.st)&&canAccess(data.path,fs.constants.R_OK|fs.constants.W_OK|fs.constants.X_OK);
  if(!data.st?.isDirectory())error('data','data_dir_invalid','必须明确指定已存在的绝对数据目录，不接受符号链接或无效路径。');
  else if(!dirOK)error('data','data_dir_permissions','数据目录必须由运行账号拥有、保持私有权限并可读写。');

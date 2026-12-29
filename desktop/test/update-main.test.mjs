@@ -21,7 +21,7 @@ test('actual Electron main/preload IPC with independently signed synthetic envel
  const fetchImpl=async(url,opts)=>{calls.push({url:String(url),opts});if(held)return held();return new Response(JSON.stringify(envelope),{headers:{'content-type':'application/json'}});};
  const electron={app:{isPackaged:true,setName(){},setPath(){},getVersion:()=> '1.0.0',getPath:()=>userData,whenReady:()=>({then(){}}),on(){}},
    ipcMain:{handle:(n,f)=>handlers.set(n,f)},protocol:{registerSchemesAsPrivileged(){},handle(){}},safeStorage:{isEncryptionAvailable:()=>false},shell:{openExternal:async u=>shellCalls.push(u),openPath:async u=>shellCalls.push(u)}};
- const env={KAKA_CLOUD_API:'http://fixture-cloud.invalid',KAKA_UPDATE_URL:'https://untrusted.invalid/secret',KAKA_UPDATE_TRUST:path.join(dir,'untrusted.json'),KAKA_UPDATE_PUBLIC_KEY:'untrusted-secret'};
+ const env={KAKA_CLOUD_API:'https://fixture-cloud.invalid',KAKA_UPDATE_URL:'https://untrusted.invalid/secret',KAKA_UPDATE_TRUST:path.join(dir,'untrusted.json'),KAKA_UPDATE_PUBLIC_KEY:'untrusted-secret'};
  fs.writeFileSync(env.KAKA_UPDATE_TRUST,JSON.stringify(trust));
  const context=vm.createContext({require:n=>n==='electron'?electron:n==='./update-client.cjs'?{...client,createUpdateClient:options=>createUpdateClient({...options,fetchImpl,now:()=>stamp})}:req(n),
    __dirname:path.dirname(mainPath),__filename:mainPath,process:{...process,...target,env,resourcesPath:resources},console,Buffer,URL,Response,Headers,AbortSignal,AbortController,setTimeout,clearTimeout,fetch:async()=>{throw Error('non-update network denied');}});
