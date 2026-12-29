@@ -76,7 +76,7 @@ flowchart TD
 
 ### 环境要求
 
-- Node.js 22 LTS（至少 22.12.0）及 npm。
+- Node.js 22 LTS（至少 22.17.0）及 npm。
 - 源码运行 Hermes Agent 或生成运行时归档需要 Python 3.12 与 `uv`。
 - 当前 macOS Apple Silicon（arm64）桌面包已完成本地实机验收；Windows x64 已提供独立构建准备流程，尚需实机与签名验收。
 

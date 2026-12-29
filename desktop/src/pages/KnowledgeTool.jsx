@@ -1,4 +1,5 @@
 import React,{useEffect,useRef,useState} from 'react';
+import {sourceLabel} from '../knowledge-references.mjs';
 import {Icon} from '../components/Icons.jsx';
 import {k} from '../cloud.js';
 import {requestWorkspaceCloud} from '../classroom-work.mjs';
@@ -12,7 +13,7 @@ const makeRequestId=()=>globalThis.crypto?.randomUUID?.()||'knowledge-'+Date.now
 function Source({item,children}){
  return <article className="knowledge-source">
    <div className="knowledge-source-head"><div><small>{item.kbName} · 文档 #{item.ref.doc_id}</small><h4>{item.docTitle}</h4></div>{children}</div>
-   <p className="knowledge-range">原文字符 {item.ref.start}–{item.ref.end} · 片段哈希 {item.ref.excerpt_hash.slice(0,12)}</p>
+   <p className="knowledge-range">{item.source?sourceLabel(item.source)+' · ':''}原文字符 {item.ref.start}–{item.ref.end} · 片段哈希 {item.ref.excerpt_hash.slice(0,12)}</p>
    <pre>{item.excerpt}</pre>
  </article>;
 }

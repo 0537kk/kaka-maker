@@ -55,6 +55,8 @@ function apiErrorForResponse(status,payload,path,retryAfterHeader,transient=fals
 export async function api(path,{method='GET',body,signal,temporaryToken,expectedToken,privateRequest=false}={}) {
   const security=isAuthSecurityPath(path);
   if(privateRequest&&!secureAuthOrigin())throw new ApiError('此私有请求必须通过安全连接完成。',403,'secure_transport_required');
+  const privateKnowledge=/^\/(?:admin|org)\/knowledge-(?:docs\/(?:import(?:-preview)?|\d+\/embeddings\/(?:index|preview))|bases\/\d+\/embeddings\/(?:status|search))$/.test(path);
+  if(privateKnowledge&&!secureAuthOrigin())throw new ApiError('知识文件或向量操作需要 HTTPS 安全通道。',403,'knowledge_https_required');
   if(security&&!secureAuthOrigin())throw new ApiError(safeAuthError('auth_https_required'),403,'auth_https_required');
   if(temporaryToken!==undefined&&(!['/auth/login','/auth/logout','/auth/me','/auth/mfa/verify','/auth/password/change'].includes(path)||expectedToken!==undefined))throw new ApiError('临时验证仅允许固定安全接口。',403,'invalid_auth_challenge');
   if(expectedToken!==undefined&&(!expectedToken||expectedToken!==auth.token))throw new ApiError('登录会话已变更，请重新操作。',409,'session_changed');
@@ -64,7 +66,7 @@ export async function api(path,{method='GET',body,signal,temporaryToken,expected
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   let res;
   try {
-    res = await fetch(`/api${path}`, { method, headers, body: body !== undefined ? JSON.stringify(body) : undefined, signal, ...(privateRequest||security||temporaryToken!==undefined?{redirect:'error',cache:'no-store',credentials:'omit'}:{}) });
+    res = await fetch(`/api${path}`, { method, headers, body: body !== undefined ? JSON.stringify(body) : undefined, signal, ...(privateRequest||privateKnowledge||security||temporaryToken!==undefined?{redirect:'error',cache:'no-store',credentials:'omit'}:{}) });
   } catch (e) {
     if (e?.name === 'AbortError') throw e;
     throw new ApiError(`无法连接服务器，请确认本品牌后台已启动（配置地址 ${brand.api_base}）`, 0, 'network_error');

@@ -27,7 +27,7 @@ export function normalizeLibrary(user,scope,row){
 }
 export function normalizeDocument(library,row){
  if(!library?.canReadDocs||!id(row?.id)||id(row.kb_id)!==library.id||typeof row.title!=='string'||typeof row.content!=='string')return null;
- return {id:id(row.id),kbId:library.id,title:str(row.title,120),content:str(row.content,50000),createdAt:str(row.created_at,80),canEdit:library.canEdit&&row.can_edit===true};
+ return {id:id(row.id),kbId:library.id,title:str(row.title,120),content:str(row.content,50000),createdAt:str(row.created_at,80),canEdit:library.canEdit&&row.can_edit===true,source:row.source&&['pdf','docx','txt'].includes(row.source.format)?{format:row.source.format}:null};
 }
 export function initialLibraryForm(library,scope){
  const published=library?.status==='published',agentEnabled=published&&library?.agentEnabled===true;
@@ -80,7 +80,7 @@ export function normalizePreview(library,response,query){
    const start=count(r.start),end=count(r.end);if(start===null||end===null||end<=start)continue;
    const ref=r.ref;if(ref&&(id(ref.kb_id)!==library.id||id(ref.doc_id)!==id(r.doc_id)||count(ref.start)!==start||count(ref.end)!==end))continue;
    rows.push({kbId:library.id,kbName:str(r.kb_name,120)||library.name,docId:id(r.doc_id),docTitle:str(r.doc_title,120),excerpt:r.excerpt,start,end,
-    score:Number.isFinite(r.score)?r.score:null,contentHash:str(r.content_hash,100),excerptHash:str(r.excerpt_hash,100)});
+    score:Number.isFinite(r.score)?r.score:null,source:r.source&&Number.isSafeInteger(r.source.index)&&r.source.index>0&&({pdf:'page',docx:'paragraph',txt:'line'})[r.source.format]===r.source.unit?r.source:null,contentHash:str(r.content_hash,100),excerptHash:str(r.excerpt_hash,100)});
  }
  return {query:data.query,method:data.method,results:rows,limit:count(data.limit),truncated:data.truncated===true};
 }

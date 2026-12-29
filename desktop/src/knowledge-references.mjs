@@ -40,7 +40,8 @@ async function digest(text){
 export async function verifyResultRow(row){
  const r=readRef(row?.ref);
  if(KEYS.some(k=>row[k]!==r[k])||typeof row.excerpt!=='string'||row.excerpt.length!==r.end-r.start||await digest(row.excerpt)!==r.excerpt_hash)throw Error('引用片段与服务器版本不一致，请重新检索。');
- return {ref:r,key:refKey(r),kbName:str(row.kb_name,300)||'知识库',docTitle:str(row.doc_title,300)||'文档',excerpt:row.excerpt};
+ const source=row.source&&positive(row.source.index)&&({pdf:'page',docx:'paragraph',txt:'line'})[row.source.format]===row.source.unit?{format:row.source.format,unit:row.source.unit,index:row.source.index}:null;
+ return {ref:r,key:refKey(r),...(source?{source}:{}),kbName:str(row.kb_name,300)||'知识库',docTitle:str(row.doc_title,300)||'文档',excerpt:row.excerpt};
 }
 export async function normalizeSearch(reply,selectedLibrary=null){
  const d=reply?.data;
@@ -49,7 +50,8 @@ export async function normalizeSearch(reply,selectedLibrary=null){
  if(new Set(results.map(x=>x.key)).size!==results.length||results.some(x=>selectedLibrary!==null&&x.ref.kb_id!==selectedLibrary))throw Error('知识检索范围不一致，请刷新。');
  return {results,query:d.query,truncated:d.truncated===true};
 }
-export function selectionText(selected){return selected.map((r,i)=>`[${i+1}] ${r.kbName} / ${r.docTitle} · 文档 #${r.ref.doc_id} · 字符 ${r.ref.start}–${r.ref.end} · ${r.ref.excerpt_hash.slice(0,12)}\n${r.excerpt}`).join('\n\n');}
+export const sourceLabel=s=>s?({page:'PDF第'+s.index+'页',paragraph:'DOCX第'+s.index+'段',line:'TXT第'+s.index+'行'})[s.unit]||'':'';
+export function selectionText(selected){return selected.map((r,i)=>`[${i+1}] ${r.kbName} / ${r.docTitle} · 文档 #${r.ref.doc_id} · ${sourceLabel(r.source)?sourceLabel(r.source)+' · ':''}字符 ${r.ref.start}–${r.ref.end} · ${r.ref.excerpt_hash.slice(0,12)}\n${r.excerpt}`).join('\n\n');}
 export async function normalizeAnswer(data,selected,model){
  if(!data||data.model!==model.id||data.provider!==model.provider||data.upstream_model!==model.upstream_model||typeof data.text!=='string'||!data.text.trim()||
  !Array.isArray(data.references)||data.references.length!==selected.length||!data.usage||typeof data.usage.points!=='number'||!Number.isFinite(data.usage.points)||data.usage.points<0)throw Error('服务器没有返回可核对的引用回答。');

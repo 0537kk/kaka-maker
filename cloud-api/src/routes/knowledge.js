@@ -3,7 +3,9 @@ import crypto from 'node:crypto';
 import {row,rows,run,tx,insertRow,updateRow,now} from '../db.js';
 import {guard} from '../auth.js';
 import {HttpError} from '../crud.js';
-import {auditAction} from '../permissions.js';
+import {auditAction,identityError} from '../permissions.js';
+import {embeddingRuntime,embeddingPublic,requireEmbeddingBinding,checkEmbeddingRequest,performEmbedding,dropDocumentEmbedding,dropLibraryEmbeddings,saveDocumentEmbedding,readDocumentEmbedding,cosine,MAX_EMBED_CHUNKS,MAX_EMBED_DOCS,MAX_EMBED_TOTAL} from '../knowledge-embedding.js';
+import {decodeKnowledgeFile,extractKnowledgeFile,sourceHash,importDigest,importPreviewId} from '../knowledge-file-import.js';
 
 const MAX_DOC=50000,MAX_CHUNK=800,MAX_REFS=5,MAX_CANDIDATES=400;
 const METHOD='keyword-bigram',STATUS=['draft','published','archived'];
@@ -31,8 +33,9 @@ const paging=q=>{
 const baseSelect=`SELECT k.*, (SELECT COUNT(*) FROM knowledge_docs d WHERE d.kb_id=k.id) actual_count FROM knowledge_bases k`;
 const knowledgeSelect=`SELECT d.id doc_id,d.kb_id,d.title doc_title,d.content,d.revision doc_revision,
   k.org_id,k.name kb_name,k.revision kb_revision,k.status,k.agent_enabled,k.student_visible,k.student_approved_at,k.student_approved_by
-  FROM knowledge_docs d JOIN knowledge_bases k ON k.id=d.kb_id`;
-const contentHash=d=>digest(JSON.stringify([d.doc_id,d.kb_id,d.org_id,d.doc_revision,d.kb_revision,d.doc_title,d.kb_name,d.content]));
+  ,s.format source_format,s.sha256 source_sha,s.digest source_digest,s.segments_json source_segments
+  FROM knowledge_docs d JOIN knowledge_bases k ON k.id=d.kb_id LEFT JOIN knowledge_doc_sources s ON s.doc_id=d.id`;
+const contentHash=d=>digest(JSON.stringify([d.doc_id,d.kb_id,d.org_id,d.doc_revision,d.kb_revision,d.doc_title,d.kb_name,d.content,...(d.source_digest?[d.source_digest]:[])]));
 const audit=(db,req,action,id,orgId,detail={})=>auditAction(db,req,{action,target_type:'knowledge',target_id:id,org_id:orgId,detail});
 function libraryDto(req,k){
   return {id:k.id,org_id:k.org_id,name:k.name,description:k.description,doc_count:Number(k.actual_count??k.doc_count??0),
@@ -88,9 +91,23 @@ function chunks(content){
   }
   return result;
 }
+function documentChunks(d){
+  if(!d.source_format)return chunks(d.content);
+  try{
+    const format=d.source_format,unit=({pdf:'page',docx:'paragraph',txt:'line'})[format],segments=JSON.parse(d.source_segments);
+    if(!unit||!Array.isArray(segments)||!segments.length||segments.length>5000||importDigest(format,d.source_sha,d.content,segments)!==d.source_digest)return [];
+    let end=0,prior=0;const out=[];
+    for(const c of segments){
+      if(!c||c.unit!==unit||!Number.isSafeInteger(c.index)||c.index<=prior||!Number.isSafeInteger(c.start)||!Number.isSafeInteger(c.end)||c.start!==(end===0?0:end+2)||c.end<=c.start||c.end>d.content.length||end>0&&d.content.slice(end,c.start)!=='\n\n')return [];
+      for(const x of chunks(d.content.slice(c.start,c.end)))out.push({start:c.start+x.start,end:c.start+x.end,excerpt:x.excerpt,source:{format,unit,index:c.index}});
+      end=c.end;prior=c.index;
+    }
+    if(end!==d.content.length)return [];return out;
+  }catch{return [];}
+}
 function resultFor(d,c,score,hash=contentHash(d)){
   const ref={kb_id:d.kb_id,doc_id:d.doc_id,start:c.start,end:c.end,content_hash:hash,excerpt_hash:digest(c.excerpt)};
-  return {kb_name:d.kb_name,doc_title:d.doc_title,excerpt:c.excerpt,score,...ref,ref};
+  return {kb_name:d.kb_name,doc_title:d.doc_title,excerpt:c.excerpt,score,...ref,ref,...(c.source?{source:c.source}:{})};
 }
 function idsFor(db,req,body,audience){
   if(body.kb_ids===undefined){
@@ -120,22 +137,22 @@ function search(db,req,body){
   const matches=terms.map(()=>`instr(${searchable},?)>0`).join(' OR ');
   const candidates=rows(db,knowledgeSelect+' WHERE '+baseWhere+' AND d.content IS NOT NULL AND length(d.content)<=? AND ('+matches+') ORDER BY d.id DESC LIMIT ?',[...scope.params,MAX_DOC,...terms,MAX_CANDIDATES+1]);
   let truncated=Boolean(oversize)||candidates.length>MAX_CANDIDATES;
-  const scored=[],phrase=query.toLowerCase();
+  const scored=[],phrase=query.toLowerCase();let matchCount=0;
   for(const d of candidates.slice(0,MAX_CANDIDATES)){
     if(!canRetrieve(req,d,audience))continue;
     if(typeof d.content!=='string'||d.content.length>MAX_DOC){truncated=true;continue;}
     const title=(String(d.doc_title||'')+' '+String(d.kb_name||'')).toLowerCase();
     const titleHits=terms.filter(x=>title.includes(x)).length;
     let hash;
-    chunks(d.content).forEach((c,index)=>{
+    documentChunks(d).forEach((c,index)=>{
       const lower=c.excerpt.toLowerCase(),hits=terms.filter(x=>lower.includes(x)).length;
       if(!hits&&!(index===0&&titleHits))return;
       const score=hits*4+titleHits*2+(lower.includes(phrase)?12:0)+(title.includes(phrase)?5:0);
-      hash??=contentHash(d);scored.push(resultFor(d,c,score,hash));
+      hash??=contentHash(d);matchCount++;scored.push(resultFor(d,c,score,hash));scored.sort((a,b)=>b.score-a.score||b.doc_id-a.doc_id||a.start-b.start);if(scored.length>limit)scored.pop();
     });
   }
   scored.sort((a,b)=>b.score-a.score||b.doc_id-a.doc_id||a.start-b.start);
-  return {query,method:METHOD,limit,truncated:truncated||scored.length>limit,results:scored.slice(0,limit)};
+  return {query,method:METHOD,limit,truncated:truncated||matchCount>limit,results:scored.slice(0,limit)};
 }
 /** Recheck only exact references, scoped to the requesting role/tenant and current text versions. */
 export function resolveKnowledgeReferences(db,req,references){
@@ -150,7 +167,7 @@ export function resolveKnowledgeReferences(db,req,references){
     const d=row(db,knowledgeSelect+' WHERE d.id=? AND d.kb_id=?',[id,kb]);
     if(!canRetrieve(req,d,audience))inaccessible();
     if(typeof d.content!=='string'||d.content.length>MAX_DOC||contentHash(d)!==ref.content_hash)stale();
-    const c=chunks(d.content).find(x=>x.start===ref.start&&x.end===ref.end);
+    const c=documentChunks(d).find(x=>x.start===ref.start&&x.end===ref.end);
     if(!c||digest(c.excerpt)!==ref.excerpt_hash)stale();
     return resultFor(d,c,0,ref.content_hash);
   });
@@ -200,7 +217,21 @@ export default async function knowledgeRoutes(app,{db}){
     const changed=!previous||orgId!==old.org_id||name!==old.name||description!==old.description||status!==old.status||agent!==old.agent_enabled||visible!==old.student_visible||approvedAt!==old.student_approved_at;
     return {org_id:orgId,name,description,status,agent_enabled:agent,student_visible:visible,student_approved_at:approvedAt,student_approved_by:approvedBy,revision:old.revision+(changed?1:0)};
   }
-  const docDto=(req,d)=>({id:d.id,kb_id:d.kb_id,title:d.title,content:d.content,created_at:d.created_at,revision:d.revision,can_edit:!orgUser(req)||d.org_id===req.user.org_id});
+  const docDto=(req,d)=>{
+    const source=row(db,'SELECT format,sha256,size_bytes,digest,total_units,empty_units FROM knowledge_doc_sources WHERE doc_id=?',[d.id]);
+    return {id:d.id,kb_id:d.kb_id,title:d.title,content:d.content,created_at:d.created_at,revision:d.revision,can_edit:!orgUser(req)||d.org_id===req.user.org_id,...(source?{source}: {})};
+  };
+  const importPreviews=new Map(),PREVIEW_TTL=10*60*1000;
+  const clearPreviews=()=>{for(const [id,v] of importPreviews)if(v.expires<=Date.now())importPreviews.delete(id);};
+  function secureImport(req){if(process.env.NODE_ENV==='production'&&req.protocol!=='https')fail(403,'知识文件导入必须使用 HTTPS 安全通道','knowledge_https_required');}
+  function currentManager(req){
+    const u=row(db,'SELECT * FROM users WHERE id=?',[req.user.id]);
+    if(!u||identityError(db,u)||u.role!==req.user.role||u.org_id!==req.user.org_id||Number(u.token_version||0)!==req.auth.tv||req.auth.exp<=Math.floor(Date.now()/1000))
+      fail(401,'登录状态已失效','session_revoked');
+  }
+  function importInput(b,keys){
+    if(!b||typeof b!=='object'||Array.isArray(b)||Object.keys(b).some(k=>!keys.includes(k)))bad('知识文件导入参数不合法','knowledge_import_invalid');
+  }
   function docLoad(req,id,write=false){
     const d=row(db,`SELECT d.*,k.org_id,k.status,k.agent_enabled FROM knowledge_docs d LEFT JOIN knowledge_bases k ON k.id=d.kb_id WHERE d.id=?`,[id]);
     if(!d)inaccessible();
@@ -241,6 +272,7 @@ export default async function knowledgeRoutes(app,{db}){
     });
     const updateBase=async req=>tx(db,()=>{
       const id=queryId(req.params.id),k=baseLoad(req,id,{write:true}),patch=basePatch(req,req.body||{},k);
+      if(patch.revision!==k.revision)dropLibraryEmbeddings(db,id);
       updateRow(db,'knowledge_bases',id,patch);afterCount(id);
       const next=baseLoad(req,id,{write:true});
       audit(db,req,'knowledge.base.update',id,next.org_id,{status:next.status,agent_enabled:next.agent_enabled,student_visible:next.student_visible,previous_student_visible:k.student_visible,revision:next.revision});
@@ -250,7 +282,7 @@ export default async function knowledgeRoutes(app,{db}){
     app.delete(base+'/:id',{preHandler:writeHandler},async req=>tx(db,()=>{
       const k=baseLoad(req,queryId(req.params.id),{write:true});
       if(row(db,'SELECT id FROM knowledge_docs WHERE kb_id=? LIMIT 1',[k.id]))fail(409,'请先清理库内文档，避免孤立文档','knowledge_base_not_empty');
-      run(db,'DELETE FROM knowledge_bases WHERE id=?',[k.id]);audit(db,req,'knowledge.base.delete',k.id,k.org_id);return {ok:true};
+      dropLibraryEmbeddings(db,k.id);run(db,'DELETE FROM knowledge_bases WHERE id=?',[k.id]);audit(db,req,'knowledge.base.delete',k.id,k.org_id);return {ok:true};
     }));
     app.get(docs,{preHandler:writeHandler},async req=>{
       const q=req.query||{},{page,page_size,offset}=paging(q),where=[],params=[];
@@ -263,6 +295,107 @@ export default async function knowledgeRoutes(app,{db}){
       return {data:rows(db,'SELECT d.*,k.org_id'+from+' ORDER BY d.id DESC LIMIT ? OFFSET ?',[...params,page_size,offset]).map(d=>docDto(req,d)),total,page,page_size};
     });
     app.get(docs+'/:id',{preHandler:writeHandler},async req=>({data:docDto(req,docLoad(req,queryId(req.params.id)))}));
+    // Optional external index and search are separate manager-only routes.
+    // The usual learner/teacher search cannot pick a provider or vector mode.
+    const liveLibrary=(req,id,revision)=>{
+      currentManager(req);const k=baseLoad(req,id,{write:true});
+      if(k.revision!==revision)fail(409,'知识库或可见权限已更新，请重新核对','knowledge_embedding_stale');
+      if(!canRetrieve(req,k,'teacher'))fail(409,'仅已发布且开启检索的知识库可明确使用向量服务','knowledge_embedding_stale');
+      return k;
+    };
+    const docProof=d=>{
+      const refHash=contentHash(d),parts=documentChunks(d).map(c=>({...c,excerpt_hash:digest(c.excerpt)}));return {d,refHash,parts};
+    };
+    const currentProof=(kbId,docId)=>{
+      const d=row(db,knowledgeSelect+' WHERE d.id=? AND d.kb_id=?',[docId,kbId]);if(!d)inaccessible();return docProof(d);
+    };
+    function eligibleDocs(k,rt){
+      const candidates=rows(db,knowledgeSelect+' WHERE d.kb_id=? ORDER BY d.id LIMIT ?',[k.id,MAX_EMBED_DOCS+1]);
+      return candidates.map(d=>{
+        const p=docProof(d),s=rt&&p.parts.length<=MAX_EMBED_CHUNKS?readDocumentEmbedding(db,{docId:d.doc_id,kbId:k.id,contentHash:p.refHash,rt,chunks:p.parts}):null;
+        return {...p,vectors:s};
+      });
+    }
+    app.get(base+'/:id/embeddings/status',{preHandler:writeHandler},async req=>{
+      const k=baseLoad(req,queryId(req.params.id),{write:true}),rt=embeddingRuntime(),docs=eligibleDocs(k,rt),ready=canRetrieve(req,k,'teacher');
+      return {data:{...embeddingPublic(rt),library_revision:k.revision,library_available:ready,documents:docs.slice(0,MAX_EMBED_DOCS).map(p=>({id:p.d.doc_id,title:p.d.doc_title,content_hash:p.refHash,chunk_count:p.parts.length,status:p.parts.length<1||p.parts.length>MAX_EMBED_CHUNKS?'too_large':p.vectors&&ready?'ready':row(db,'SELECT 1 ok FROM knowledge_embedding_indexes WHERE doc_id=?',[p.d.doc_id])?'stale':'not_indexed'})),truncated:docs.length>MAX_EMBED_DOCS}};
+    });
+    app.get(docs+'/:id/embeddings/preview',{onRequest:async req=>secureImport(req),preHandler:writeHandler,logLevel:'silent'},async req=>{
+      const d=docLoad(req,queryId(req.params.id),true),k=baseLoad(req,d.kb_id,{write:true}),p=currentProof(k.id,d.id);
+      if(!canRetrieve(req,k,'teacher'))fail(409,'真实知识文档未开放检索','knowledge_embedding_stale');
+      return {data:{id:d.id,kb_id:k.id,title:d.title,content:d.content,can_edit:true,content_hash:p.refHash,chunk_count:p.parts.length,library_revision:k.revision}};
+    });
+    app.post(docs+'/:id/embeddings/index',{onRequest:async req=>secureImport(req),preHandler:writeHandler,logLevel:'silent'},async req=>{
+      const b=req.body;checkEmbeddingRequest(b,['confirmed','request_id','expected_binding_version','expected_library_revision','expected_digest']);
+      if(typeof b.expected_digest!=='string'||!hex.test(b.expected_digest))bad('请核对待外发的实际正文版本','knowledge_embedding_confirmation_required');
+      const d=docLoad(req,queryId(req.params.id),true),k=liveLibrary(req,d.kb_id,b.expected_library_revision),rt=requireEmbeddingBinding(b),p=currentProof(k.id,d.id);
+      if(p.refHash!==b.expected_digest)fail(409,'文档正文已变化，请重新查看确认','knowledge_embedding_stale');
+      if(!p.parts.length||p.parts.length>MAX_EMBED_CHUNKS)fail(400,'真实文档分段数量超限，请拆分文件','knowledge_embedding_limit');
+      if(readDocumentEmbedding(db,{docId:d.id,kbId:k.id,contentHash:p.refHash,rt,chunks:p.parts}))fail(409,'当前文档版本已经建立真实向量索引，无需重复外发','knowledge_embedding_request_exists');
+      const stats=row(db,'SELECT COUNT(*) n,COALESCE(SUM(chunk_count),0) chunks FROM knowledge_embedding_indexes WHERE kb_id=? AND doc_id<>?',[k.id,d.id]);
+      if(stats.n>=MAX_EMBED_DOCS||stats.chunks+p.parts.length>MAX_EMBED_TOTAL)fail(409,'知识库真实向量容量达到上限','knowledge_embedding_limit');
+      const revalidate=()=>{liveLibrary(req,k.id,b.expected_library_revision);if(currentProof(k.id,d.id).refHash!==p.refHash)fail(409,'待外发正文版本已变化','knowledge_embedding_stale');};
+      return {data:await performEmbedding(db,{rt,kind:'index',scope:k.org_id??0,userId:req.user.id,requestId:b.request_id,input:p.parts.map(c=>c.excerpt),revalidate,finish:(vectors,tokens)=>{
+        const actual=row(db,'SELECT COUNT(*) n,COALESCE(SUM(chunk_count),0) chunks FROM knowledge_embedding_indexes WHERE kb_id=? AND doc_id<>?',[k.id,d.id]);
+        if(actual.n>=MAX_EMBED_DOCS||actual.chunks+p.parts.length>MAX_EMBED_TOTAL)fail(409,'知识库真实向量容量达到上限','knowledge_embedding_limit');
+        saveDocumentEmbedding(db,{docId:d.id,kbId:k.id,contentHash:p.refHash,rt,chunks:p.parts,vectors});
+        audit(db,req,'knowledge.embedding.index',d.id,k.org_id,{kb_id:k.id,chunks:p.parts.length,provider:'openai',input_tokens:tokens});return {doc_id:d.id,indexed_chunks:p.parts.length,model:rt.model,input_tokens:tokens};
+      }})};
+    });
+    app.post(base+'/:id/embeddings/search',{onRequest:async req=>secureImport(req),preHandler:writeHandler,logLevel:'silent'},async req=>{
+      const b=req.body;checkEmbeddingRequest(b,['confirmed','request_id','expected_binding_version','expected_library_revision','query']);
+      const query=text(b.query,'搜索词',200).trim(),k=liveLibrary(req,queryId(req.params.id),b.expected_library_revision),rt=requireEmbeddingBinding(b);
+      const docs=eligibleDocs(k,rt).slice(0,MAX_EMBED_DOCS),indexed=docs.filter(x=>x.vectors);
+      const chunkCount=indexed.reduce((n,p)=>n+p.parts.length,0);
+      if(!chunkCount||chunkCount>MAX_EMBED_TOTAL)fail(409,'当前版本没有可用真实向量索引，请先明确建立索引；不会回退词匹配','knowledge_embedding_not_indexed');
+      const revalidate=()=>{liveLibrary(req,k.id,b.expected_library_revision);for(const p of indexed){const current=currentProof(k.id,p.d.doc_id);if(current.refHash!==p.refHash||!readDocumentEmbedding(db,{docId:p.d.doc_id,kbId:k.id,contentHash:p.refHash,rt,chunks:p.parts}))fail(409,'真实向量索引已变化，请重新查询','knowledge_embedding_stale');}};
+      return {data:await performEmbedding(db,{rt,kind:'query',scope:k.org_id??0,userId:req.user.id,requestId:b.request_id,input:[query],revalidate,finish:(vectors,tokens)=>{
+        const matches=[];
+        for(const p of indexed)for(let i=0;i<p.parts.length;i++){const score=cosine(vectors[0],p.vectors[i],rt.dim);if(score===null)fail(409,'向量索引已不可用','knowledge_embedding_stale');matches.push(resultFor(p.d,p.parts[i],score,p.refHash));}
+        matches.sort((a,b)=>b.score-a.score||b.doc_id-a.doc_id||a.start-b.start);
+        audit(db,req,'knowledge.embedding.search',k.id,k.org_id,{query_length:query.length,input_tokens:tokens,matched_count:matches.length});
+        return {query,method:'embedding-cosine',results:matches.slice(0,MAX_REFS),limit:MAX_REFS,truncated:matches.length>MAX_REFS||docs.length>indexed.length,model:rt.model,input_tokens:tokens,indexed_documents:indexed.length};
+      }})};
+    });
+    // Strict manager-owned import preview from one selected file. Original
+    // bytes remain transient, never reach model providers or durable storage.
+    app.post(docs+'/import-preview',{onRequest:async req=>secureImport(req),preHandler:writeHandler,bodyLimit:12*1024*1024,logLevel:'silent'},async req=>{
+      const b=req.body;
+      importInput(b,['kb_id','title','format','content_base64','confirmed']);
+      if(b.confirmed!==true)bad('请明确确认将所选文件交给本机构服务器解析','knowledge_import_confirmation_required');
+      const k=baseLoad(req,positive(b.kb_id,'知识库编号'),{write:true}),title=text(b.title,'文档标题',120).trim();
+      if(!title)bad('请填写文档标题');
+      clearPreviews();if(importPreviews.size>=32||[...importPreviews.values()].filter(x=>x.userId===req.user.id).length>=4)fail(429,'暂存解析预览过多，请稍后重试','knowledge_import_busy');
+      const bytes=decodeKnowledgeFile(b.content_base64,b.format),sha=sourceHash(bytes);
+      const parsed=await extractKnowledgeFile(bytes,b.format);
+      currentManager(req);const current=baseLoad(req,k.id,{write:true});
+      if(current.revision!==k.revision)fail(409,'知识库内容或权限已变化，请重新解析预览','knowledge_import_stale');
+      clearPreviews();if(importPreviews.size>=32||[...importPreviews.values()].filter(x=>x.userId===req.user.id).length>=4)fail(429,'暂存解析预览过多，请稍后重试','knowledge_import_busy');
+      const digest=importDigest(b.format,sha,parsed.content,parsed.segments),id=importPreviewId(),v={...parsed,format:b.format,sha256:sha,size_bytes:bytes.length,digest,title,kbId:k.id,kbRevision:k.revision,orgId:k.org_id,userId:req.user.id,actorOrg:req.user.org_id,role:req.user.role,tv:req.auth.tv,expires:Date.now()+PREVIEW_TTL};
+      importPreviews.set(id,v);
+      return {data:{preview_id:id,digest,title,content:v.content,segments:v.segments,format:v.format,sha256:sha,size_bytes:v.size_bytes,total_units:v.total_units,empty_units:v.empty_units,expires_in:600}};
+    });
+    app.post(docs+'/import',{onRequest:async req=>secureImport(req),preHandler:writeHandler,logLevel:'silent'},async(req,reply)=>{
+      const b=req.body;
+      importInput(b,['kb_id','preview_id','expected_digest','confirm_import']);
+      if(b.confirm_import!==true||typeof b.preview_id!=='string'||!(/^[a-f0-9]{48}$/).test(b.preview_id)||typeof b.expected_digest!=='string'||!hex.test(b.expected_digest))bad('请明确核对并确认解析预览','knowledge_import_confirmation_required');
+      const k=baseLoad(req,positive(b.kb_id,'知识库编号'),{write:true});
+      clearPreviews();const v=importPreviews.get(b.preview_id);
+      if(!v||v.kbId!==k.id||v.userId!==req.user.id||v.actorOrg!==req.user.org_id||v.role!==req.user.role||v.tv!==req.auth.tv)inaccessible();
+      if(v.kbRevision!==k.revision||v.orgId!==k.org_id||v.digest!==b.expected_digest||v.digest!==importDigest(v.format,v.sha256,v.content,v.segments))
+        fail(409,'预览、知识库内容或权限已变化，请重新核对','knowledge_import_stale');
+      const data=tx(db,()=>{
+        currentManager(req);const current=baseLoad(req,k.id,{write:true});
+        if(current.revision!==v.kbRevision)fail(409,'知识库内容或权限已变化，请重新核对','knowledge_import_stale');
+        if(row(db,'SELECT d.id FROM knowledge_docs d JOIN knowledge_doc_sources s ON s.doc_id=d.id WHERE d.kb_id=? AND s.sha256=? LIMIT 1',[k.id,v.sha256]))fail(409,'该文件的真实正文已导入本知识库，请检查已有文档','knowledge_import_duplicate');
+        const id=insertRow(db,'knowledge_docs',{kb_id:k.id,title:v.title,content:v.content,created_at:now()});
+        insertRow(db,'knowledge_doc_sources',{doc_id:id,format:v.format,sha256:v.sha256,size_bytes:v.size_bytes,digest:v.digest,segments_json:JSON.stringify(v.segments),total_units:v.total_units,empty_units:v.empty_units,imported_at:now()});
+        const approval=changedDocument(req,k,false);
+        audit(db,req,'knowledge.doc.import',id,k.org_id,{kb_id:k.id,format:v.format,size_bytes:v.size_bytes,units:v.segments.length,...approval});
+        return {...docDto(req,docLoad(req,id)),...approval};
+      });
+      importPreviews.delete(b.preview_id);return reply.code(201).send({data});
+    });
     app.post(docs,{preHandler:writeHandler},async(req,reply)=>{
       const data=tx(db,()=>{
         const b=req.body||{},k=baseLoad(req,positive(b.kb_id,'知识库编号'),{write:true});
@@ -284,6 +417,7 @@ export default async function knowledgeRoutes(app,{db}){
       let approval={};
       if(changed){
         updateRow(db,'knowledge_docs',id,{kb_id:kb,title,content,revision:old.revision+1});
+        dropDocumentEmbedding(db,id);if(content!==old.content)run(db,'DELETE FROM knowledge_doc_sources WHERE doc_id=?',[id]);
         if(kb!==old.kb_id){const previous=changedDocument(req,oldKb,false);approval={...previous,...changedDocument(req,target,b.confirm_student_safe)};}
         else approval=changedDocument(req,target,b.confirm_student_safe)||{};
       }
@@ -293,6 +427,7 @@ export default async function knowledgeRoutes(app,{db}){
     app.put(docs+'/:id',{preHandler:writeHandler},updateDoc);app.patch(docs+'/:id',{preHandler:writeHandler},updateDoc);
     app.delete(docs+'/:id',{preHandler:writeHandler},async req=>tx(db,()=>{
       const d=docLoad(req,queryId(req.params.id),true),k=row(db,baseSelect+' WHERE k.id=?',[d.kb_id]);
+      dropDocumentEmbedding(db,d.id);run(db,'DELETE FROM knowledge_doc_sources WHERE doc_id=?',[d.id]);
       run(db,'DELETE FROM knowledge_docs WHERE id=?',[d.id]);const approval=changedDocument(req,k,false)||{};
       audit(db,req,'knowledge.doc.delete',d.id,k?.org_id??null,{kb_id:d.kb_id,...approval});return {ok:true,...approval};
     }));

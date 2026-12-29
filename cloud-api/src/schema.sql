@@ -995,3 +995,35 @@ CREATE TABLE IF NOT EXISTS operations_maintenance_state (
  failure_code TEXT CHECK(failure_code IS NULL OR failure_code='maintenance_failed'),
  cleanup_json TEXT, abnormal_json TEXT
 );
+-- Imported source coordinates apply only to the exact extracted text.
+-- Original uploaded bytes are intentionally not stored.
+CREATE TABLE IF NOT EXISTS knowledge_doc_sources (
+ doc_id INTEGER PRIMARY KEY REFERENCES knowledge_docs(id) ON DELETE CASCADE,
+ format TEXT NOT NULL CHECK(format IN('txt','docx','pdf')), sha256 TEXT NOT NULL, size_bytes INTEGER NOT NULL,
+ digest TEXT NOT NULL, segments_json TEXT NOT NULL, total_units INTEGER NOT NULL, empty_units INTEGER NOT NULL,
+ imported_at TEXT NOT NULL
+);
+
+-- Opt-in real vector index: no original upload, raw query, provider key or
+-- additional document text in these tables. The exact current citation hash
+-- and configured provider binding are required before use.
+CREATE TABLE IF NOT EXISTS knowledge_embedding_indexes (
+ doc_id INTEGER PRIMARY KEY REFERENCES knowledge_docs(id) ON DELETE CASCADE,
+ kb_id INTEGER NOT NULL, content_hash TEXT NOT NULL, binding_version TEXT NOT NULL,
+ chunk_count INTEGER NOT NULL CHECK(chunk_count BETWEEN 1 AND 64), created_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS knowledge_embeddings (
+ doc_id INTEGER NOT NULL REFERENCES knowledge_embedding_indexes(doc_id) ON DELETE CASCADE,
+ kb_id INTEGER NOT NULL, start_pos INTEGER NOT NULL, end_pos INTEGER NOT NULL,
+ excerpt_hash TEXT NOT NULL, vector BLOB NOT NULL, PRIMARY KEY(doc_id,start_pos,end_pos)
+);
+CREATE TABLE IF NOT EXISTS knowledge_embedding_requests (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, scope_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
+ request_id TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN('index','query')),
+ binding_version TEXT NOT NULL, status TEXT NOT NULL CHECK(status IN('pending','succeeded','failed')),
+ tokens INTEGER, created_ms INTEGER NOT NULL, finished_at TEXT, UNIQUE(user_id,request_id)
+);
+CREATE INDEX IF NOT EXISTS idx_knowledge_embedding_rate ON knowledge_embedding_requests(scope_id,kind,created_ms);
+
+CREATE INDEX IF NOT EXISTS idx_knowledge_embedding_actor_rate ON knowledge_embedding_requests(user_id,kind,created_ms);
+CREATE INDEX IF NOT EXISTS idx_knowledge_embedding_global_rate ON knowledge_embedding_requests(kind,created_ms);
