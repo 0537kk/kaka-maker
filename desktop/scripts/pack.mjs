@@ -13,6 +13,7 @@ import crypto from 'node:crypto';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
+import {prepareExclusiveMacRelease} from './mac-release-output.mjs';
 import { prepareMacMirror } from './pack-win-policy.mjs';
 import {readPackUpdateTrust,stagePackUpdateTrust,verifyPackUpdateTrust} from './update-trust-pack.mjs';
 import {readPackBrand,brandPackPlan,packRuntimeVersion,assertEngineBrand,readPackIcon,stagePackIcon,macEngineSourceEntry,auditMacEngineTree} from './brand-pack.mjs';
@@ -20,7 +21,8 @@ import {readPackBrand,brandPackPlan,packRuntimeVersion,assertEngineBrand,readPac
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DESKTOP = path.resolve(__dirname, '..');
 const REPLICA = path.resolve(DESKTOP, '..');
-const RELEASES = path.join(REPLICA, 'releases');
+const requestedRelease=process.env.KAKA_RELEASE_OUTPUT||'';
+let RELEASES=path.join(REPLICA,'releases');
 const macTarget={platform:'darwin',arch:'arm64'};
 // Verify all public identity inputs before touching prior release or staging directories.
 const desktopBrand=readPackBrand(DESKTOP);
@@ -34,7 +36,7 @@ const ENGINE_HOME = path.join(REPLICA, 'engine');
 const SITE_PACKAGES_SRC = path.join(ENGINE_HOME, '.venv', 'lib', 'python3.12', 'site-packages');
 const RUNTIME_PY_HOME = fs.realpathSync(process.env.KAKA_PY_RUNTIME_SRC || path.join(os.homedir(), '.local', 'share', 'uv', 'python', 'cpython-3.12-macos-aarch64-none'));
 const RUNTIME_VERSION = (path.basename(RUNTIME_PY_HOME).match(/^cpython-([0-9.]+)-/) || [])[1] || '3.12.13';
-const MIRROR = path.join(RELEASES, 'runtime-mirror');
+let MIRROR;
 const PUBLIC_BASES = (process.env.KAKA_RUNTIME_MIRROR_PUBLIC || desktopBrand.api_base+'/runtime').split(',').map((s) => s.trim()).filter(Boolean);
 const APP_NAME = brandPlan.appName;
 const ZIP_NAME = brandPlan.macZip;
@@ -63,7 +65,9 @@ if (!electronZipDir) {
 }
 const packDownload = electronZipDir ? { electronZipDir } : {};
 if (electronZipDir) console.log(`[pack] 使用本地 Electron zip：${electronZipDir}`);
-fs.mkdirSync(RELEASES, { recursive: true });
+if(requestedRelease)RELEASES=prepareExclusiveMacRelease(requestedRelease,REPLICA,[RUNTIME_PY_HOME,SITE_PACKAGES_SRC,electronZipDir]);
+else fs.mkdirSync(RELEASES,{recursive:true});
+MIRROR=path.join(RELEASES,'runtime-mirror');
 
 const run = (cmd, args, opts = {}) => {
   const r = spawnSync(cmd, args, { stdio: 'inherit', ...opts });
@@ -182,7 +186,7 @@ fs.rmSync(stage, { recursive: true, force: true });
 
 // ---------- 2. 更新源描述 ----------
 const updateInfo = {
-  name: APP_NAME, version: pkg.version, channel: 'stable', released_at: new Date().toISOString(),
+  name: APP_NAME, version: pkg.version, channel: 'development-unsigned', released_at: new Date().toISOString(),
   notes: [
     `${APP_NAME} ${pkg.version}：本机真实 Hermes Agent（hermes-agent 0.18.21，fork commit 73ebbb3）+ 创意工坊 + 机构作品社区 + 课程中心。`,
     `安装包不内置 Python / Hermes：每次启动自动检查本机运行环境，缺失或损坏时从${desktopBrand.short_name}自营运行时镜像下载、SHA-256 校验、原子补全；对话、工具调用、文件写入与流式事件均由上游 Hermes Agent 进程执行。`,
@@ -191,7 +195,7 @@ const updateInfo = {
     '支持保存作品、代码编辑、云同步、发布/撤回发布、平台下架与恢复；不提供公开分享站或站外分享链接。',
     '未填 API Key、关闭真实模型或允许回退时使用 kaka-local 本地离线规则演示（不是真实大模型）；测试/种子不带真实 Key，源码与日志不泄露密钥；更新源仅做离线版本检查，不包含自动下载与安装。',
   ],
-  feed: 'latest-mac.yml', feed_url: desktopBrand.slug==='kaka'?'https://example.invalid/kaka-maker/releases/latest-mac.yml':'',
+  feed: 'latest-mac.yml', feed_url: '',
   engine: { version: runtimeVersion, manifest: 'runtime-manifest.json', tarball: `runtime/${engineTarName}`, sha256: engineSha },
   platform: 'darwin-arm64',
 };
