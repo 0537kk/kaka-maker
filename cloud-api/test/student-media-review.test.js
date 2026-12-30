@@ -79,7 +79,7 @@ test('review invalidated on consent changes and expiration, cannot restore old a
  const oldBytes=row(f.db,'SELECT length(payload) n FROM student_media_reviews WHERE id=?',[r.id]).n;assert.ok(oldBytes>0);
  await f.call(f.admin,'POST',p,{scope:'media_upload',granted:false,confirm:true});
  const retired=row(f.db,'SELECT status,payload FROM student_media_reviews WHERE id=?',[r.id]);assert.equal(retired.status,'retired');assert.equal(retired.payload,null);
- await f.call(f.admin,'POST',p,{scope:'media_upload',granted:true,confirm:true,guardian_permission_verified:true});
+ await f.call(f.admin,'POST',p,{scope:'media_upload',granted:true,confirm:true,institution_authorization_confirmed:true});
  await f.call(f.student,'GET',base+'/'+approved.id+'/content',undefined,409);
  const next=await f.create();const now=Date.now;Date.now=()=>now()+25*3600000;t.after(()=>{Date.now=now;});
  assert.equal((await f.call(f.student,'GET',base+'/'+next.id)).data.status,'expired');assert.equal(row(f.db,'SELECT payload FROM student_media_reviews WHERE id=?',[next.id]).payload,null);

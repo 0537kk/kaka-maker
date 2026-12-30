@@ -7,7 +7,7 @@ function chunk(type,data){const t=Buffer.from(type),n=Buffer.alloc(4),sum=Buffer
 const head=Buffer.alloc(13);head.writeUInt32BE(1);head.writeUInt32BE(1,4);head[8]=8;head[9]=6;
 const png=Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]),chunk('IHDR',head),chunk('IDAT',zlib.deflateSync(Buffer.alloc(5))),chunk('IEND',Buffer.alloc(0))]);
 const uri='data:image/png;base64,'+png.toString('base64');
-const declarations={confirm_public_content:true,confirm_guardian_permission:true,confirm_image_rights:true,confirm_copyright:true};
+const declarations={confirm_public_content:true,confirm_authorized_content:true,confirm_image_rights:true,confirm_copyright:true};
 async function fixture(t){
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'academy-share-')),db=openDb(':memory:');
  const a=insertRow(db,'orgs',{name:'独立教学机构A',code:'SA'}),b=insertRow(db,'orgs',{name:'独立教学机构B',code:'SB'});
@@ -35,7 +35,9 @@ test('application requires explicit exact published snapshot, declarations and c
  await f.request(f.student,w,rev,{},409);
  await f.publish(f.student,w,rev);
  await f.request(f.otherStudent,w,rev,{},403);
- await f.request(f.student,w,rev,{confirm_guardian_permission:false},400);
+ await f.request(f.student,w,rev,{confirm_authorized_content:false},400);
+ await f.request(f.student,w,rev,{confirm_authorized_content:undefined,confirm_guardian_permission:true},400);
+ await f.request(f.student,w,rev,{confirm_guardian_permission:true},400);
  await f.request(f.student,w,rev,{title:'学生张明的作品'},400);
  await f.request(f.student,w,rev,{description:'visit https://outside.invalid/path'},400);
  await f.request(f.student,w,rev,{image_data_uri:uri},400);
@@ -43,6 +45,7 @@ test('application requires explicit exact published snapshot, declarations and c
  const later=(await f.call(f.student,'POST',W+'/'+w.id+'/revisions',{files:[{path:'index.html',content:'Latest private draft'}]},201)).revision;
  await f.request(f.student,w,later,{},409);
  const s=await f.request(f.student,w,rev,{image_data_uri:uri,confirm_image_from_work:true});
+ assert.equal(s.confirmations.authorized_content,true);assert.ok(!Object.hasOwn(s.confirmations,'guardian_permission'));
  assert.equal(s.status,'pending');assert.equal(s.revision_id,rev.id);assert.equal(s.revision_number,rev.number);assert.equal(s.has_image,true);assert.ok(/^[a-f0-9]{64}$/.test(s.snapshot_hash));
  assert.ok(!JSON.stringify(s).includes('SECRET_SOURCE_SCRIPT')&&!('token_digest' in s)&&!('public_path' in s));
  await f.issue(s.id,s.revision,{},409);

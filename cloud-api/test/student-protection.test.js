@@ -11,11 +11,11 @@ import {signToken} from '../src/auth.js';
 import {saveProviderConfig,saveModelBinding,runtimeConfigForClient} from '../src/ai-provider.js';
 const P='/api/org/student-protection',S='/api/org/public-shares',W='/api/org/cloud/works',H='/api/org/ai/hermes/v1/chat/completions';
 const fakeBase='http://127.0.0.1:48505/synthetic',chat={model:'kaka-chat',messages:[{role:'user',content:'Synthetic text question'}],max_tokens:16};
-const declarations={confirm_public_content:true,confirm_guardian_permission:true,confirm_image_rights:true,confirm_copyright:true};
+const declarations={confirm_public_content:true,confirm_authorized_content:true,confirm_image_rights:true,confirm_copyright:true};
 async function fixture(t){
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'student-safety-')),db=openDb(path.join(dir,'test.sqlite'));
- const old={KAKA_AI_ENC_KEY:process.env.KAKA_AI_ENC_KEY,KAKA_GUARDIAN_ENABLED:process.env.KAKA_GUARDIAN_ENABLED,KAKA_GUARDIAN_RATE_SECRET:process.env.KAKA_GUARDIAN_RATE_SECRET},fetch=globalThis.fetch;
- process.env.KAKA_AI_ENC_KEY='synthetic-test-key-only';process.env.KAKA_GUARDIAN_ENABLED='true';process.env.KAKA_GUARDIAN_RATE_SECRET=crypto.randomBytes(48).toString('hex');
+ const old={KAKA_AI_ENC_KEY:process.env.KAKA_AI_ENC_KEY,KAKA_GUARDIAN_ENABLED:process.env.KAKA_GUARDIAN_ENABLED},fetch=globalThis.fetch;
+ process.env.KAKA_AI_ENC_KEY='synthetic-test-key-only';process.env.KAKA_GUARDIAN_ENABLED='false';
  const org=insertRow(db,'orgs',{name:'Synthetic School',code:'PS1',balance_points:1000}),other=insertRow(db,'orgs',{name:'Other School',code:'PS2',balance_points:1000});
  let n=0;const u=(role,org_id)=>insertRow(db,'users',{name:'Synthetic '+ ++n,phone:'1392345'+String(n).padStart(4,'0'),role,org_id,status:'active',password_hash:'fixture'});
  const platform=u('platform_admin',null),admin=u('org_admin',org),teacher=u('teacher',org),student=u('student',org),peer=u('student',org),foreign=u('student',other),foreignAdmin=u('org_admin',other);
@@ -39,7 +39,7 @@ async function fixture(t){
   const r=await app.inject({method,url,headers:who?{authorization:typeof who==='number'?token(who,scope):who}:{},...(body===undefined?{}:{payload:body})});
   assert.equal(r.statusCode,status,r.body);return r.json();
  };
- const consent=async(scope,granted=true,extra={},expected=200,who=admin,child=student)=>(await call(who,'POST',P+'/'+child+'/consent',{scope,granted,confirm:true,...(granted?{guardian_permission_verified:true}:{}),...extra},expected)).data;
+ const consent=async(scope,granted=true,extra={},expected=200,who=admin,child=student)=>(await call(who,'POST',P+'/'+child+'/consent',{scope,granted,confirm:true,...(granted?{institution_authorization_confirmed:true}:{}),...extra},expected)).data;
  const own=async(who=student,scope)=>(await call(who,'GET',P+'/me',undefined,200,scope)).data;
  const configure=()=>{
   saveProviderConfig(db,{provider:'deepseek',base_url:fakeBase+'/chat',api_key:'synthetic-key-chat',upstream_model:'deepseek-chat',default_model:'kaka-chat',enabled:true});
@@ -58,21 +58,52 @@ async function fixture(t){
  const issue=async(owner,s,expected=200)=>(await call(owner,'POST',S+'/'+s.id+'/issue',{revision:s.revision,days:3,confirm_public_share:true},expected)).data;
  return {db,app,org,other,platform,admin,teacher,student,peer,foreign,foreignAdmin,cls,meeting,token,call,consent,own,configure,calls,usage,bal,work,share,approve,issue};
 }
-test('default deny, exact independent consent and role/tenant/guardian read-only, handoff status',async t=>{
+test('default deny, exact independent institutional authorization and role/tenant/retired endpoint, handoff status',async t=>{
  const f=await fixture(t);let s=await f.own();
  assert.deepEqual(Object.keys(s.scopes).sort(),['external_ai','media_upload','public_share']);for(const x of Object.values(s.scopes))assert.deepEqual(x,{granted:false,status:'not_granted',verified_at:null,expires_at:null,revoked_at:null});
  const hand={meeting_id:f.meeting,class_id:f.cls};assert.deepEqual(await f.own(f.student,hand),s);
- await f.consent('external_ai',true,{guardian_permission_verified:false},400);await f.consent('external_ai',true,{confirm:false},400);await f.consent('all',true,{},400);
+ await f.consent('external_ai',true,{institution_authorization_confirmed:false},400);await f.consent('external_ai',true,{confirm:false},400);await f.consent('all',true,{},400);
  await f.consent('external_ai',true,{},404,f.foreignAdmin);await f.consent('external_ai',true,{},403,f.teacher);await f.consent('external_ai',true,{},403,f.platform);await f.consent('external_ai',true,{},403,f.student);
  s=await f.consent('external_ai');assert.equal(s.student_id,f.student);assert.equal(s.scopes.external_ai.granted,true);assert.equal(Date.parse(s.scopes.external_ai.expires_at)-Date.parse(s.scopes.external_ai.verified_at),365*86400000);assert.equal(s.scopes.media_upload.granted,false);assert.equal(s.scopes.public_share.granted,false);
  assert.equal((await f.own(f.peer)).scopes.external_ai.granted,false);
  await f.call(f.foreignAdmin,'GET',P+'?student_id='+f.student,undefined,404);await f.call(f.teacher,'GET',P+'?student_id='+f.student,undefined,403);await f.call(f.student,'GET',P+'/me?student_id='+f.peer,undefined,400);
- const invitation=(await f.call(f.admin,'POST','/api/org/guardian-links',{student_id:f.student,relationship:'parent',consent_verified:true,scope:'learning_summary'},201)).data;
- const p=(await f.call(null,'POST','/api/guardian/claim',{invite_code:invitation.invite_code,password:'Synthetic-protection-pass!',confirm_scope:true},201)).data;
- const guardian='Guardian '+p.session_token;assert.deepEqual((await f.call(guardian,'GET','/api/guardian/student-protection')).data,await f.own());
- await f.call(guardian,'POST',P+'/'+f.student+'/consent',{scope:'media_upload',granted:true,confirm:true,guardian_permission_verified:true},401);
+ // The retired endpoint must not be reachable, even by a normal valid student.
+ await f.call(f.student,'GET','/api/guardian/student-protection',undefined,404);
+ await f.call(null,'GET','/api/guardian/student-protection',undefined,404);
+ // Neither the old flag by itself nor mixed old and new declarations is accepted.
+ await f.call(f.admin,'POST',P+'/'+f.student+'/consent',{scope:'media_upload',granted:true,confirm:true,guardian_permission_verified:true},400);
+ await f.consent('media_upload',true,{guardian_permission_verified:true},400);
+ await f.consent('media_upload',true,{guardian_identity:'untrusted'},400);
+ assert.equal((await f.own()).scopes.media_upload.granted,false);
  assert.equal((await f.consent('external_ai',false)).scopes.external_ai.status,'revoked');assert.equal((await f.own()).scopes.external_ai.granted,false);
- assert.ok(!JSON.stringify(rows(f.db,'SELECT * FROM student_safety_consent_events')).includes('Synthetic-protection-pass'));
+ assert.equal((await f.own()).scopes.public_share.granted,false);
+});
+test('previous valid institution-recorded scope survives decoupling without expanding or reviving other scopes',async t=>{
+ const f=await fixture(t),at=Date.now()-60_000;
+ // Same persisted v14 proof as before the API field rename. No online account,
+ // session, approval or new write is involved.
+ insertRow(f.db,'student_safety_consents',{org_id:f.org,student_id:f.student,scope:'external_ai',status:'granted',revision:1,verified_by:f.admin,verified_ms:at,expires_ms:at+365*86400000,revoked_by:null,revoked_ms:null,updated_ms:at});
+ insertRow(f.db,'student_safety_consent_events',{org_id:f.org,student_id:f.student,scope:'external_ai',revision:1,action:'grant',status:'granted',actor_id:f.admin,occurred_ms:at});
+ await f.consent('media_upload',false);
+ const before=rows(f.db,'SELECT * FROM student_safety_consent_events');
+ const state=await f.own();
+ assert.equal(state.scopes.external_ai.granted,true);assert.equal(state.scopes.external_ai.verified_at,new Date(at).toISOString());
+ assert.equal(state.scopes.media_upload.status,'revoked');assert.equal(state.scopes.public_share.status,'not_granted');
+ assert.equal((await f.call(f.admin,'GET',P+'?student_id='+f.student)).data.scopes.external_ai.granted,true);
+ assert.equal((await f.own(f.peer)).scopes.external_ai.granted,false);
+ assert.deepEqual(rows(f.db,'SELECT * FROM student_safety_consent_events'),before);
+});
+test('institution privacy endpoints enforce secure production transport before request processing',async t=>{
+ const f=await fixture(t),old=process.env.NODE_ENV;
+ try{
+  process.env.NODE_ENV='production';
+  for(const [method,url,payload] of [['GET',P+'/me'],['POST',P+'/'+f.student+'/consent',{scope:'external_ai',granted:true,confirm:true,institution_authorization_confirmed:true}],['GET','/api/org/student-content-events'],['GET','/api/org/media-reviews/status'],['GET',S]]){
+   const r=await f.app.inject({method,url,...(payload?{payload}:{})});
+   assert.equal(r.statusCode,403,r.body);assert.equal(r.json().error.code,'institution_https_required');
+   assert.match(r.headers['cache-control'],/no-store/);assert.equal(r.headers['referrer-policy'],'no-referrer');
+  }
+ }finally{if(old===undefined)delete process.env.NODE_ENV;else process.env.NODE_ENV=old;}
+ assert.equal((await f.own()).scopes.external_ai.granted,false);
 });
 test('demo remains available, actual chat/Hermes/code and text-to-media blocked before any provider/billing without external_ai',async t=>{
  const f=await fixture(t),demo=await f.call(f.student,'POST','/api/org/ai/chat',{...chat,model:'kaka-local'});

@@ -1,10 +1,10 @@
 import {guard} from '../auth.js';
-import {guardianSecureRequest} from './guardians.js';
+import {secureInstitutionRequest} from '../institution-security.js';
 import {createInputReview,listMediaReviews,getMediaReview,getMediaReviewContent,decideMediaReview,withdrawMediaReview,mediaPolicyStatus,configureMediaPolicy,expireMediaReviews} from '../student-media-review.js';
 export async function registerStudentMediaReviewRoutes(app,{db}){
- const base='/api/org/media-reviews',secure=async(req,reply)=>{reply.header('Cache-Control','private, no-store, max-age=0').header('Pragma','no-cache');};
+ const base='/api/org/media-reviews';
  const student=guard(db,['student'],'ai.use'),reader=guard(db,['student','org_admin']),admin=guard(db,['org_admin'],'student_protection.manage'),platform=guard(db,['platform_admin'],'ai.manage');
- const opts=who=>({onRequest:[secure,guardianSecureRequest,who],logLevel:'silent'});
+ const opts=who=>({onRequest:[secureInstitutionRequest,who],logLevel:'silent'});
  app.get(base+'/status',opts(student),async()=>({data:mediaPolicyStatus(db)}));
  app.get(base,opts(reader),async req=>listMediaReviews(db,req));
  app.post(base,{...opts(student),bodyLimit:8*1024*1024},async(req,reply)=>{const result=createInputReview(db,req);return reply.code(result.fresh?201:200).send({data:result.data});});

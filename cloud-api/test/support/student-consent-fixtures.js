@@ -14,6 +14,6 @@ export function grantSyntheticStudentConsents(db,studentIds=null,scopes=['extern
   if(!s)throw new Error('Synthetic student missing');
   let actor=row(db,"SELECT * FROM users WHERE role='org_admin' AND org_id=? AND status='active' ORDER BY id LIMIT 1",[s.org_id]);
   if(!actor){const id=insertRow(db,'users',{org_id:s.org_id,role:'org_admin',status:'active',name:'Synthetic consent fixture administrator',phone:'fixture-consent-admin-'+s.org_id,password_hash:'synthetic-fixture-only'});actor=row(db,'SELECT * FROM users WHERE id=?',[id]);}
-  for(const scope of scopes)changeStudentConsent(db,{user:actor,query:{}},s.id,{scope,granted:true,confirm:true,guardian_permission_verified:true});
+  for(const scope of scopes)changeStudentConsent(db,{user:actor,query:{}},s.id,{scope,granted:true,confirm:true,institution_authorization_confirmed:true});
  }
 }

@@ -187,7 +187,6 @@ test('independent Guardian proof and reminder eligibility stop at child expiry b
   f.set(f.student,value);
   denied(await read('/summary'),'guardian_auth_failed',401);
   denied(await read('/notices/preferences'),'guardian_auth_failed',401);
-  denied(await read('/student-protection'),'guardian_auth_failed',401);
   denied(await login(),'guardian_auth_failed',401);
   denied(await claim(pending.json().data.invite_code),'guardian_auth_failed',401);
   const eligible=await f.request(f.manager,'GET',N+'/recipients?page=1&page_size=1');
@@ -221,7 +220,7 @@ test('anonymous HTML and PNG never expose an expired owner card, independent pla
  assert.equal(rv.statusCode,201);const rev=rv.json().revision;
  assert.equal((await f.request(f.teacher,'POST',W+'/'+w.id+'/publish',{revision_id:rev.id})).statusCode,200);
  const req=await f.request(f.teacher,'POST',S,{work_id:w.id,revision_id:rev.id,title:'Public geometry',description:'Public only',
-  confirm_public_content:true,confirm_guardian_permission:true,confirm_image_rights:true,confirm_copyright:true,
+  confirm_public_content:true,confirm_authorized_content:true,confirm_image_rights:true,confirm_copyright:true,
   confirm_image_from_work:true,image_data_uri:'data:image/png;base64,'+tinyPng().toString('base64')});
  assert.equal(req.statusCode,201);const share=req.json().data;
  const review=await f.request(f.manager,'PUT',S+'/'+share.id+'/review',{revision:share.revision,status:'approved',confirm_public_safe:true});

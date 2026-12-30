@@ -1,11 +1,11 @@
 // Independent, institution-verified safety scopes for every student account.
-// No evidence documents, guardian identity, age or free-text personal data.
+// No evidence documents, personal authorization identities, age or free-text private data.
 import {row,rows,run,tx,insertRow} from './db.js';
 import {HttpError} from './crud.js';
 import {assertStudentContentSafe} from './student-content-safety.js';
 import {recordStudentContentEvent} from './student-content-events.js';
 import {auditAction,identityError,hasPermission} from './permissions.js';
-import {verifyGuardianOrgAdmin,guardianStudentLabel} from './guardian-accounts.js';
+import {verifyInstitutionAdmin,studentDisplayLabel} from './institution-security.js';
 
 export const STUDENT_SAFETY_SCOPES=Object.freeze(['external_ai','media_upload','public_share']);
 const YEAR=365*86400000;
@@ -58,29 +58,29 @@ function view(db,org,id){
  }))};
 }
 function validateBody(b){
- const allowed=['scope','granted','confirm','guardian_permission_verified'];
+ const allowed=['scope','granted','confirm','institution_authorization_confirmed'];
  check(b&&typeof b==='object'&&!Array.isArray(b)&&Object.keys(b).every(k=>allowed.includes(k))&&allowedScope(b.scope)&&typeof b.granted==='boolean'&&b.confirm===true&&
-   (b.granted?b.guardian_permission_verified===true:!Object.hasOwn(b,'guardian_permission_verified')||typeof b.guardian_permission_verified==='boolean'),400,'须明确确认独立用途及已线下核实的监护许可','invalid_student_consent');
+   (b.granted?b.institution_authorization_confirmed===true:!Object.hasOwn(b,'institution_authorization_confirmed')||typeof b.institution_authorization_confirmed==='boolean'),400,'须明确确认独立用途及机构已核实的使用授权','invalid_student_consent');
 }
 function verifyActor(db,req){
- const a=verifyGuardianOrgAdmin(db,req);check(hasPermission(a,'student_protection.manage'),403,'无权登记学生监护许可','forbidden');return a;
+ const a=verifyInstitutionAdmin(db,req);check(hasPermission(a,'student_protection.manage'),403,'无权登记学生机构授权','forbidden');return a;
 }
 // The route authenticates the institution administrator, and this transaction
 // independently verifies current role/tenant/status. No supplied expiry,
-// child identity, guardian record or evidence material is accepted.
+// child identity, third-party identity or evidence material is accepted.
 export function changeStudentConsent(db,req,id,b){
  noQuery(req);validateBody(b);id=idValue(id);
  return tx(db,()=>{
   const actor=verifyActor(db,req),child=student(db,actor.org_id,id);if(!child)notFound();
   const org=actor.org_id,at=Date.now();expiredInTransaction(db,org,id,at);
   const old=get(db,org,id,b.scope);
-  if((!b.granted&&old?.status==='revoked')||(b.granted&&studentConsentGranted(db,org,id,b.scope,at)))return {student_id:id,student_name:guardianStudentLabel(child),...view(db,org,id)};
+  if((!b.granted&&old?.status==='revoked')||(b.granted&&studentConsentGranted(db,org,id,b.scope,at)))return {student_id:id,student_name:studentDisplayLabel(child),...view(db,org,id)};
   const revision=(old?.revision??0)+1,status=b.granted?'granted':'revoked',action=b.granted?(old?.verified_ms!=null?'renew':'grant'):'revoke';
   const verified_by=b.granted?actor.id:old?.verified_by??null,verified_ms=b.granted?at:old?.verified_ms??null,expires_ms=b.granted?at+YEAR:old?.expires_ms??null,revoked_by=b.granted?null:actor.id,revoked_ms=b.granted?null:at;
-  if(old)check(run(db,'UPDATE student_safety_consents SET status=?,revision=?,verified_by=?,verified_ms=?,expires_ms=?,revoked_by=?,revoked_ms=?,updated_ms=? WHERE org_id=? AND student_id=? AND scope=? AND revision=?',[status,revision,verified_by,verified_ms,expires_ms,revoked_by,revoked_ms,at,org,id,b.scope,old.revision]).changes===1,409,'学生监护许可已变更，请刷新','stale_revision');
+  if(old)check(run(db,'UPDATE student_safety_consents SET status=?,revision=?,verified_by=?,verified_ms=?,expires_ms=?,revoked_by=?,revoked_ms=?,updated_ms=? WHERE org_id=? AND student_id=? AND scope=? AND revision=?',[status,revision,verified_by,verified_ms,expires_ms,revoked_by,revoked_ms,at,org,id,b.scope,old.revision]).changes===1,409,'学生机构授权已变更，请刷新','stale_revision');
   else insertRow(db,'student_safety_consents',{org_id:org,student_id:id,scope:b.scope,status,revision,verified_by,verified_ms,expires_ms,revoked_by,revoked_ms,updated_ms:at});
   const next=get(db,org,id,b.scope);event(db,next,action,actor.id,at);audit(db,req,next,action);
-  return {student_id:id,student_name:guardianStudentLabel(child),...view(db,org,id)};
+  return {student_id:id,student_name:studentDisplayLabel(child),...view(db,org,id)};
  });
 }
 function currentUser(db,req){
@@ -93,19 +93,18 @@ export function assertStudentConsent(db,orgId,studentId,scope){
  if(!db.isTransaction)expireStudentConsents(db,orgId,studentId);
  if(!studentConsentGranted(db,orgId,studentId,scope)){
   const label=scope==='external_ai'?'外部 AI 服务':scope==='media_upload'?'向外部 AI 服务发送媒体资料':'公开作品分享';
-  throw err(403,'学生尚未获得或已失去'+label+'的独立监护许可，请联系机构管理员','student_consent_required');
+  throw err(403,'学生尚未获得或已失去'+label+'的独立机构授权，请联系机构管理员','student_consent_required');
  }
 }
 export function createStudentProtectionManager(db){
  return {
   orgGet(req){return tx(db,()=>{
-   const actor=verifyGuardianOrgAdmin(db,req);
+   const actor=verifyInstitutionAdmin(db,req);
    check(Object.keys(req.query||{}).length===1&&req.query.student_id!==undefined,400,'请选择本机构学生','invalid_request');
-   const id=idValue(req.query.student_id),child=student(db,actor.org_id,id);if(!child)notFound();return {student_id:id,student_name:guardianStudentLabel(child),...view(db,actor.org_id,id)};
+   const id=idValue(req.query.student_id),child=student(db,actor.org_id,id);if(!child)notFound();return {student_id:id,student_name:studentDisplayLabel(child),...view(db,actor.org_id,id)};
   });},
   change: (req,id,b)=>changeStudentConsent(db,req,id,b),
-  studentGet(req){return tx(db,()=>{noQuery(req);const a=currentUser(db,req);check(a.role==='student',403,'仅学生可查看本人监护许可','forbidden');return view(db,a.org_id,a.id);});},
-  guardianGet(org,id){if(!student(db,org,id))notFound();return view(db,org,id);}
+  studentGet(req){return tx(db,()=>{noQuery(req);const a=currentUser(db,req);check(a.role==='student',403,'仅学生可查看本人机构授权','forbidden');return view(db,a.org_id,a.id);});}
  };
 }
 // Conservative media detection across actual outbound inputs. Normal code,

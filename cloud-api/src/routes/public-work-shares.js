@@ -3,6 +3,7 @@ import {assertStudentConsent,studentConsentGranted,expireStudentConsents} from '
 import crypto from 'node:crypto';
 import {row,rows,run,tx,updateRow,now} from '../db.js';
 import {guard} from '../auth.js';
+import {secureInstitutionRequest} from '../institution-security.js';
 import {HttpError} from '../crud.js';
 import {auditAction} from '../permissions.js';
 import {orgServiceError} from '../org-service-window.js';
@@ -102,7 +103,7 @@ function dto(db,req,s){
     requested_at:s.requested_at,reviewed_at:s.reviewed_at,review_reason:s.review_reason,revoked_at:s.revoked_at,revocation_reason:s.revocation_reason,expires_at:s.expires_at,
     link_state,can_issue:Boolean(own&&s.status==='approved'&&valid&&validApproval(s)),can_review:Boolean(review&&s.status==='pending'&&valid),
     can_revoke:Boolean((own||review||req.user?.role==='platform_admin')&&['pending','approved'].includes(s.status)),
-    confirmations:{public_content:Boolean(s.public_content),guardian_permission:Boolean(s.guardian_permission),image_rights:Boolean(s.image_rights),copyright:Boolean(s.copyright),image_from_work:Boolean(s.image_from_work)}};
+    confirmations:{public_content:Boolean(s.public_content),authorized_content:Boolean(s.guardian_permission),image_rights:Boolean(s.image_rights),copyright:Boolean(s.copyright),image_from_work:Boolean(s.image_from_work)}};
 }
 const audit=(db,req,action,s,detail={})=>auditAction(db,req,{action,target_type:'public_work_share',target_id:s.id,org_id:s.org_id,detail:{work_id:s.work_id,revision_id:s.revision_id,...detail}});
 const loadMeta=(db,id)=>row(db,'SELECT '+metaCols+' FROM public_work_shares WHERE id=?',[id]);
@@ -121,6 +122,9 @@ function html(s,token){
   </style></head><body><main><div>创意作品 · 静态展示</div><h1>${title}</h1><p>${description}</p>${hasImage(s)?`<img src="/share/${token}/preview.png" alt="已审核的作品静态展示" referrerpolicy="no-referrer">`:''}<footer>此页面仅展示已审核的静态卡片，不包含原始作品文件或账号信息。</footer></main></body></html>`;
 }
 export default async function publicWorkShareRoutes(app,{db,cloudDir}){
+  // Preserve the historical guardian_permission column and card hash proof;
+  // the public API now declares authorized content, never online parent approval.
+  const privateRoute={onRequest:secureInstitutionRequest,logLevel:'silent'};
   const ownerGuard=guard(db,['org_admin','teacher','student'],'public_share.manage');
   const orgReviewer=guard(db,['org_admin'],'public_share.review');
   const platformGuard=guard(db,['platform_admin'],'public_share.supervise');
@@ -143,23 +147,23 @@ export default async function publicWorkShareRoutes(app,{db,cloudDir}){
     const total=Number(row(db,'SELECT COUNT(*) n FROM public_work_shares'+clause,args).n);
     return {data:rows(db,'SELECT '+metaCols+' FROM public_work_shares'+clause+' ORDER BY id DESC LIMIT ? OFFSET ?',[...args,page_size,offset]).map(s=>dto(db,req,s)),total,page,page_size};
   };
-  app.get(O,{preHandler:ownerGuard},listHandler);app.get(A,{preHandler:platformGuard},listHandler);
+  app.get(O,{...privateRoute,preHandler:ownerGuard},listHandler);app.get(A,{...privateRoute,preHandler:platformGuard},listHandler);
   const detail=async(req,reply)=>{noStore(reply);return {data:dto(db,req,load(db,req,urlId(req.params.id,'分享编号')))};};
-  app.get(O+'/:id',{preHandler:ownerGuard},detail);app.get(A+'/:id',{preHandler:platformGuard},detail);
+  app.get(O+'/:id',{...privateRoute,preHandler:ownerGuard},detail);app.get(A+'/:id',{...privateRoute,preHandler:platformGuard},detail);
   const preview=async(req,reply)=>{
     headers(reply);const s=load(db,req,urlId(req.params.id,'分享编号'),{full:true});
     if(s.image_png==null)missing('未提供展示图片');
     if(!bytesValid(s))conflict('展示图片已变更或损坏','share_snapshot_unavailable');
     return reply.type('image/png').send(Buffer.from(s.image_png));
   };
-  app.get(O+'/:id/preview.png',{preHandler:ownerGuard},preview);app.get(A+'/:id/preview.png',{preHandler:platformGuard},preview);
+  app.get(O+'/:id/preview.png',{...privateRoute,preHandler:ownerGuard},preview);app.get(A+'/:id/preview.png',{...privateRoute,preHandler:platformGuard},preview);
 
-  app.post(O,{preHandler:ownerGuard,bodyLimit:8*1024*1024},async(req,reply)=>{
+  app.post(O,{...privateRoute,preHandler:ownerGuard,bodyLimit:8*1024*1024},async(req,reply)=>{
     noStore(reply);const b=req.body;
-    fields(b,['work_id','revision_id','title','description','image_data_uri','confirm_public_content','confirm_guardian_permission','confirm_image_rights','confirm_copyright','confirm_image_from_work']);
+    fields(b,['work_id','revision_id','title','description','image_data_uri','confirm_public_content','confirm_authorized_content','confirm_image_rights','confirm_copyright','confirm_image_from_work']);
     const workId=int(b.work_id,'作品编号'),revId=int(b.revision_id,'发布版本编号');
-    for(const field of ['confirm_public_content','confirm_guardian_permission','confirm_image_rights','confirm_copyright'])
-      if(b[field]!==true)bad('请明确确认公开内容、监护许可及肖像版权声明（如不涉及也需确认）','share_confirmation_required');
+    for(const field of ['confirm_public_content','confirm_authorized_content','confirm_image_rights','confirm_copyright'])
+      if(b[field]!==true)bad('请明确确认公开内容、所需机构使用授权及肖像版权声明（如不涉及也需确认）','share_confirmation_required');
     if(req.user.role==='student')assertStudentConsent(db,req.user.org_id,req.user.id,'public_share');
     const title=plain(b.title,80,true),description=plain(b.description,400);
     let image=null,imageHash=null;
@@ -185,7 +189,7 @@ export default async function publicWorkShareRoutes(app,{db,cloudDir}){
     });
     return reply.code(201).send({data:s});
   });
-  app.put(O+'/:id/review',{preHandler:orgReviewer},async(req,reply)=>{
+  app.put(O+'/:id/review',{...privateRoute,preHandler:orgReviewer},async(req,reply)=>{
     noStore(reply);
     if(req.body?.status==='approved'){const prior=load(db,req,urlId(req.params.id,'分享编号'));if(prior.owner_role==='student')assertStudentConsent(db,prior.org_id,prior.owner_id,'public_share');}
     return tx(db,()=>{
@@ -204,7 +208,7 @@ export default async function publicWorkShareRoutes(app,{db,cloudDir}){
       const next=loadMeta(db,s.id);audit(db,req,'public_share.review',next,{status:b.status,revision:next.revision});return {data:dto(db,req,next)};
     });
   });
-  app.post(O+'/:id/issue',{preHandler:ownerGuard},async(req,reply)=>{
+  app.post(O+'/:id/issue',{...privateRoute,preHandler:ownerGuard},async(req,reply)=>{
     noStore(reply);
     const prior=load(db,req,urlId(req.params.id,'分享编号'),{ownerOnly:true});if(prior.owner_role==='student')assertStudentConsent(db,prior.org_id,prior.owner_id,'public_share');
     return tx(db,()=>{
@@ -233,7 +237,7 @@ export default async function publicWorkShareRoutes(app,{db,cloudDir}){
       const next=loadMeta(db,s.id);audit(db,req,'public_share.revoke',next);return {data:dto(db,req,next)};
     });
   };
-  app.post(O+'/:id/revoke',{preHandler:revokeOrgGuard},revoke);app.post(A+'/:id/revoke',{preHandler:revokePlatformGuard},revoke);
+  app.post(O+'/:id/revoke',{...privateRoute,preHandler:revokeOrgGuard},revoke);app.post(A+'/:id/revoke',{...privateRoute,preHandler:revokePlatformGuard},revoke);
 
   // Only these two static endpoints exist. No listing, original files, arbitrary
   // paths, scripts, redirects, or externally loaded assets are served.

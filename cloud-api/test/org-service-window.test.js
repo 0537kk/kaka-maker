@@ -150,7 +150,6 @@ test('independent Guardian claim/login/existing summary and preferences fail clo
   f.update(start,end);
   expectDenied(await read('/summary'),'guardian_auth_failed',401);
   expectDenied(await read('/notices/preferences'),'guardian_auth_failed',401);
-  expectDenied(await read('/student-protection'),'guardian_auth_failed',401);
   expectDenied(await login(),'guardian_auth_failed',401);
   expectDenied(await claim(pending.json().data.invite_code),'guardian_auth_failed',401);
  }
@@ -180,7 +179,7 @@ test('anonymous public work HTML and PNG are unavailable during service gaps whi
  assert.equal((await f.request(f.teacher,'POST',W+'/'+w.id+'/publish',{revision_id:rev.id})).statusCode,200);
  const png=tinyPng();
  const req=await f.request(f.teacher,'POST',S,{work_id:w.id,revision_id:rev.id,title:'Public geometry',description:'Public only',
-  confirm_public_content:true,confirm_guardian_permission:true,confirm_image_rights:true,confirm_copyright:true,
+  confirm_public_content:true,confirm_authorized_content:true,confirm_image_rights:true,confirm_copyright:true,
   confirm_image_from_work:true,image_data_uri:'data:image/png;base64,'+png.toString('base64')});
  assert.equal(req.statusCode,201);const share=req.json().data;
  const review=await f.request(f.manager,'PUT',S+'/'+share.id+'/review',{revision:share.revision,status:'approved',confirm_public_safe:true});
