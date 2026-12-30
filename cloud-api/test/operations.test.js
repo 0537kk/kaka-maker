@@ -20,8 +20,7 @@ async function fixture(t,{production=false,proxy,logger=false}={}){
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'ops-fixture-')),file=path.join(dir,'fixture.sqlite'),cloudDir=path.join(dir,'cloud'),runtimeDir=path.join(dir,'mirror');
   fs.mkdirSync(cloudDir);fs.mkdirSync(runtimeDir);
   envFor(t,{NODE_ENV:production?'production':'test',KAKA_TRUST_PROXY:undefined,KAKA_TRUSTED_PROXY_CIDRS:proxy,
-    KAKA_JWT_SECRET:crypto.randomBytes(40).toString('hex'),KAKA_RUNTIME_DIR:runtimeDir,
-    KAKA_GUARDIAN_ENABLED:'true',KAKA_GUARDIAN_RATE_SECRET:crypto.randomBytes(40).toString('hex')});
+    KAKA_JWT_SECRET:crypto.randomBytes(40).toString('hex'),KAKA_RUNTIME_DIR:runtimeDir});
   const db=openDb(file);
   const org=insertRow(db,'orgs',{name:'Synthetic org',code:'OPS'});
   const ids={};
@@ -60,23 +59,22 @@ test('startup rejects unbounded production proxy trust before creating a new app
   assert.equal(fs.existsSync(file),false);
 });
 
-test('trusted immediate proxy only can establish HTTPS; untrusted forwarded proto and forged forwarded addresses denied before parsing guardian/report bodies',async t=>{
+test('trusted immediate proxy only can establish HTTPS; untrusted forwarded proto and forged forwarded addresses denied before parsing institutional protection/report bodies',async t=>{
   const f=await fixture(t,{production:true,proxy:'192.0.2.10/32,2001:db8:1::/64'});
   const headers={'x-forwarded-proto':'https','x-forwarded-for':'192.0.2.10'};
   for(const remoteAddress of ['203.0.113.7','192.0.2.11','2001:db8:2::1']){
-    let r=await f.call('/api/guardian/status',null,{remoteAddress,headers});
-    assert.deepEqual(r.json(),{data:{mode:'disabled',available:false}});
-    for(const [url,role,code] of [['/api/guardian/login',null,'guardian_https_required'],['/api/org/safety-reports','student','safety_report_https_required']]){
+    let r;
+    for(const [url,role,code] of [['/api/org/student-content-events/1/acknowledge','org_admin','institution_https_required'],['/api/org/safety-reports','student','safety_report_https_required']]){
       r=await f.call(url,role,{method:'POST',remoteAddress,headers:{...headers,'content-type':'application/json'},payload:'{"broken":'});
       assert.equal(r.statusCode,403,r.body);assert.equal(r.json().error.code,code);
     }
   }
   for(const remoteAddress of ['192.0.2.10','::ffff:192.0.2.10','2001:db8:1::a']){
-    const r=await f.call('/api/guardian/status',null,{remoteAddress,headers});
-    assert.deepEqual(r.json(),{data:{mode:'enabled',available:true}});
+    const r=await f.call('/api/org/student-content-events','org_admin',{remoteAddress,headers});
+    assert.equal(r.statusCode,200,r.body);
     assert.equal((await f.call('/api/org/safety-reports','student',{remoteAddress,headers})).statusCode,200);
-    const clear=await f.call('/api/guardian/status',null,{remoteAddress,headers:{'x-forwarded-proto':'http'}});
-    assert.equal(clear.json().data.available,false);
+    const clear=await f.call('/api/org/student-content-events','org_admin',{remoteAddress,headers:{'x-forwarded-proto':'http'}});
+    assert.equal(clear.statusCode,403);assert.equal(clear.json().error.code,'institution_https_required');
   }
 });
 

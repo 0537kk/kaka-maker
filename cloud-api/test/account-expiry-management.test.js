@@ -124,24 +124,16 @@ test('expiry denial or renewal never silently changes seat usage, old status, va
  assert.equal(data(await f.req(f.manager,'POST','/api/org/accounts',f.candidate('student',f.a)),201).account_expires_at,null);
 });
 
-test('expiry change retires exactly the affected actor handoffs and child guardian sessions; lapsed author links cannot revive',async t=>{
+test('expiry change retires exactly affected actor handoffs; lapsed author links cannot revive',async t=>{
  const f=await fixture(t),at=Date.now()-1000;
  const handoff=(issuer,user,unique)=>insertRow(f.db,'handoffs',{token:'handoff-fixture-'+unique,user_id:user,issued_by:issuer,user_token_version:0,meeting_id:123,used:0,expires_at:FUTURE});
  const incoming=handoff(f.teacher,f.student,1),outgoing=handoff(f.teacher,f.foreignStudent,2),unrelated=handoff(f.foreignManager,f.foreignStudent,3);
- const session=(org,student,issuer,suffix)=>{
-   const link_id=insertRow(f.db,'guardian_links',{org_id:org,student_id:student,issued_by:issuer,relationship:'parent',scope:'learning_summary',consent_verified:1,status:'active',created_ms:at,invite_expires_ms:at+1000,claimed_ms:at});
-   const account_id=insertRow(f.db,'guardian_accounts',{link_id,login_digest:'login-expiry-'+suffix,password_hash:'synthetic fixture',created_ms:at,consent_scope:'learning_summary'});
-   return insertRow(f.db,'guardian_sessions',{account_id,link_id,token_digest:'guardian-expiry-'+suffix,issued_ms:at,expires_ms:at+3600000});
- };
- const ownSession=session(f.a,f.student,f.manager,'own'),otherSession=session(f.b,f.foreignStudent,f.foreignManager,'foreign');
  const share=(org,owner,unique)=>insertRow(f.db,'public_work_shares',{org_id:org,owner_id:owner,owner_role:'student',work_id:unique,revision_id:unique,revision_number:1,snapshot_hash:'a'.repeat(64),card_hash:'b'.repeat(64),title:'Synthetic public card',public_content:1,guardian_permission:1,image_rights:1,copyright:1,status:'approved',reviewed_at:'2025-01-01',reviewed_by:f.manager,token_digest:'public-expiry-'+unique,issued_at:'2025-01-01',expires_at:FUTURE});
  const ownShare=share(f.a,f.student,123401),foreignShare=share(f.b,f.foreignStudent,123402);
  const used=id=>row(f.db,'SELECT used FROM handoffs WHERE id=?',[id]).used;
- const guardian=id=>row(f.db,'SELECT * FROM guardian_sessions WHERE id=?',[id]);
  const card=id=>row(f.db,'SELECT * FROM public_work_shares WHERE id=?',[id]);
  data(await f.req(f.manager,'PUT','/api/org/accounts/'+f.student,{account_expires_at:FUTURE}));
  assert.equal(used(incoming),1);assert.equal(used(outgoing),0);assert.equal(used(unrelated),0);
- assert.ok(guardian(ownSession).revoked_ms>=at);assert.equal(guardian(otherSession).revoked_ms,null);
  assert.equal(card(ownShare).status,'approved');assert.equal(card(foreignShare).status,'approved');
  data(await f.req(f.manager,'PUT','/api/org/accounts/'+f.teacher,{account_expires_at:FUTURE}));
  assert.equal(used(outgoing),1);assert.equal(used(unrelated),0);
@@ -152,5 +144,5 @@ test('expiry change retires exactly the affected actor handoffs and child guardi
  const after=card(ownShare);
  assert.equal(after.status,'revoked');assert.equal(after.token_digest,null);assert.equal(after.revision,before.revision+1);
  assert.equal(after.reviewed_at,before.reviewed_at);assert.equal(after.issued_at,before.issued_at);
- assert.equal(card(foreignShare).status,'approved');assert.equal(guardian(otherSession).revoked_ms,null);
+ assert.equal(card(foreignShare).status,'approved');
 });

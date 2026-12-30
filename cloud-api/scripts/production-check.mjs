@@ -102,7 +102,7 @@ function wechatConfigShape(e){
 }
 
 export function checkProductionConfig({env=process.env,repoRoot=rootDefault,platform=process.platform,nodeVersion=process.versions.node,sqliteBuiltin=isBuiltin('node:sqlite'),allowInitialBootstrap=false}={}){
- const checks=[],integrations={ai_key:'not_ready',sms:'disabled',wechat_payment:'disabled',wechat_refunds:'disabled',guardian:'disabled',wechat_subscription:'not_connected'};
+ const checks=[],integrations={ai_key:'not_ready',sms:'disabled',wechat_payment:'disabled',wechat_refunds:'disabled'};
  const emit=(id,status,code,message)=>checks.push({id,status,code,message});
  const pass=(id,code,message)=>emit(id,'pass',code,message),warn=(id,code,message)=>emit(id,'warn',code,message),error=(id,code,message)=>emit(id,'error',code,message);
  if(env.NODE_ENV==='production')pass('environment','production_mode_ok','生产模式已显式开启。');else error('environment','production_mode_required','必须显式使用生产模式；禁止演示数据初始化。');
@@ -192,15 +192,6 @@ export function checkProductionConfig({env=process.env,repoRoot=rootDefault,plat
   integrations.wechat_refunds=integrations.wechat_payment==='configured_unverified'?'configured_unverified':'not_ready';
   (integrations.wechat_refunds==='not_ready'?error:warn)('wechat_refunds',integrations.wechat_refunds==='not_ready'?'refunds_not_ready':'refunds_configured_unverified','退款申请配置尚未实测；应完成独立受控验收后再启用。');
  }else if(env.KAKA_WXPAY_REFUNDS_ENABLED!==undefined&&!['','false'].includes(env.KAKA_WXPAY_REFUNDS_ENABLED)){integrations.wechat_refunds='not_ready';error('wechat_refunds','refunds_not_ready','退款开关不是认可的布尔配置。');}
- const guardianMode=env.KAKA_GUARDIAN_ENABLED||'false';
- if(guardianMode==='false')pass('guardian','guardian_disabled','家长授权通道关闭。');
- else if(guardianMode!=='true'){integrations.guardian='not_ready';error('guardian','guardian_mode_invalid','家长通道应明确启用或关闭。');}
- else{
-  const g=env.KAKA_GUARDIAN_RATE_SECRET;
-  integrations.guardian=strong(g)&&g.length<=1024&&g!==env.KAKA_JWT_SECRET&&g!==env.KAKA_AI_ENC_KEY?'configured_unverified':'not_ready';
-  (integrations.guardian==='not_ready'?error:warn)('guardian',integrations.guardian==='not_ready'?'guardian_not_ready':'guardian_configured_unverified',integrations.guardian==='not_ready'?'家长通道缺少独立有效的安全限流密钥。':'家长限流密钥格式通过；未验证实际登录、授权或 HTTPS。');
- }
- warn('wechat_subscription','wechat_subscription_not_connected','微信订阅消息仍未接通正式渠道，不会外发。');
  return {ok:!checks.some(c=>c.status==='error'),schema_version:1,kind:'production_preflight',checks,integrations};
 }
 function cli(){

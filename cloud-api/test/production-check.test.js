@@ -17,14 +17,14 @@ function fixture(t,{existing=true}={}){
  fs.mkdirSync(data,{mode:0o700});fs.mkdirSync(path.join(repo,'admin-web','dist'),{recursive:true});fs.writeFileSync(path.join(repo,'admin-web','dist','index.html'),'<html>synthetic bundle</html>');
  const db=path.join(data,'kaka.sqlite');
  if(existing){const d=new DatabaseSync(db);try{d.exec("CREATE TABLE fixture(id INTEGER); PRAGMA user_version=3; INSERT INTO fixture VALUES(5)");}finally{d.close();}fs.chmodSync(db,0o600);}
- const env={NODE_ENV:'production',KAKA_DATA_DIR:data,KAKA_JWT_SECRET:secret(),KAKA_AI_ENC_KEY:secret(),HOST:'127.0.0.1',PORT:'8787',KAKA_TRUSTED_PROXY_CIDRS:'127.0.0.1/32',KAKA_SMS_MODE:'disabled',KAKA_PAYMENT_MODE:'disabled',KAKA_GUARDIAN_ENABLED:'false'};
+ const env={NODE_ENV:'production',KAKA_DATA_DIR:data,KAKA_JWT_SECRET:secret(),KAKA_AI_ENC_KEY:secret(),HOST:'127.0.0.1',PORT:'8787',KAKA_TRUSTED_PROXY_CIDRS:'127.0.0.1/32',KAKA_SMS_MODE:'disabled',KAKA_PAYMENT_MODE:'disabled'};
  const check=(over={},options={})=>checkProductionConfig({env:{...env,...over},repoRoot:repo,platform:process.platform,nodeVersion:'22.17.1',sqliteBuiltin:true,...options});
  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));return {root,data,repo,db,env,check};
 }
 function assertNoSensitive(r,values){const serialized=typeof r==='string'?r:JSON.stringify(r);for(const v of values)assert.ok(!serialized.includes(v),'Configuration value leaked');}
 test('real header-only check on stopped synthetic database; no migrations, seed, WAL side effects, secret values or paths',t=>{
  const f=fixture(t),before=sha(f.db),files=fs.readdirSync(f.data).sort();
- const r=f.check();assert.equal(r.ok,true);assert.equal(r.integrations.ai_key,'configured_unverified');assert.equal(r.integrations.sms,'disabled');assert.equal(r.integrations.wechat_payment,'disabled');assert.equal(r.integrations.guardian,'disabled');assert.ok(codes(r).has('db_header_ok'));assert.ok(codes(r).has('trusted_proxy_explicit'));
+ const r=f.check();assert.equal(r.ok,true);assert.equal(r.integrations.ai_key,'configured_unverified');assert.equal(r.integrations.sms,'disabled');assert.equal(r.integrations.wechat_payment,'disabled');assert.equal(Object.hasOwn(r.integrations,'guardian'),false);assert.equal(Object.hasOwn(r.integrations,'wechat_subscription'),false);assert.ok(codes(r).has('db_header_ok'));assert.ok(codes(r).has('trusted_proxy_explicit'));
  assertNoSensitive(r,[f.data,f.db,f.repo,f.env.KAKA_AI_ENC_KEY,f.env.KAKA_JWT_SECRET]);
  assert.equal(sha(f.db),before);assert.deepEqual(fs.readdirSync(f.data).sort(),files);
  const d=new DatabaseSync(f.db,{readOnly:true});try{assert.equal(d.prepare('PRAGMA user_version').get().user_version,3);assert.equal(d.prepare('SELECT COUNT(*) n FROM fixture').get().n,1);assert.equal(d.prepare("SELECT COUNT(*) n FROM sqlite_master WHERE name='users'").get().n,0);}finally{d.close();}
@@ -76,21 +76,20 @@ test('AI key environment/file advice is fail closed for invalid configured keys 
  assert.equal(f.check({KAKA_AI_ENC_KEY:f.env.KAKA_JWT_SECRET}).ok,false);
 });
 test('optional providers are disabled/not_ready rather than pretending live verification; demo mode denied for production',t=>{
- const f=fixture(t),r=f.check({KAKA_SMS_MODE:'tencent',KAKA_PAYMENT_MODE:'wechat',KAKA_GUARDIAN_ENABLED:'true'});
- assert.equal(r.ok,false);for(const code of ['sms_not_ready','payment_not_ready','guardian_not_ready'])assert.equal(r.checks.find(x=>x.code===code)?.status,'error');assert.equal(r.integrations.sms,'not_ready');assert.equal(r.integrations.wechat_payment,'not_ready');assert.equal(r.integrations.guardian,'not_ready');
+ const f=fixture(t),r=f.check({KAKA_SMS_MODE:'tencent',KAKA_PAYMENT_MODE:'wechat'});
+ assert.equal(r.ok,false);for(const code of ['sms_not_ready','payment_not_ready'])assert.equal(r.checks.find(x=>x.code===code)?.status,'error');assert.equal(r.integrations.sms,'not_ready');assert.equal(r.integrations.wechat_payment,'not_ready');
  assert.equal(f.check({KAKA_SMS_MODE:'dev'}).ok,false);assert.equal(f.check({KAKA_PAYMENT_MODE:'dev'}).ok,false);
- const configured=f.check({KAKA_GUARDIAN_ENABLED:'true',KAKA_GUARDIAN_RATE_SECRET:secret()});assert.equal(configured.integrations.guardian,'configured_unverified');
- assert.equal(f.check({KAKA_GUARDIAN_ENABLED:'true',KAKA_GUARDIAN_RATE_SECRET:f.env.KAKA_JWT_SECRET}).integrations.guardian,'not_ready');assert.equal(f.check({KAKA_GUARDIAN_ENABLED:'true',KAKA_GUARDIAN_RATE_SECRET:f.env.KAKA_JWT_SECRET}).ok,false);const refund=f.check({KAKA_WXPAY_REFUNDS_ENABLED:'true'});assert.equal(refund.ok,false);assert.equal(refund.integrations.wechat_refunds,'not_ready');
+ const obsolete=f.check({KAKA_GUARDIAN_ENABLED:'true',KAKA_GUARDIAN_RATE_SECRET:secret()});assert.equal(obsolete.ok,true);assert.equal(Object.hasOwn(obsolete.integrations,'guardian'),false);assert.equal(Object.hasOwn(obsolete.integrations,'wechat_subscription'),false);const refund=f.check({KAKA_WXPAY_REFUNDS_ENABLED:'true'});assert.equal(refund.ok,false);assert.equal(refund.integrations.wechat_refunds,'not_ready');
  // Synthetic complete format only; neither real key exchange nor network.
  const merchant=crypto.generateKeyPairSync('rsa',{modulusLength:2048}),provider=crypto.generateKeyPairSync('rsa',{modulusLength:2048});
  const privateFile=path.join(f.data,'merchant-test.pem'),publicFile=path.join(f.data,'platform-test.pem');
  fs.writeFileSync(privateFile,merchant.privateKey.export({type:'pkcs8',format:'pem'}),{mode:0o600});
  fs.writeFileSync(publicFile,provider.publicKey.export({type:'spki',format:'pem'}),{mode:0o600});
  const staticConfig={KAKA_SMS_MODE:'tencent',KAKA_SMS_SECRET_ID:secret(),KAKA_SMS_SECRET_KEY:secret(),KAKA_SMS_SDK_APP_ID:'1234567890',KAKA_SMS_REGION:'ap-guangzhou',KAKA_SMS_SIGN_NAME:'Synthetic fixture',KAKA_SMS_RESET_TEMPLATE_ID:'123456',KAKA_SMS_BIND_TEMPLATE_ID:'123457',KAKA_SMS_OTP_SECRET:secret(),
- KAKA_PAYMENT_MODE:'wechat',KAKA_WXPAY_APPID:'wx0123456789abcdef',KAKA_WXPAY_MCHID:'1234567890',KAKA_WXPAY_MERCHANT_SERIAL:secret(),KAKA_WXPAY_PLATFORM_KEY_ID:'PUB_KEY_ID_12345',KAKA_WXPAY_API_V3_KEY:crypto.randomBytes(16).toString('hex'),KAKA_WXPAY_NOTIFY_URL:'https://fixture.invalid/api/payments/wechat/notify',KAKA_WXPAY_MERCHANT_PRIVATE_KEY_FILE:privateFile,KAKA_WXPAY_PLATFORM_PUBLIC_KEY_FILE:publicFile,KAKA_WXPAY_REFUNDS_ENABLED:'true',KAKA_GUARDIAN_ENABLED:'true',KAKA_GUARDIAN_RATE_SECRET:secret()};
+ KAKA_PAYMENT_MODE:'wechat',KAKA_WXPAY_APPID:'wx0123456789abcdef',KAKA_WXPAY_MCHID:'1234567890',KAKA_WXPAY_MERCHANT_SERIAL:secret(),KAKA_WXPAY_PLATFORM_KEY_ID:'PUB_KEY_ID_12345',KAKA_WXPAY_API_V3_KEY:crypto.randomBytes(16).toString('hex'),KAKA_WXPAY_NOTIFY_URL:'https://fixture.invalid/api/payments/wechat/notify',KAKA_WXPAY_MERCHANT_PRIVATE_KEY_FILE:privateFile,KAKA_WXPAY_PLATFORM_PUBLIC_KEY_FILE:publicFile,KAKA_WXPAY_REFUNDS_ENABLED:'true'};
  const full=f.check(staticConfig);assert.equal(full.ok,true);
- for(const key of ['sms','wechat_payment','wechat_refunds','guardian'])assert.equal(full.integrations[key],'configured_unverified',key);
- for(const code of ['sms_configured_unverified','payment_configured_unverified','refunds_configured_unverified','guardian_configured_unverified'])assert.equal(full.checks.find(x=>x.code===code)?.status,'warn');
+ for(const key of ['sms','wechat_payment','wechat_refunds'])assert.equal(full.integrations[key],'configured_unverified',key);
+ for(const code of ['sms_configured_unverified','payment_configured_unverified','refunds_configured_unverified'])assert.equal(full.checks.find(x=>x.code===code)?.status,'warn');
  assertNoSensitive(full,[privateFile,publicFile,staticConfig.KAKA_SMS_SECRET_ID,staticConfig.KAKA_WXPAY_API_V3_KEY,staticConfig.KAKA_WXPAY_MERCHANT_SERIAL]);
  fs.rmSync(path.join(f.repo,'admin-web','dist','index.html'));assert.equal(f.check().ok,false);
 });

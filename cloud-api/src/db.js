@@ -3,11 +3,12 @@ import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import {retireGuardianLegacy} from './retire-guardian-legacy.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const DATA_DIR = process.env.KAKA_DATA_DIR || path.resolve(__dirname, '..', 'data');
 export const CLOUD_DIR = path.join(DATA_DIR, 'cloud');
-export const CURRENT_SCHEMA_VERSION = 31;
+export const CURRENT_SCHEMA_VERSION = 32;
 
 export function openDb(dbPath = process.env.KAKA_DB || path.join(DATA_DIR, 'kaka.sqlite')) {
   fs.mkdirSync(path.dirname(dbPath), { recursive: true });
@@ -413,6 +414,8 @@ function migrateRbac(db) {
       for(const t of ['guardian_academic_permissions','guardian_academic_events'])if(Number(db.prepare('SELECT COUNT(*) n FROM '+t).get().n)>0)throw new Error('家长教务扩展迁移发现未核实记录');
       db.exec('PRAGMA user_version = 31');
     }
+    retireGuardianLegacy(db,version);
+    if(version<32)db.exec('PRAGMA user_version = 32');
     db.exec('COMMIT');
   } catch (err) {
     db.exec('ROLLBACK');

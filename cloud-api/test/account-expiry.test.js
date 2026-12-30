@@ -10,14 +10,13 @@ const temp=fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()),'kaka-account-e
 for(const key of Object.keys(process.env))if(key.startsWith('KAKA_'))delete process.env[key];
 Object.assign(process.env,{NODE_ENV:'test',KAKA_DATA_DIR:temp,KAKA_DB:path.join(temp,'unused.sqlite'),
  KAKA_JWT_SECRET:crypto.randomBytes(32).toString('hex'),KAKA_AI_ENC_KEY:crypto.randomBytes(32).toString('hex'),
- KAKA_PAYMENT_MODE:'disabled',KAKA_SMS_MODE:'dev',KAKA_GUARDIAN_ENABLED:'true',KAKA_GUARDIAN_RATE_SECRET:crypto.randomBytes(32).toString('hex')});
+ KAKA_PAYMENT_MODE:'disabled',KAKA_SMS_MODE:'dev'});
 after(()=>fs.rmSync(temp,{recursive:true,force:true}));
 const {openDb,insertRow,row,run}=await import('../src/db.js');
 const {buildApp}=await import('../src/app.js');
 const {signToken,verifyToken,hashPassword}=await import('../src/auth.js');
 const {prepareInitialUsers}=await import('../src/bootstrap.js');
 const PASSWORD='Synthetic-Account-Expiry-Only!';
-const gPwd='Synthetic-Guardian-Expiry-Only!';
 const iso=ms=>new Date(ms).toISOString();
 const past='1900-01-01T00:00:00.000Z';
 
@@ -36,10 +35,9 @@ async function fixture(t){
  const app=await buildApp({db,cloudDir:dir});t.after(async()=>{await app.close();db.close();fs.rmSync(dir,{recursive:true,force:true})});
  const tokens=new Map([keeper,platform,manager,teacher,student,otherUser].map(u=>[u.id,signToken(u)]));
  const request=(who,method,url,payload)=>app.inject({method,url,payload,headers:who?{authorization:'Bearer '+(typeof who==='string'?who:tokens.get(who.id))}:{}});
- const guardian=(token,method,url,payload)=>app.inject({method,url,payload,headers:token?{authorization:'Guardian '+token}:{}});
  const set=(u,date)=>run(db,'UPDATE users SET account_expires_at=? WHERE id=?',[date,u.id]);
  const login=u=>request(null,'POST','/api/auth/login',{account:u.phone,password:PASSWORD});
- return {db,org,other,keeper,platform,manager,teacher,student,otherUser,request,guardian,set,login};
+ return {db,org,other,keeper,platform,manager,teacher,student,otherUser,request,set,login};
 }
 function denied(response,code,status=403){
  assert.equal(response.statusCode,status);
@@ -158,52 +156,6 @@ test('strict ISO/offset normalization, canonical storage and exact millisecond e
  assert.equal(accountExpiryError({account_expires_at:'2026-01-01T00:00:00Z'},n).code,'account_expiry_invalid');
  assert.equal(accountExpiryError({},n).code,'account_expiry_invalid');
  assert.equal(accountExpiryError({account_expires_at:null},NaN).code,'account_expiry_invalid');
-});
-
-test('independent Guardian proof and reminder eligibility stop at child expiry but preserve historical link',async t=>{
- const f=await fixture(t),G='/api/guardian',L='/api/org/guardian-links',N='/api/org/guardian-notices';
- const invite=(studentId=f.student.id)=>f.request(f.manager,'POST',L,{student_id:studentId,relationship:'guardian',consent_verified:true,scope:'learning_summary'});
- const inv=await invite(),pending=await invite();assert.equal(inv.statusCode,201);assert.equal(pending.statusCode,201);
- const claim=code=>f.guardian(null,'POST',G+'/claim',{invite_code:code,password:gPwd,confirm_scope:true});
- const claimed=await claim(inv.json().data.invite_code);assert.equal(claimed.statusCode,201);
- const parent=claimed.json().data;
- const read=url=>f.guardian(parent.session_token,'GET',G+url);
- const login=()=>f.guardian(null,'POST',G+'/login',{login_id:parent.login_id,password:gPwd});
- assert.equal((await read('/summary')).statusCode,200);
- assert.equal((await f.request(f.manager,'PUT',N+'/settings',{internal_enabled:true,confirm:true})).statusCode,200);
- assert.equal((await f.guardian(parent.session_token,'PUT',G+'/notices/preferences',{internal_enabled:true,confirm:true})).statusCode,200);
- // A distinct never-expired student remains eligible. Exercise actual
- // pagination after filtering an otherwise active but expired student.
- const separate=insertRow(f.db,'users',{org_id:f.org,role:'student',status:'active',name:'Separate synthetic',phone:'139'+String(crypto.randomInt(10000000,99999999)),password_hash:hashPassword(PASSWORD)});
- const secondInvitation=await invite(separate);assert.equal(secondInvitation.statusCode,201);
- const secondClaim=await claim(secondInvitation.json().data.invite_code);assert.equal(secondClaim.statusCode,201);
- assert.equal((await f.guardian(secondClaim.json().data.session_token,'PUT',G+'/notices/preferences',{internal_enabled:true,confirm:true})).statusCode,200);
- const firstPage=await f.request(f.manager,'GET',N+'/recipients?page=1&page_size=1'),secondPage=await f.request(f.manager,'GET',N+'/recipients?page=2&page_size=1');
- assert.equal(firstPage.json().total,2);assert.equal(firstPage.json().data.length,1);assert.equal(secondPage.json().data.length,1);
- assert.notEqual(firstPage.json().data[0].student_id,secondPage.json().data[0].student_id);
- const count=()=>f.request(f.keeper,'GET','/api/admin/guardian-links/summary?org_id='+f.org);
- const before=(await count()).json().data[0];assert.equal(before.active_count,2);assert.equal(before.pending_count,1);
- for(const value of [past,'2026-01-01T00:00:00Z']){
-  f.set(f.student,value);
-  denied(await read('/summary'),'guardian_auth_failed',401);
-  denied(await read('/notices/preferences'),'guardian_auth_failed',401);
-  denied(await login(),'guardian_auth_failed',401);
-  denied(await claim(pending.json().data.invite_code),'guardian_auth_failed',401);
-  const eligible=await f.request(f.manager,'GET',N+'/recipients?page=1&page_size=1');
-  assert.equal(eligible.statusCode,200);assert.equal(eligible.json().total,1);assert.equal(eligible.json().data.length,1);assert.equal(eligible.json().data[0].student_id,separate);
-  const afterPage=await f.request(f.manager,'GET',N+'/recipients?page=2&page_size=1');
-  assert.equal(afterPage.json().total,1);assert.deepEqual(afterPage.json().data,[]);
-  const historical=await f.request(f.manager,'GET',L+'?student_id='+f.student.id);
-  assert.equal(historical.statusCode,200);assert.equal(historical.json().total,2);
-  assert.ok(historical.json().data.every(x=>x.status==='ineligible'&&x.can_revoke));
-  assert.equal((await invite()).statusCode,404);
-  const notice=await f.request(f.manager,'POST',N,{link_id:inv.json().data.id,request_id:'synthetic-expiry-'+crypto.randomBytes(16).toString('hex'),confirm:true});
-  assert.equal(notice.statusCode,409);
-  const after=(await count()).json().data[0];assert.equal(after.active_count,1);assert.equal(after.pending_count,0);assert.equal(after.total_count,3);
- }
- assert.equal(row(f.db,'SELECT COUNT(*) n FROM guardian_links WHERE org_id=?',[f.org]).n,3);
- assert.equal(row(f.db,'SELECT COUNT(*) n FROM guardian_notices').n,0);
- assert.equal((await f.guardian(parent.session_token,'POST',G+'/logout')).statusCode,200);
 });
 
 function tinyPng(){

@@ -25,7 +25,7 @@ function envFor(t,values){
 }
 function childEnv(dir,mode){
  const env={...process.env,KAKA_DATA_DIR:dir,KAKA_DB:path.join(dir,'fixture.sqlite'),KAKA_JWT_SECRET:crypto.randomBytes(32).toString('hex'),
-  KAKA_TRUST_PROXY:'false',KAKA_SMS_MODE:'disabled',KAKA_PAYMENT_MODE:'disabled',KAKA_WXPAY_REFUNDS_ENABLED:'false',KAKA_GUARDIAN_ENABLED:'false',KAKA_DEMO_ACCOUNTS_ENABLED:'false'};
+  KAKA_TRUST_PROXY:'false',KAKA_SMS_MODE:'disabled',KAKA_PAYMENT_MODE:'disabled',KAKA_WXPAY_REFUNDS_ENABLED:'false',KAKA_DEMO_ACCOUNTS_ENABLED:'false'};
  if(mode===undefined)delete env.NODE_ENV;else env.NODE_ENV=mode;delete env.KAKA_TRUSTED_PROXY_CIDRS;return env;
 }
 const runSeed=(dir,mode,args=['--force'])=>spawnSync(process.execPath,[seedCli,...args],{encoding:'utf8',env:childEnv(dir,mode),timeout:15000});

@@ -17,13 +17,7 @@ export function retireAccountExpiryCredentials(db,before,after,actorId,at=Date.n
   // token-version snapshot. Retire both directions to avoid reviving an old
   // issuer's authorization when their lifetime is extended.
   const handoffsRetired=Number(run(db,'UPDATE handoffs SET used=1 WHERE used=0 AND (user_id=? OR issued_by=?)',[before.id,before.id]).changes);
-  let guardianSessionsRevoked=0,publicLinksRetired=0;
-  if(before.role==='student'||after.role==='student'){
-    guardianSessionsRevoked=Number(run(db,`UPDATE guardian_sessions SET revoked_ms=MAX(issued_ms,?)
-      WHERE revoked_ms IS NULL AND link_id IN
-      (SELECT id FROM guardian_links WHERE student_id=? AND (org_id=? OR org_id=?))`,
-      [at,before.id,before.org_id??null,after.org_id??null]).changes);
-  }
+  let publicLinksRetired=0;
   // Preserve approval and immutable snapshot/issuance history. A genuine gap
   // in service or invalid legacy expiry must never restore a previous bearer;
   // normal valid-to-valid extension preserves links.
@@ -33,5 +27,5 @@ export function retireAccountExpiryCredentials(db,before,after,actorId,at=Date.n
       WHERE owner_id=? AND (org_id=? OR org_id=?) AND status='approved' AND token_digest IS NOT NULL`,
       [new Date(at).toISOString(),actorId,before.id,before.org_id??null,after.org_id??null]).changes);
   }
-  return {account_expiry_changed:true,handoffs_retired:handoffsRetired,guardian_sessions_revoked:guardianSessionsRevoked,public_links_retired:publicLinksRetired};
+  return {account_expiry_changed:true,handoffs_retired:handoffsRetired,public_links_retired:publicLinksRetired};
 }

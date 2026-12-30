@@ -24,10 +24,8 @@ import { HttpError } from './crud.js';
 import { registerPaymentRoutes } from './routes/payments.js';
 import { registerInvoiceRoutes } from './routes/invoices.js';
 import { registerContractRoutes } from './routes/contracts.js';
-import { registerGuardianRoutes,guardianSecureRequest } from './routes/guardians.js';
-import { registerGuardianNoticeRoutes } from './routes/guardian-notices.js';
-import {registerGuardianAcademicRoutes} from './routes/guardian-academic.js';
 import { registerStudentProtectionRoutes } from './routes/student-protection.js';
+import {registerCommercialRoutes} from './routes/commercial.js';
 import { registerStudentMediaReviewRoutes } from './routes/student-media-review.js';
 import { registerSafetyReportRoutes } from './routes/safety-reports.js';
 import { registerCourseRoutes } from './routes/courses.js';
@@ -69,6 +67,17 @@ export async function buildApp({ db, cloudDir = CLOUD_DIR, logger = false, payme
   const distDir = path.resolve(__dirname, '..', '..', 'admin-web', 'dist');
   const operations = operationsMonitor({db:database,cloudDir,adminWebDir:distDir,version:VERSION});
   app.addHook('onResponse', async (_req,reply) => { operations.record(reply.statusCode); });
+  // No legacy visitor routes are registered. Also prevent the remaining
+  // admin/org SPA wildcards from serving HTML at a retired visitor pathname.
+  // No raw retired URLs, credentials or body content are reflected.
+  app.addHook('onRequest',async(req,reply)=>{
+    let pathname=String(req.url||'').split('?')[0];
+    try{for(let i=0;i<2;i++){const v=decodeURIComponent(pathname);if(v===pathname)break;pathname=v;}}catch{/* malformed path follows normal routing */}
+    const parts=pathname.toLowerCase().split('/').filter(Boolean);
+    if(parts[0]==='api')parts.shift();
+    const visitor=name=>name==='guardian'||name?.startsWith('guardian-')||name==='wechat-notify'||name==='wechat-subscription'||name==='notify-settings';
+    if(visitor(parts[0])||['org','admin'].includes(parts[0])&&visitor(parts[1]))return reply.header('Cache-Control','private, no-store, max-age=0').code(404).send({error:{code:'not_found',message:'接口不存在'}});
+  });
 
   await app.register(cors, {
     origin: true,
@@ -136,9 +145,7 @@ export async function buildApp({ db, cloudDir = CLOUD_DIR, logger = false, payme
     await registerPaymentRoutes(instance,{db:database,paymentFetchImpl});
     await registerInvoiceRoutes(instance,{db:database});
     await registerContractRoutes(instance,{db:database});
-    await registerGuardianRoutes(instance,{db:database});
-    await registerGuardianNoticeRoutes(instance,{db:database});
-    registerGuardianAcademicRoutes(instance,database);
+    registerCommercialRoutes(instance,database);
     await registerStudentProtectionRoutes(instance,{db:database});
     await registerStudentMediaReviewRoutes(instance,{db:database});
     await registerSafetyReportRoutes(instance,{db:database});
@@ -199,7 +206,6 @@ export async function buildApp({ db, cloudDir = CLOUD_DIR, logger = false, payme
     app.get('/org', sendIndex);
     app.get('/org/*', sendIndex);
     app.get('/login', sendIndex);
-    app.get('/guardian',{onRequest:guardianSecureRequest,logLevel:'silent'},sendIndex);
   }
 
   app.decorate('db', database);

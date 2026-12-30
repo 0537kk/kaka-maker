@@ -11,7 +11,7 @@ const temp=fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()),'kaka-service-w
 for(const key of Object.keys(process.env))if(key.startsWith('KAKA_'))delete process.env[key];
 Object.assign(process.env,{NODE_ENV:'test',KAKA_DATA_DIR:temp,KAKA_DB:path.join(temp,'unused.sqlite'),
  KAKA_JWT_SECRET:crypto.randomBytes(32).toString('hex'),KAKA_AI_ENC_KEY:crypto.randomBytes(32).toString('hex'),
- KAKA_PAYMENT_MODE:'disabled',KAKA_SMS_MODE:'disabled',KAKA_GUARDIAN_ENABLED:'true',KAKA_GUARDIAN_RATE_SECRET:crypto.randomBytes(32).toString('hex')});
+ KAKA_PAYMENT_MODE:'disabled',KAKA_SMS_MODE:'disabled'});
 after(()=>fs.rmSync(temp,{recursive:true,force:true}));
 const {openDb,insertRow,row,run}=await import('../src/db.js');
 const {buildApp}=await import('../src/app.js');
@@ -34,8 +34,7 @@ async function fixture(t){
  const tokens=new Map([platform,manager,teacher,student,otherUser].map(u=>[u.id,signToken(u)]));
  const request=(who,method,url,payload)=>app.inject({method,url,payload,headers:who?{authorization:'Bearer '+(typeof who==='string'?who:tokens.get(who.id))}:{}});
  const update=(start,end)=>run(db,'UPDATE orgs SET contract_start=?,contract_end=? WHERE id=?',[start,end,org]);
- const guardianRequest=(token,method,url,payload)=>app.inject({method,url,payload,headers:token?{authorization:'Guardian '+token}:{}});
- return {db,org,other,platform,manager,teacher,student,otherUser,request,guardianRequest,update};
+ return {db,org,other,platform,manager,teacher,student,otherUser,request,update};
 }
 function expectDenied(response,code,status=403){
  assert.equal(response.statusCode,status);
@@ -128,40 +127,6 @@ test('Shanghai service start and end days are inclusive at exact UTC boundaries 
  assert.equal(orgServiceError({contract_start:null,contract_end:null},new Date(NaN)).code,'org_service_window_invalid');
  assert.equal(orgServiceError(null,Date.now()).code,'org_service_window_invalid');
  assert.equal(orgServiceError({},Date.now()).code,'org_service_window_invalid');
-});
-
-test('independent Guardian claim/login/existing summary and preferences fail closed during unavailable service windows',async t=>{
- const f=await fixture(t),G='/api/guardian',L='/api/org/guardian-links';
- const invitation=()=>f.request(f.manager,'POST',L,{student_id:f.student.id,relationship:'guardian',consent_verified:true,scope:'learning_summary'});
- const first=await invitation(),pending=await invitation();
- assert.equal(first.statusCode,201);assert.equal(pending.statusCode,201);
- const pwd='Synthetic-Guardian-Window-Only!';
- const claim=code=>f.guardianRequest(null,'POST',G+'/claim',{invite_code:code,password:pwd,confirm_scope:true});
- const activeResponse=await claim(first.json().data.invite_code);
- assert.equal(activeResponse.statusCode,201);
- const active=activeResponse.json().data;
- const login=()=>f.guardianRequest(null,'POST',G+'/login',{login_id:active.login_id,password:pwd});
- const read=url=>f.guardianRequest(active.session_token,'GET',G+url);
- assert.equal((await read('/summary')).statusCode,200);
- assert.equal((await read('/notices/preferences')).statusCode,200);
- const eligible=(await f.request(f.platform,'GET','/api/admin/guardian-links/summary?org_id='+f.org)).json().data[0];
- assert.equal(eligible.pending_count,1);assert.equal(eligible.active_count,1);
- for(const [start,end] of [[null,'1900-01-01'],['2999-01-01',null],['2026-02-30',null]]){
-  f.update(start,end);
-  expectDenied(await read('/summary'),'guardian_auth_failed',401);
-  expectDenied(await read('/notices/preferences'),'guardian_auth_failed',401);
-  expectDenied(await login(),'guardian_auth_failed',401);
-  expectDenied(await claim(pending.json().data.invite_code),'guardian_auth_failed',401);
- }
- assert.equal(row(f.db,'SELECT COUNT(*) n FROM guardian_links WHERE org_id=?',[f.org]).n,2);
- assert.equal(row(f.db,'SELECT COUNT(*) n FROM guardian_accounts').n,1);
- assert.equal(row(f.db,'SELECT COUNT(*) n FROM guardian_sessions').n,1);
- const summary=await f.request(f.platform,'GET','/api/admin/guardian-links/summary?org_id='+f.org);
- assert.equal(summary.statusCode,200);
- assert.equal(summary.json().data[0].total_count,2);
- assert.equal(summary.json().data[0].active_count,0);assert.equal(summary.json().data[0].pending_count,0);
- // Logout is a safe revocation, not a data access or new grant.
- assert.equal((await f.guardianRequest(active.session_token,'POST',G+'/logout')).statusCode,200);
 });
 
 function tinyPng(){

@@ -1,5 +1,5 @@
 // Fixed minimal own-data export. Never selects raw prompts, feedback, contents,
-// URLs, guardian identities, secrets, hidden records or institution balances.
+// URLs, archived visitor identities, secrets, hidden records or institution balances.
 import {row,rows} from './db.js';
 import {HttpError} from './crud.js';
 import {normalizeAccountExpiry} from './account-expiry.js';

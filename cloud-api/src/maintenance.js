@@ -9,7 +9,7 @@ import {CURRENT_SCHEMA_VERSION,row,run,tx} from './db.js';
 import {createBackup,verifyBackup} from './backup.js';
 
 const MIN=60000,DAY=86400000,INTERVAL=15*MIN,LEASE=5*MIN,BACKOFF=5*MIN,BATCH=1000,CAP=10000;
-const CLEAN=['login_buckets','mfa_enrollments','mfa_challenges','sms_verify_events','guardian_rate_events','org_rate_events','expired_sms_challenges','expired_media_reviews'];
+const CLEAN=['login_buckets','mfa_enrollments','mfa_challenges','sms_verify_events','org_rate_events','expired_sms_challenges','expired_media_reviews'];
 const ABNORMAL=['wechat_pending','refund_held','video_pending'];
 const CHECKOUT=fs.realpathSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..'));
 const countKeys=(keys,value=0)=>Object.fromEntries(keys.map(k=>[k,value]));
@@ -29,8 +29,12 @@ function parseCounts(raw,keys,cap){
  // Pre-media maintenance snapshots may not have that field. In either case
  // null means the media schema was unavailable, not zero expired records.
  const media=keys.includes('expired_media_reviews');
- const actual=Object.keys(v).sort().join(','),expected=[...keys].sort().join(','),previous=keys.filter(k=>k!=='expired_media_reviews').sort().join(',');
- if(actual!==expected&&!(media&&actual===previous)||keys.some(k=>k==='expired_media_reviews'&&(v[k]===null||v[k]===undefined)?false:!validCount(v[k],cap)))invalid();
+ // Old persisted counters may contain a retired visitor-rate count. Keep
+ // the historical snapshot in storage but never expose or act on that field.
+ const optional=media?['expired_media_reviews','guardian_rate_events']:[];
+ if(Object.keys(v).some(k=>!keys.includes(k)&&!optional.includes(k))||
+   media&&Object.hasOwn(v,'guardian_rate_events')&&!validCount(v.guardian_rate_events,cap)||
+   keys.some(k=>k==='expired_media_reviews'&&(v[k]===null||v[k]===undefined)?false:!validCount(v[k],cap)))invalid();
  return Object.fromEntries(keys.map(k=>[k,k==='expired_media_reviews'?(v[k]??null):v[k]]));
 }
 function stateRow(db){return row(db,'SELECT * FROM operations_maintenance_state WHERE id=1');}
@@ -75,7 +79,6 @@ function clearExpired(db,at){
   ['mfa_enrollments','auth_mfa_enrollments','expires_ms',at],
   ['mfa_challenges','auth_mfa_challenges','expires_ms',at],
   ['sms_verify_events','sms_verify_events','created_ms',Math.max(0,at-2*DAY)],
-  ['guardian_rate_events','guardian_rate_events','created_ms',Math.max(0,at-2*DAY)],
   ['org_rate_events','org_rate_events','occurred_ms',Math.max(0,at-2*DAY)],
  ];
  for(const [key,table,col,cutoff] of sweeps)out[key]=Number(run(db,`DELETE FROM ${table} WHERE rowid IN (SELECT rowid FROM ${table} WHERE ${col}<=? LIMIT ${BATCH})`,[cutoff]).changes);

@@ -57,7 +57,7 @@ export function seedDatabase(db, cloudDir = CLOUD_DIR) {
     // ---------- 机构 ----------
     const org1 = insertRow(db, 'orgs', { name: '咔咔创客演示机构', code: 'KAKA-DEMO', contact: '林晓', phone: '0571-88001001', region: '浙江·杭州', address: '杭州市西湖区文三路 88 号创客空间 3 层', status: 'active', plan: 'flagship', seats_teacher: 20, seats_student: 300, balance_points: 0, contract_start: '2026-01-01', contract_end: '2027-12-31', notes: '演示机构（seed 脚本生成）', created_at: t });
     const org2 = insertRow(db, 'orgs', { name: '滨江少年创客中心', code: 'BINJIANG-DEMO', contact: '周主任', phone: '0571-88001002', region: '浙江·杭州', address: '杭州市滨江区江南大道 200 号', status: 'active', plan: 'standard', seats_teacher: 5, seats_student: 100, balance_points: 0, contract_start: '2026-03-01', contract_end: '2027-12-31', notes: '合作机构（seed 脚本生成，含一门已上架广场的课程）', created_at: t });
-    for (const oid of [org1, org2]) { insertRow(db, 'account_policies', { org_id: oid, unified_activation: 0, updated_at: t }); insertRow(db, 'org_notify_settings', { org_id: oid, master_enabled: 0, bound: 0, schedule_time: '18:00', updated_at: t }); insertRow(db, 'rate_limits', { org_id: oid, scope: 'org', max_per_minute: 60, enabled: 1, updated_at: t }); }
+    for (const oid of [org1, org2]) { insertRow(db, 'account_policies', { org_id: oid, unified_activation: 0, updated_at: t }); insertRow(db, 'rate_limits', { org_id: oid, scope: 'org', max_per_minute: 60, enabled: 1, updated_at: t }); }
 
     // ---------- 机构 1 的账号 ----------
     const o1admin = insertRow(db, 'users', { phone: '13800000001', name: '林晓（机构管理员）', role: 'org_admin', org_id: org1, status: 'active', password_hash: hashPassword('org123456'), created_at: t });

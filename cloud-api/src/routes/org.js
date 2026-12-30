@@ -640,18 +640,6 @@ export default async function orgRoutes(app, { db }) {
     return { data: { ...m, downloads: m.downloads + 1 } };
   }));
 
-  // Historical flags are unverified and never activate an external channel.
-  app.get('/api/org/notify-settings', { preHandler: guard(db,['org_admin'],'notify.manage') }, staffWrap(async (req,reply) => {
-    reply.header('Cache-Control','private, no-store, max-age=0');
-    const orgId = requireOrg(req);
-    const s = row(db, 'SELECT schedule_time,updated_at FROM org_notify_settings WHERE org_id=?', [orgId]);
-    return {data:{org_id:orgId,master_enabled:0,bound:0,schedule_time:s?.schedule_time??'18:00',updated_at:s?.updated_at??null,legacy_unverified:true,wechat_available:false}};
-  }));
-  app.put('/api/org/notify-settings', { preHandler: guard(db,['org_admin'],'notify.manage'),bodyLimit:4096,logLevel:'silent' }, staffWrap(async (req,reply) => {
-    reply.header('Cache-Control','private, no-store, max-age=0');
-    throw new HttpError(409,'旧微信绑定及定时设置未经真实验证，已停用；请使用家长站内提醒','wechat_notification_unavailable');
-  }));
-
   // ======================= 机构站内信 =======================
   registerCrud(app, db, {
     base: '/api/org/inbox-messages', table: 'inbox_messages', preHandler: guard(db,['org_admin'],'notify.manage'), scope: 'org', readOnly: true,

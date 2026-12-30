@@ -204,8 +204,7 @@ export function commitBatch(db,req,parsed,platform){
      const changes=parsed.operation==='disable'?{status:'disabled'}:{account_expires_at:v.account_expires_at};
      updateRow(db,'users',id,{...changes,token_version:n.user.token_version+1});
      retireAuthTickets(db,id);
-     // Existing schema triggers permanently retire public shares and guardian
-     // authorization on a status mutation, exactly as for single-account CRUD.
+     // Existing schema triggers permanently retire public shares on a status mutation, exactly as for single-account CRUD.
      const retired=retireAccountExpiryCredentials(db,n.user,after,u.id);
      status='updated';auditAction(db,req,{action:'account.update',target_type:'user',target_id:id,org_id:org.id,detail:{batch_id:batch,status:after.status,role:after.role,...retired}});
     }

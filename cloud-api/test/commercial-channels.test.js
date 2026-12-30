@@ -1,0 +1,27 @@
+import test,{after} from 'node:test';
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import fs from 'node:fs';import os from 'node:os';import path from 'node:path';
+const root=fs.mkdtempSync(path.join(os.tmpdir(),'commercial-channels-'));
+for(const k of Object.keys(process.env))if(k.startsWith('KAKA_'))delete process.env[k];
+Object.assign(process.env,{NODE_ENV:'test',KAKA_DATA_DIR:root,KAKA_DB:path.join(root,'fixture.sqlite'),KAKA_JWT_SECRET:crypto.randomBytes(48).toString('hex'),KAKA_SMS_MODE:'disabled',KAKA_PAYMENT_MODE:'disabled'});
+after(()=>fs.rmSync(root,{recursive:true,force:true}));
+const {openDb,insertRow,row}=await import('../src/db.js');
+const {buildApp}=await import('../src/app.js');const {signToken}=await import('../src/auth.js');
+const {commercialChannelsStatus}=await import('../src/routes/commercial.js');
+const url='/api/admin/commercial/channels/status';
+test('commercial configuration only exposes SMS and Native payment/refunds, independent of obsolete settings; no external verification claim',async t=>{
+ const db=openDb(':memory:'),org=insertRow(db,'orgs',{name:'Synthetic org'}),platform=insertRow(db,'users',{role:'platform_admin',org_id:null,name:'Platform',phone:'13800001301',password_hash:'fixture'}),staff=insertRow(db,'users',{role:'org_admin',org_id:org,name:'Manager',phone:'13800001302',password_hash:'fixture'});
+ const app=await buildApp({db,cloudDir:root});t.after(async()=>{await app.close();db.close()});
+ const call=(user,path=url)=>app.inject({url:path,headers:user?{authorization:'Bearer '+signToken(row(db,'SELECT * FROM users WHERE id=?',[user]))}:{}});
+ const prior=globalThis.fetch;let external=0;globalThis.fetch=async()=>{external++;throw Error('Commercial readiness must not contact external channels');};t.after(()=>{globalThis.fetch=prior;});
+ process.env.KAKA_GUARDIAN_ENABLED='true';process.env.KAKA_GUARDIAN_RATE_SECRET=crypto.randomBytes(48).toString('hex');
+ const r=await call(platform);assert.equal(r.statusCode,200,r.body);const d=r.json().data;
+ assert.deepEqual(Object.keys(d).sort(),['external_verification','payment','sms']);assert.equal(d.external_verification,'not_performed');assert.equal(d.sms.mode,'disabled');assert.equal(d.payment.mode,'disabled');assert.equal(d.payment.refunds_enabled,false);assert.match(r.headers['cache-control'],/no-store/);
+ assert.equal((await call(null)).statusCode,401);assert.equal((await call(staff)).statusCode,403);assert.equal((await call(platform,url+'?unknown=1')).statusCode,400);
+ process.env.KAKA_SMS_MODE='dev';process.env.KAKA_PAYMENT_MODE='dev';
+ const demo=commercialChannelsStatus(db);assert.equal(demo.sms.mode,'dev');assert.equal(demo.sms.configuration_ready,false);assert.equal(demo.payment.mode,'dev');assert.equal(demo.payment.configuration_ready,false);assert.equal(demo.payment.simulation_allowed,true);
+ process.env.NODE_ENV='production';const prod=commercialChannelsStatus(db);assert.equal(prod.sms.mode,'disabled');assert.equal(prod.payment.mode,'disabled');assert.equal(prod.payment.simulation_allowed,false);
+ process.env.NODE_ENV='test';process.env.KAKA_SMS_MODE='disabled';process.env.KAKA_PAYMENT_MODE='disabled';
+ assert.equal(external,0);
+});

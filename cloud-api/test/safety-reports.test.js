@@ -12,8 +12,6 @@ const R='/api/org/safety-reports',A='/api/admin/safety-reports',key=()=>crypto.r
 const text='Synthetic private safety statement; do not log.';
 async function fixture(t){
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'safety-report-test-')),db=openDb(path.join(dir,'test.sqlite'));
- const previous={KAKA_GUARDIAN_ENABLED:process.env.KAKA_GUARDIAN_ENABLED,KAKA_GUARDIAN_RATE_SECRET:process.env.KAKA_GUARDIAN_RATE_SECRET};
- process.env.KAKA_GUARDIAN_ENABLED='true';process.env.KAKA_GUARDIAN_RATE_SECRET=crypto.randomBytes(48).toString('hex');
  const org=insertRow(db,'orgs',{name:'Synthetic Org',code:'SR1'}),other=insertRow(db,'orgs',{name:'Other Org',code:'SR2'});
  let n=0;const user=(role,org_id,name='Fixture person')=>insertRow(db,'users',{name,phone:'1396155'+String(++n).padStart(4,'0'),role,org_id,status:'active',password_hash:'fixture'});
  const platform=user('platform_admin',null),admin=user('org_admin',org,'Fixture manager'),foreignAdmin=user('org_admin',other),teacher=user('teacher',org,'Fixture teacher'),second=user('teacher',org,'Other teacher'),foreignTeacher=user('teacher',other),student=user('student',org,'Original child label'),peer=user('student',org,'Peer child'),foreign=user('student',other,'Foreign child');
@@ -34,7 +32,7 @@ async function fixture(t){
  const action=async(who,r,action,more={},status=200)=>(await call(who,'POST',R+'/'+r.id+'/actions',{revision:r.revision,action,confirm:true,...more},status)).data;
  const list=(who,q='')=>call(who,'GET',R+q);
  const shared=()=>submit({category:'classroom',audience:'org_and_class_teacher',class_id:cls});
- t.after(async()=>{await app.close();db.close();fs.rmSync(dir,{recursive:true,force:true});for(const [k,v] of Object.entries(previous)){if(v===undefined)delete process.env[k];else process.env[k]=v;}});
+ t.after(async()=>{await app.close();db.close();fs.rmSync(dir,{recursive:true,force:true});});
  return {db,app,logs,org,other,platform,admin,foreignAdmin,teacher,second,foreignTeacher,student,peer,foreign,cls,cls2,foreignCls,meeting,auth,call,submit,detail,action,list,shared};
 }
 test('strict student-only private report, stable idempotency without attachments or actor impersonation, no sensitive audit leakage',async t=>{
@@ -112,7 +110,7 @@ test('revision CAS serializes concurrent actions; no editing/deletion or direct 
   assert.throws(()=>run(f.db,'INSERT OR REPLACE INTO '+table+'('+keys.join(',')+') VALUES('+keys.map(()=>'?').join(',')+')',keys.map(k=>v[k])));
  }
 });
-test('platform only anonymous global period counts, no detail or filters, valid guardian independently denied',async t=>{
+test('platform only anonymous global period counts, no detail or filters, retired authorization scheme independently denied',async t=>{
  const f=await fixture(t),actual=Date.now;
  try{Date.now=()=>actual()-40*86400000;await f.submit({description:'Forty day old private statement'});}finally{Date.now=actual;}
  const recent=await f.shared();await f.action(f.teacher,recent,'acknowledge');
@@ -124,9 +122,7 @@ test('platform only anonymous global period counts, no detail or filters, valid 
  await f.call(f.platform,'GET',A+'/summary?period_days=7',undefined,400);
  await f.call(f.platform,'GET',A+'/'+recent.id,undefined,404);await f.call(f.platform,'GET',R,undefined,403);
  await f.call(f.admin,'GET',A+'/summary?period_days=30',undefined,403);
- const i=(await f.call(f.admin,'POST','/api/org/guardian-links',{student_id:f.student,relationship:'parent',consent_verified:true,scope:'learning_summary'},201)).data;
- const g=(await f.call(null,'POST','/api/guardian/claim',{invite_code:i.invite_code,password:'Synthetic-report-guardian',confirm_scope:true},201)).data;
- await f.call('Guardian '+g.session_token,'GET',R,undefined,401);await f.call('Guardian '+g.session_token,'GET',R+'/'+recent.id,undefined,401);
+ await f.call('Guardian '+crypto.randomBytes(32).toString('base64url'),'GET',R,undefined,401);await f.call('Guardian '+crypto.randomBytes(32).toString('base64url'),'GET',R+'/'+recent.id,undefined,401);
 });
 test('v15 additive migration leaves existing records unchanged and no report or unverified sharing inferred',async t=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'safety-report-migrate-')),file=path.join(dir,'x.sqlite');t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
@@ -143,7 +139,7 @@ test('production safety report endpoints require HTTPS before body parsing; untr
  const f=await fixture(t),studentAuth=f.auth(f.student),adminAuth=f.auth(f.admin),platformAuth=f.auth(f.platform);
  const oldFetch=globalThis.fetch;let external=0;globalThis.fetch=async()=>{external++;throw new Error('Safety reports must never contact an external service');};t.after(()=>{globalThis.fetch=oldFetch;});
  const r=await f.shared();await f.action(f.admin,r,'reply',{response:'Only in-app'});
- assert.equal(external,0);assert.equal(row(f.db,'SELECT COUNT(*) n FROM inbox_messages').n,0);assert.equal(row(f.db,'SELECT COUNT(*) n FROM guardian_notices').n,0);
+ assert.equal(external,0);assert.equal(row(f.db,'SELECT COUNT(*) n FROM inbox_messages').n,0);
  process.env.NODE_ENV='production';
  for(const [method,url,authorization,payload] of [['POST',R,studentAuth,'{"broken":'],['POST',R+'/'+r.id+'/actions',adminAuth,'{"broken":'],['GET',R,studentAuth,undefined],['GET',R+'/'+r.id,adminAuth,undefined],['GET',A+'/summary?period_days=30',platformAuth,undefined]]){
   const headers={authorization,'x-forwarded-proto':'https',...(payload===undefined?{}:{'content-type':'application/json'})};

@@ -98,7 +98,6 @@ export default async function adminRoutes(app, { db }) {
         }
         run(db, 'INSERT OR IGNORE INTO account_policies (org_id, unified_activation, updated_at) VALUES (?, 0, ?)', [org.id, now()]);
         run(db, 'INSERT OR IGNORE INTO hackathon_settings (org_id, season, reward_points, student_entry_enabled, status, updated_at) VALUES (?, ?, 100, 1, \'active\', ?)', [org.id, `${new Date().getFullYear()} 创意黑客松`, now()]);
-        run(db, 'INSERT OR IGNORE INTO org_notify_settings (org_id, master_enabled, bound, updated_at) VALUES (?, 0, 0, ?)', [org.id, now()]);
         // New institutions inherit the live platform default in every scope; explicit overrides are opt-in.
         run(db, 'INSERT INTO billing_packages (org_id, name, monthly_points, monthly_price, features_json, sort, active, created_at) VALUES (?,?,?,?,?,?,1,?)', [org.id, '体验套餐', 1000, 0, JSON.stringify(['生图', '视频', '播客', '配音']), 1, now()]);
         const adminPhone = req.body?.admin_phone;
@@ -113,13 +112,9 @@ export default async function adminRoutes(app, { db }) {
         const serviceWindowChanged=updated.contract_start!==previous.contract_start||updated.contract_end!==previous.contract_end;
         const capacityChanged=updated.seats_teacher!==previous.seats_teacher||updated.seats_student!==previous.seats_student;
         if (updated.status!==previous.status || serviceWindowChanged) run(db,'UPDATE users SET token_version=COALESCE(token_version,0)+1 WHERE org_id=?',[updated.id]);
-        let guardianSessionsRevoked=0,publicLinksRetired=0;
+        let publicLinksRetired=0;
         if(serviceWindowChanged) {
           const at=Date.now();
-          // Guardian authentication is independent of JWT/user token_version.
-          // Preserve links and account histories, revoke only established sessions.
-          guardianSessionsRevoked=Number(run(db,`UPDATE guardian_sessions SET revoked_ms=MAX(issued_ms,?)
-            WHERE revoked_ms IS NULL AND link_id IN (SELECT id FROM guardian_links WHERE org_id=?)`,[at,updated.id]).changes);
           // If the service was not available, renewing it must not make an old
           // anonymous bearer link accessible again. Keep the approved evidence
           // and exact issuance history, invalidate the previous published share.
@@ -130,7 +125,7 @@ export default async function adminRoutes(app, { db }) {
               WHERE org_id=? AND status='approved' AND token_digest IS NOT NULL`,[new Date(at).toISOString(),req.user.id,updated.id]).changes);
           }
         }
-        auditAction(db,req,{action:'org.update',target_type:'org',target_id:updated.id,org_id:updated.id,detail:{previous_status:previous.status,status:updated.status,service_window_changed:serviceWindowChanged,seat_capacity_changed:capacityChanged,guardian_sessions_revoked:guardianSessionsRevoked,public_links_retired:publicLinksRetired}});
+        auditAction(db,req,{action:'org.update',target_type:'org',target_id:updated.id,org_id:updated.id,detail:{previous_status:previous.status,status:updated.status,service_window_changed:serviceWindowChanged,seat_capacity_changed:capacityChanged,public_links_retired:publicLinksRetired}});
       },
       afterDelete(org,req) {
         run(db,'UPDATE users SET token_version=token_version+1 WHERE org_id=?',[org.id]);

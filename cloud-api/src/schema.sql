@@ -460,7 +460,7 @@ CREATE TRIGGER IF NOT EXISTS contract_record_no_replace BEFORE INSERT ON org_con
 WHEN EXISTS(SELECT 1 FROM org_contract_offline_records WHERE id=NEW.id OR contract_id=NEW.contract_id OR version_id=NEW.version_id OR review_id=NEW.review_id OR actual_contract_no=NEW.actual_contract_no COLLATE NOCASE OR sha256=NEW.sha256)
 BEGIN SELECT RAISE(ABORT,'contract history conflict'); END;
 
--- v13 independently authenticated guardian read-only learning-summary links.
+-- Historical v13 links; retained only for offline migration/history.
 -- No regular user role, JWT, child account credential or raw bearer is stored.
 CREATE TABLE IF NOT EXISTS guardian_links (
  id INTEGER PRIMARY KEY AUTOINCREMENT,org_id INTEGER NOT NULL,student_id INTEGER NOT NULL,issued_by INTEGER NOT NULL,
@@ -492,27 +492,13 @@ CREATE TABLE IF NOT EXISTS guardian_rate_events (
 CREATE INDEX IF NOT EXISTS idx_guardian_rate_identity ON guardian_rate_events(action,identity_digest,created_ms);
 CREATE INDEX IF NOT EXISTS idx_guardian_rate_ip ON guardian_rate_events(ip_digest,created_ms);
 CREATE INDEX IF NOT EXISTS idx_guardian_rate_global ON guardian_rate_events(created_ms);
--- An account's role/tenant/status change invalidates the guardian authorization
--- permanently. Re-enabling a user or institution never reactivates old links.
-CREATE TRIGGER IF NOT EXISTS guardian_link_revoke_sessions AFTER UPDATE OF status ON guardian_links
-WHEN NEW.status='revoked' AND OLD.status<>'revoked'
-BEGIN UPDATE guardian_sessions SET revoked_ms=COALESCE(revoked_ms,NEW.revoked_ms) WHERE link_id=NEW.id AND revoked_ms IS NULL; END;
+-- Historical read-only records are retired and frozen by schema v32.
 CREATE TRIGGER IF NOT EXISTS guardian_link_identity_immutable BEFORE UPDATE ON guardian_links
 WHEN NEW.id IS NOT OLD.id OR NEW.org_id IS NOT OLD.org_id OR NEW.student_id IS NOT OLD.student_id OR NEW.issued_by IS NOT OLD.issued_by
  OR NEW.relationship IS NOT OLD.relationship OR NEW.scope IS NOT OLD.scope OR NEW.consent_verified IS NOT OLD.consent_verified OR NEW.created_ms IS NOT OLD.created_ms
  OR (OLD.status='revoked' AND NEW.status<>'revoked') OR (OLD.status='active' AND NEW.status='pending')
 BEGIN SELECT RAISE(ABORT,'immutable guardian link identity'); END;
-CREATE TRIGGER IF NOT EXISTS guardian_revoke_on_student_change AFTER UPDATE OF status,role,org_id ON users
-WHEN NEW.status IS NOT OLD.status OR NEW.role IS NOT OLD.role OR NEW.org_id IS NOT OLD.org_id
-BEGIN UPDATE guardian_links SET status='revoked',invite_digest=NULL,revoked_ms=MAX(created_ms,CAST(strftime('%s','now') AS INTEGER)*1000) WHERE student_id=OLD.id AND status IN ('pending','active'); END;
-CREATE TRIGGER IF NOT EXISTS guardian_revoke_on_student_delete AFTER DELETE ON users
-BEGIN UPDATE guardian_links SET status='revoked',invite_digest=NULL,revoked_ms=MAX(created_ms,CAST(strftime('%s','now') AS INTEGER)*1000) WHERE student_id=OLD.id AND status IN ('pending','active'); END;
-CREATE TRIGGER IF NOT EXISTS guardian_revoke_on_org_change AFTER UPDATE OF status ON orgs WHEN NEW.status IS NOT OLD.status
-BEGIN UPDATE guardian_links SET status='revoked',invite_digest=NULL,revoked_ms=MAX(created_ms,CAST(strftime('%s','now') AS INTEGER)*1000) WHERE org_id=OLD.id AND status IN ('pending','active'); END;
-CREATE TRIGGER IF NOT EXISTS guardian_revoke_on_org_delete AFTER DELETE ON orgs
-BEGIN UPDATE guardian_links SET status='revoked',invite_digest=NULL,revoked_ms=MAX(created_ms,CAST(strftime('%s','now') AS INTEGER)*1000) WHERE org_id=OLD.id AND status IN ('pending','active'); END;
-
--- v14 explicit, opt-in INTERNAL guardian learning-summary reminders only.
+-- Historical v14 in-app reminder tables; v32 archives their state.
 -- Legacy org_notify_settings values are not provider authorization.
 CREATE TABLE IF NOT EXISTS guardian_notice_org_settings (
  org_id INTEGER PRIMARY KEY,internal_enabled INTEGER NOT NULL DEFAULT 0 CHECK(internal_enabled IN (0,1)),
@@ -552,15 +538,6 @@ BEGIN SELECT RAISE(ABORT,'guardian notice history conflict'); END;
 CREATE TRIGGER IF NOT EXISTS guardian_notice_preference_identity_immutable BEFORE UPDATE ON guardian_notice_preferences
 WHEN NEW.account_id IS NOT OLD.account_id OR NEW.link_id IS NOT OLD.link_id OR NEW.org_id IS NOT OLD.org_id
 BEGIN SELECT RAISE(ABORT,'immutable guardian notice preference identity'); END;
-CREATE TRIGGER IF NOT EXISTS guardian_notice_cancel_on_link_revoke AFTER UPDATE OF status ON guardian_links
-WHEN NEW.status='revoked' AND OLD.status<>'revoked'
-BEGIN
- UPDATE guardian_notice_preferences SET internal_enabled=0,opted_out_ms=NEW.revoked_ms,updated_ms=MAX(updated_ms,NEW.revoked_ms)
- WHERE account_id IN (SELECT id FROM guardian_accounts WHERE link_id=NEW.id) AND link_id=NEW.id AND org_id=NEW.org_id;
- UPDATE guardian_notices SET status='cancelled',cancelled_ms=MAX(created_ms,NEW.revoked_ms)
- WHERE org_id=NEW.org_id AND link_id=NEW.id AND status='unread';
-END;
-
 -- v15 all student accounts are protected, independent offline-verified scopes.
 -- No age, identity document, guardian name, contact or supporting material.
 CREATE TABLE IF NOT EXISTS student_safety_consents (
@@ -1027,8 +1004,7 @@ CREATE INDEX IF NOT EXISTS idx_knowledge_embedding_rate ON knowledge_embedding_r
 
 CREATE INDEX IF NOT EXISTS idx_knowledge_embedding_actor_rate ON knowledge_embedding_requests(user_id,kind,created_ms);
 CREATE INDEX IF NOT EXISTS idx_knowledge_embedding_global_rate ON knowledge_embedding_requests(kind,created_ms);
--- Additive guardian academic extension. Legacy guardian learning_summary stays
--- unchanged; a separate exact link + account requires both parties' consent.
+-- Historical guardian academic extension; retired in v32, retained as archive.
 CREATE TABLE IF NOT EXISTS guardian_academic_permissions (
  link_id INTEGER PRIMARY KEY,org_id INTEGER NOT NULL,student_id INTEGER NOT NULL,account_id INTEGER NOT NULL UNIQUE,
  org_authorized INTEGER NOT NULL CHECK(org_authorized IN(0,1)),
@@ -1058,11 +1034,3 @@ CREATE TRIGGER IF NOT EXISTS guardian_academic_event_no_delete BEFORE DELETE ON 
 CREATE TRIGGER IF NOT EXISTS guardian_academic_event_no_replace BEFORE INSERT ON guardian_academic_events
  WHEN EXISTS(SELECT 1 FROM guardian_academic_events WHERE id=NEW.id OR (link_id=NEW.link_id AND revision=NEW.revision))
  BEGIN SELECT RAISE(ABORT,'guardian academic event retained'); END;
-CREATE TRIGGER IF NOT EXISTS guardian_academic_base_revoke AFTER UPDATE OF status ON guardian_links
- WHEN NEW.status='revoked' AND OLD.status<>'revoked'
- BEGIN
-  UPDATE guardian_academic_permissions SET org_authorized=0,guardian_authorized=0,revision=revision+1,updated_ms=MAX(updated_ms,COALESCE(NEW.revoked_ms,CAST(strftime('%s','now') AS INTEGER)*1000))
-   WHERE link_id=NEW.id AND (org_authorized=1 OR guardian_authorized=1);
-  INSERT INTO guardian_academic_events(link_id,org_id,revision,actor_role,actor_id,action,created_ms)
-   SELECT p.link_id,p.org_id,p.revision,'system',NULL,'link_revoked',p.updated_ms FROM guardian_academic_permissions p WHERE p.link_id=NEW.id AND NOT EXISTS(SELECT 1 FROM guardian_academic_events e WHERE e.link_id=p.link_id AND e.revision=p.revision);
- END;

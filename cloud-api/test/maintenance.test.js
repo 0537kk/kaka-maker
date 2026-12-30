@@ -41,7 +41,7 @@ test('durable maintenance lease refuses overlap, expires, and stale holder may n
 test('cleanup only safe ephemeral records, counts unresolved old jobs without altering balances, receipt/status or supplier data',t=>{
  const f=fixture(t),d=f.db;
  for(const [digest,expires] of [['old',now-1],['fresh',now+day]])insertRow(d,'login_failure_buckets',{scope:'login_ip',digest,failures:2,expires_ms:expires});
- for(const [digest,time] of [['old',now-3*day],['fresh',now-day/2]])insertRow(d,'guardian_rate_events',{action:'login',identity_digest:digest,ip_digest:digest,created_ms:time});
+ for(const [digest,time] of [['old',now-3*day],['fresh',now-day/2]])insertRow(d,'org_rate_events',{org_id:f.org,scope:'course_access',occurred_ms:time});
  const old=stamp(now-2*day),recent=stamp(now-1000);
  const r=insertRow(d,'recharge_orders',{org_id:f.org,user_id:f.users.org_admin,amount:1,points:100,status:'pending',channel:'wechat',checkout_version:1,payment_state:'unknown',created_at:old,updated_at:old,out_trade_no:'PRIVATE_FIXTURE_TRADE'});
  const r2=insertRow(d,'recharge_orders',{org_id:f.org,user_id:f.users.org_admin,amount:1,points:100,status:'pending',channel:'wechat',checkout_version:1,payment_state:'awaiting_payment',created_at:recent,updated_at:recent,out_trade_no:'PRIVATE_FIXTURE_TRADE_2'});
@@ -49,9 +49,9 @@ test('cleanup only safe ephemeral records, counts unresolved old jobs without al
  const refund=insertRow(d,'recharge_refunds',{order_id:r,org_id:f.org,amount_fen:100,points:100,out_trade_no:'PRIVATE_FIXTURE_TRADE',transaction_id:'PRIVATE_FIXTURE_TX',app_id:'fixture',merchant_id:'fixture',requested_by:f.users.org_admin,status:'abnormal',points_state:'held',requested_at:old,updated_at:old});
  const before=JSON.stringify([row(d,'SELECT * FROM recharge_orders WHERE id=?',[r]),row(d,'SELECT * FROM recharge_orders WHERE id=?',[r2]),row(d,'SELECT * FROM ai_media_jobs WHERE id=?',[job]),row(d,'SELECT * FROM recharge_refunds WHERE id=?',[refund])]);
  assert.equal(runMaintenance(d,{nowMs:now}).state,'succeeded');const s=maintenanceStatus(d);
- assert.equal(s.cleanup.login_buckets,1);assert.equal(s.cleanup.guardian_rate_events,1);
+ assert.equal(s.cleanup.login_buckets,1);assert.equal(s.cleanup.org_rate_events,1);
  assert.equal(s.abnormal.wechat_pending,1);assert.equal(s.abnormal.refund_held,1);assert.equal(s.abnormal.video_pending,1);
- assert.equal(row(d,'SELECT COUNT(*) n FROM login_failure_buckets').n,1);assert.equal(row(d,'SELECT COUNT(*) n FROM guardian_rate_events').n,1);
+ assert.equal(row(d,'SELECT COUNT(*) n FROM login_failure_buckets').n,1);assert.equal(row(d,'SELECT COUNT(*) n FROM org_rate_events').n,1);
  assert.equal(JSON.stringify([row(d,'SELECT * FROM recharge_orders WHERE id=?',[r]),row(d,'SELECT * FROM recharge_orders WHERE id=?',[r2]),row(d,'SELECT * FROM ai_media_jobs WHERE id=?',[job]),row(d,'SELECT * FROM recharge_refunds WHERE id=?',[refund])]),before);
  assert.equal(row(d,'SELECT balance_points FROM orgs WHERE id=?',[f.org]).balance_points,1000);assert.equal(row(d,'SELECT COUNT(*) n FROM point_ledger').n,0);
  assert.doesNotMatch(JSON.stringify(s),/PRIVATE_FIXTURE|digest|token|phone|prompt|url/i);
@@ -93,14 +93,14 @@ test('managed verified offline cycle, explicit retention only, preserve unmanage
 test('partial cleanup failure rolls back and persists bounded failure/backoff; successful retry clears only expired records',t=>{
  const f=fixture(t),d=f.db;
  insertRow(d,'login_failure_buckets',{scope:'login_ip',digest:'fixture-old',failures:1,expires_ms:now-1});
- insertRow(d,'guardian_rate_events',{action:'login',identity_digest:'fixture',ip_digest:'fixture',created_ms:now-3*day});
- d.exec("CREATE TRIGGER fixture_failure BEFORE DELETE ON guardian_rate_events BEGIN SELECT RAISE(ABORT,'PRIVATE_FIXTURE_ERROR'); END");
+ insertRow(d,'org_rate_events',{org_id:f.org,scope:'course_access',occurred_ms:now-3*day});
+ d.exec("CREATE TRIGGER fixture_failure BEFORE DELETE ON org_rate_events BEGIN SELECT RAISE(ABORT,'PRIVATE_FIXTURE_ERROR'); END");
  assert.deepEqual(runMaintenance(d,{nowMs:now}),{state:'failed'});const status=maintenanceStatus(d);
  assert.equal(status.state,'failed');assert.equal(status.needs_attention,true);assert.equal(status.cleanup,null);
  assert.doesNotMatch(JSON.stringify(status),/PRIVATE_FIXTURE_ERROR/);assert.equal(row(d,'SELECT COUNT(*) n FROM login_failure_buckets').n,1);
  assert.equal(runMaintenance(d,{nowMs:now+1000}).state,'not_due');
  d.exec('DROP TRIGGER fixture_failure');assert.equal(runMaintenance(d,{nowMs:now+5*60000}).state,'succeeded');
- assert.equal(maintenanceStatus(d).cleanup.login_buckets,1);assert.equal(row(d,'SELECT COUNT(*) n FROM guardian_rate_events').n,0);
+ assert.equal(maintenanceStatus(d).cleanup.login_buckets,1);assert.equal(row(d,'SELECT COUNT(*) n FROM org_rate_events').n,0);
 });
 test('actual concurrent loopback classroom joins, bounded AI demo calls and private works, concurrent maintenance, then offline verified restore',async t=>{
  const f=fixture(t),d=f.db,prior=process.env.KAKA_JWT_SECRET;process.env.KAKA_JWT_SECRET=crypto.randomBytes(48).toString('hex');t.after(()=>{if(prior===undefined)delete process.env.KAKA_JWT_SECRET;else process.env.KAKA_JWT_SECRET=prior;});
@@ -182,4 +182,14 @@ test('6b exact media review storage: bounded expiry removes only overdue live pa
  assert.equal(runMaintenance(d,{nowMs:now+32*60000}).state,'succeeded');assert.equal(maintenanceStatus(d).cleanup.expired_media_reviews,2);
  assert.equal(row(d,"SELECT COUNT(*) n FROM student_media_reviews WHERE status='expired'").n,1002);
  assert.equal(row(d,'SELECT COUNT(*) n FROM student_media_reviews').n,1004);assert.equal(row(d,'SELECT balance_points FROM orgs WHERE id=?',[f.org]).balance_points,1000);
+});
+
+test('old visitor counter in last maintenance snapshot is retained in DB but no longer exposed or swept',t=>{
+ const f=fixture(t);assert.equal(runMaintenance(f.db,{nowMs:now}).state,'succeeded');
+ const status=maintenanceStatus(f.db),old={...status.cleanup,guardian_rate_events:19};
+ f.db.prepare('UPDATE operations_maintenance_state SET cleanup_json=? WHERE id=1').run(JSON.stringify(old));
+ const read=maintenanceStatus(f.db);assert.equal(Object.hasOwn(read.cleanup,'guardian_rate_events'),false);
+ assert.equal(JSON.parse(row(f.db,'SELECT cleanup_json FROM operations_maintenance_state').cleanup_json).guardian_rate_events,19);
+ assert.equal(runMaintenance(f.db,{nowMs:now+16*60000}).state,'succeeded');
+ assert.equal(Object.hasOwn(maintenanceStatus(f.db).cleanup,'guardian_rate_events'),false);
 });

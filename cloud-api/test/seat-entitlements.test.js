@@ -163,26 +163,16 @@ test('billing path does not silently activate legacy invalid-status account abov
   assert.equal(f.count(f.a,'student'),1);
 });
 
-test('changing contract dates revokes only affected guardian sessions; normal active extension preserves published link, but lapsed renewal cannot resurrect it',async t=>{
+test('changing contract dates retires only affected credentials; normal active extension preserves published link, but lapsed renewal cannot resurrect it',async t=>{
   const f=await fixture(t);
   const ts=Date.now()-1000;
-  const guardianSession=(org,student,issuer,suffix)=>{
-    const link_id=insertRow(f.db,'guardian_links',{org_id:org,student_id:student,issued_by:issuer,relationship:'parent',scope:'learning_summary',consent_verified:1,status:'active',created_ms:ts,invite_expires_ms:ts+1000,claimed_ms:ts});
-    const account_id=insertRow(f.db,'guardian_accounts',{link_id,login_digest:'login-fixture-'+suffix,password_hash:'synthetic fixture',created_ms:ts,consent_scope:'learning_summary'});
-    return insertRow(f.db,'guardian_sessions',{account_id,link_id,token_digest:'session-fixture-'+suffix,issued_ms:ts,expires_ms:ts+3600000});
-  };
   const sharing=(org,owner,unique)=>insertRow(f.db,'public_work_shares',{org_id:org,owner_id:owner,owner_role:'teacher',work_id:unique,revision_id:unique,revision_number:1,snapshot_hash:'a'.repeat(64),card_hash:'b'.repeat(64),title:'Synthetic public card',public_content:1,guardian_permission:1,image_rights:1,copyright:1,status:'approved',reviewed_at:'2025-01-01',reviewed_by:f.manager,token_digest:'public-fixture-'+unique,issued_at:'2025-01-01',expires_at:'2099-01-01'});
-  const own=guardianSession(f.a,f.student,f.manager,'own'),foreignStudent=f.user('student',f.b,'active'),foreign=guardianSession(f.b,foreignStudent,f.otherManager,'foreign');
   const share=sharing(f.a,f.teacher,987001),otherShare=sharing(f.b,f.foreignTeacher,987002);
-  const session=id=>row(f.db,'SELECT * FROM guardian_sessions WHERE id=?',[id]);
   const card=id=>row(f.db,'SELECT * FROM public_work_shares WHERE id=?',[id]);
   const prev=f.getUser(f.manager).token_version;
   data(await f.req(f.platform,'PUT','/api/admin/orgs/'+f.a,{seats_teacher:2}));
   assert.equal(f.getUser(f.manager).token_version,prev,'capacity edit alone does not revoke a login');
-  assert.equal(session(own).revoked_ms,null);
   data(await f.req(f.platform,'PUT','/api/admin/orgs/'+f.a,{contract_end:'2099-12-31'}));
-  assert.ok(session(own).revoked_ms>=ts);
-  assert.equal(session(foreign).revoked_ms,null);
   assert.equal(card(share).status,'approved');
   assert.equal(card(share).token_digest,'public-fixture-987001');
   // Simulate a service window that elapsed naturally before the platform renews,
@@ -194,5 +184,5 @@ test('changing contract dates revokes only affected guardian sessions; normal ac
   assert.equal(retired.status,'revoked');assert.equal(retired.token_digest,null);
   assert.equal(retired.reviewed_at,stillPresent.reviewed_at);assert.equal(retired.issued_at,stillPresent.issued_at);
   assert.equal(retired.revision,stillPresent.revision+1);assert.equal(retired.title,stillPresent.title);
-  assert.equal(card(otherShare).status,'approved');assert.equal(session(foreign).revoked_ms,null);
+  assert.equal(card(otherShare).status,'approved');
 });

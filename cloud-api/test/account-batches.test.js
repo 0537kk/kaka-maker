@@ -126,24 +126,19 @@ test('v20 migration adds receipt table without inferring jobs or altering existi
  db=openDb(file);try{assert.equal(row(db,'PRAGMA user_version').user_version,CURRENT_SCHEMA_VERSION);assert.deepEqual(row(db,'SELECT * FROM users WHERE id=?',[id]),before);assert.equal(row(db,'SELECT COUNT(*) n FROM account_batch_receipts').n,0);}finally{db.close();}
 });
 
-test('target identity changed after preview is rejected and disabled-account public/guardian credentials never revive on re-enable',async t=>{
+test('target identity changed after preview is rejected and disabled-account public credentials never revive on re-enable',async t=>{
  const f=await fixture(t),at=Date.now()-1000;
  const body={operation:'disable',rows:[{user_id:f.student.id}]};
  const old=data(await f.preview(f.manager,body));
  run(f.db,'UPDATE users SET name=? WHERE id=?',['Renamed fixture',f.student.id]);
  err(await f.commit(f.manager,body,old.preview_token,{request_id:'old_target_fixture'}),409,'preview_stale');
- const link_id=insertRow(f.db,'guardian_links',{org_id:f.orgId,student_id:f.student.id,issued_by:f.manager.id,relationship:'parent',scope:'learning_summary',consent_verified:1,status:'active',created_ms:at,invite_expires_ms:at+1000,claimed_ms:at});
- const account_id=insertRow(f.db,'guardian_accounts',{link_id,login_digest:'guardian-login-fixture',password_hash:'synthetic fixture',created_ms:at,consent_scope:'learning_summary'});
- const session=insertRow(f.db,'guardian_sessions',{account_id,link_id,token_digest:'guardian-session-fixture',issued_ms:at,expires_ms:at+3600000});
  const share=(user,id)=>insertRow(f.db,'public_work_shares',{org_id:f.orgId,owner_id:user.id,owner_role:user.role,work_id:id,revision_id:id,revision_number:1,snapshot_hash:'a'.repeat(64),card_hash:'b'.repeat(64),title:'Fixture public card',public_content:1,guardian_permission:1,image_rights:1,copyright:1,status:'approved',reviewed_at:'2026-01-01',reviewed_by:f.manager.id,token_digest:'fixture-share-'+id,issued_at:'2026-01-01',expires_at:future});
  const first=share(f.student,50123),second=share(f.teacher,50124);
  const latest=data(await f.preview(f.manager,body));assert.equal(data(await f.commit(f.manager,body,latest.preview_token,{request_id:'new_target_fixture'}),201).counts.updated,1);
- assert.ok(row(f.db,'SELECT revoked_ms FROM guardian_sessions WHERE id=?',[session]).revoked_ms>=at);
  // Existing trigger preserves the retired token digest for immutable history;
  // a revoked share cannot be re-issued or become public again.
  assert.equal(row(f.db,'SELECT status FROM public_work_shares WHERE id=?',[first]).status,'revoked');
  assert.equal((await f.call(f.manager,'PUT','/api/org/accounts/'+f.student.id,{status:'active'})).statusCode,200);
- assert.equal(row(f.db,'SELECT status FROM guardian_links WHERE id=?',[link_id]).status,'revoked');
  assert.equal(row(f.db,'SELECT status FROM public_work_shares WHERE id=?',[first]).status,'revoked');
  assert.equal((await f.call(f.manager,'PUT','/api/org/accounts/'+f.teacher.id,{status:'disabled'})).statusCode,200);
  assert.equal(row(f.db,'SELECT status FROM public_work_shares WHERE id=?',[second]).status,'revoked');
