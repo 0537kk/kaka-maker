@@ -1,0 +1,154 @@
+# Production-oriented single-host deployment. The API is private; only the
+# HTTPS reverse proxy publishes a port. See docs/Docker部署指南.md.
+x-api-common: &api-common
+  image: ${KAKA_DOCKER_API_IMAGE:-kaka-maker-cloud:local}
+  build:
+    context: .
+    dockerfile: Dockerfile
+    args:
+      NODE_IMAGE: ${KAKA_DOCKER_NODE_IMAGE:-node:22-bookworm-slim}
+  user: "1000:1000"
+  init: true
+  read_only: true
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  tmpfs:
+    - /tmp:rw,nosuid,nodev,noexec,mode=1777
+  volumes:
+    - data:/var/lib/kaka-cloud
+    - backups:/var/lib/kaka-backups
+    - type: bind
+      source: ${KAKA_DOCKER_RUNTIME_DIR:-./deploy/docker/local/runtime-mirror}
+      target: /srv/kaka-runtime
+      read_only: true
+      bind:
+        create_host_path: false
+  logging:
+    driver: json-file
+    options:
+      max-size: "10m"
+      max-file: "3"
+
+x-api-env: &api-env
+  NODE_ENV: production
+  HOST: ${KAKA_DOCKER_API_IP:-172.30.235.10}
+  PORT: "8787"
+  KAKA_TRUSTED_PROXY_CIDRS: ${KAKA_DOCKER_PROXY_IP:-172.30.235.20}/32
+  KAKA_DATA_DIR: /var/lib/kaka-cloud
+  KAKA_DB: /var/lib/kaka-cloud/kaka.sqlite
+  KAKA_RUNTIME_DIR: /srv/kaka-runtime
+  KAKA_DEMO_ACCOUNTS_ENABLED: "false"
+
+services:
+  api:
+    <<: *api-common
+    env_file:
+      - ${KAKA_DOCKER_SERVER_ENV_FILE:-./deploy/docker/local/server.env}
+    environment: *api-env
+    command: ["serve"]
+    restart: unless-stopped
+    stop_grace_period: 45s
+    # Do not add a published host port here: only the exact proxy IP is trusted.
+    networks:
+      kaka:
+        ipv4_address: ${KAKA_DOCKER_API_IP:-172.30.235.10}
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - 'fetch("http://"+process.env.HOST+":8787/api/ready",{signal:AbortSignal.timeout(2500)}).then(r=>process.exit(r.ok?0:1),()=>process.exit(1))'
+      interval: 15s
+      timeout: 5s
+      start_period: 30s
+      retries: 5
+
+  # Explicit one-shot first initialization: no listener, no network, no
+  # restart. Credentials are not mounted into the long-running API service.
+  bootstrap:
+    <<: *api-common
+    profiles: ["init"]
+    env_file:
+      - ${KAKA_DOCKER_SERVER_ENV_FILE:-./deploy/docker/local/server.env}
+      - path: ${KAKA_DOCKER_BOOTSTRAP_ENV_FILE:-./deploy/docker/local/bootstrap.env}
+        required: false
+    environment: *api-env
+    command: ["bootstrap"]
+    network_mode: none
+    restart: "no"
+
+  # Manual maintenance/backup job. No model/payment/JWT credentials, no
+  # external network and no proxy IP; required stop-write confirmations are
+  # still enforced by the existing backup CLI.
+  ops:
+    <<: *api-common
+    profiles: ["ops"]
+    environment:
+      NODE_ENV: production
+      KAKA_DATA_DIR: /var/lib/kaka-cloud
+      KAKA_MAINTENANCE_ENABLED: "true"
+    volumes:
+      - data:/var/lib/kaka-cloud
+      - backups:/var/lib/kaka-backups
+    command: ["help"]
+    network_mode: none
+    restart: "no"
+
+  proxy:
+    image: ${KAKA_DOCKER_NGINX_IMAGE:-nginx:stable-alpine}
+    # Root master loads the operator's private TLS key; workers drop to nginx.
+    entrypoint: ["nginx", "-g", "daemon off;"]
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETUID
+      - SETGID
+      - DAC_OVERRIDE
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,noexec,mode=1777
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "${KAKA_HTTPS_BIND:-127.0.0.1}:${KAKA_HTTPS_PORT:-8443}:8443"
+    volumes:
+      - type: bind
+        source: ./deploy/docker/nginx.conf
+        target: /etc/nginx/nginx.conf
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${KAKA_DOCKER_TLS_DIR:-./deploy/docker/local/tls}
+        target: /etc/nginx/tls
+        read_only: true
+        bind:
+          create_host_path: false
+    networks:
+      kaka:
+        ipv4_address: ${KAKA_DOCKER_PROXY_IP:-172.30.235.20}
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  kaka:
+    driver: bridge
+    # External provider requests may use outbound networking; the API has no
+    # published port. Adjust these three settings together if subnet conflicts.
+    ipam:
+      config:
+        - subnet: ${KAKA_DOCKER_SUBNET:-172.30.235.0/24}
+
+volumes:
+  data:
+  backups:

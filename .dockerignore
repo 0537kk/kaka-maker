@@ -1,0 +1,51 @@
+# Allowlist only the server/build inputs; the desktop, engine, data, releases,
+# Git history, private configuration, tests and generated artifacts stay out.
+**
+!admin-web/
+!admin-web/package.json
+!admin-web/package-lock.json
+!admin-web/index.html
+!admin-web/vite.config.js
+!admin-web/src/
+!admin-web/src/**
+!cloud-api/
+!cloud-api/package.json
+!cloud-api/package-lock.json
+!cloud-api/src/
+!cloud-api/src/**
+!cloud-api/scripts/
+!cloud-api/scripts/production-check.mjs
+!cloud-api/scripts/backup.mjs
+!cloud-api/scripts/maintenance.mjs
+!deploy/
+!deploy/docker/
+!deploy/docker/entrypoint.sh
+!deploy/docker/bootstrap.mjs
+!Dockerfile
+
+# Defence in depth: never copy likely local credentials or private artifacts
+# accidentally placed under the allowed source folders.
+**/.env*
+**/.git*
+**/.npmrc
+**/.DS_Store
+**/node_modules
+**/__pycache__
+**/.cache
+**/.run
+**/credentials
+**/secrets
+**/credentials.json
+**/secrets.json
+**/auth.json
+**/tokens.json
+**/*.pem
+**/*.key
+**/*.p12
+**/*.pfx
+**/*.crt
+**/*.sqlite*
+**/*.db*
+**/*.log
+**/*.zip
+**/*.tar.gz

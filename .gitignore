@@ -30,3 +30,10 @@ __pycache__/
 
 # Generated private brand source copies (never stage them in the source repository)
 /white-label/out/
+
+# Docker operator configuration, keys, TLS and runtime archives/data.
+.env
+.env.docker
+/deploy/docker/local/
+/docker-data/
+/docker-backups/

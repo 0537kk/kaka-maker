@@ -108,6 +108,10 @@ npm --prefix desktop start
 
 也可使用 `npm --prefix desktop run dev` 启动桌面前端开发模式。开发启动器默认关闭正式短信、支付、退款渠道；全新开发数据库可初始化合成演示数据。若已有服务在运行，应先确认当前进程和数据目录，不重复启动或重置数据。已有数据库升级须先停写、备份并验证恢复副本，详见[备份与恢复指南](docs/云端备份恢复与升级验收.md)。
 
+### Docker 单机部署（机构服务端）
+
+服务端和管理后台支持 [Docker Compose 部署配置](docs/Docker部署指南.md)：私有 SQLite 持久卷、HTTPS 反向代理、独立首次管理员初始化、运行时镜像与离线备份。Docker 不替代学生/教师桌面 App 或本机 Hermes 运行环境。
+
 ### 使用打包版
 
 在 [GitHub 历史本地验收版（对应旧源码，不包含本轮机构功能）](https://github.com/0537kk/kaka-maker/releases/tag/v1.0.0-local.20261230) 下载 macOS arm64 App ZIP。同步该版本的运行时归档、`runtime-manifest.json` 与校验文件到项目 `releases/runtime-mirror/`，启动本机 API 后打开应用。首次启动会下载并校验配套运行环境；后续可复用缓存或在损坏时修复。
@@ -171,7 +175,7 @@ node scripts/classroom-release-rehearsal.mjs
 | 功能与验收 | [当前开发与验收状态](docs/当前开发与验收状态.md)、[真实模型接入](docs/真实模型验收.md) |
 | 教学与创作 | [教师工作台](docs/教师工作台.md)、[学生课堂](docs/学生课堂.md)、[作业与学习记录](docs/作业与学习记录.md)、[知识库](docs/知识库与引用问答.md)、[教学工具与 Skills](docs/受控教学工具与Skills.md) |
 | 学生安全与隐私 | [学生保护与机构授权](docs/未成年人保护与授权.md)、[学生安全反馈](docs/学生内容风险防护与安全反馈.md) |
-| 运维与发布 | [备份恢复](docs/云端备份恢复与升级验收.md)、[Windows 构建](docs/Windows构建与发布验收.md)、[代码签名与更新](docs/签名更新检查与代码签名.md)、[白标构建](docs/白标构建与品牌隔离.md) |
+| 运维与发布 | [Docker 部署](docs/Docker部署指南.md)、[备份恢复](docs/云端备份恢复与升级验收.md)、[Windows 构建](docs/Windows构建与发布验收.md)、[代码签名与更新](docs/签名更新检查与代码签名.md)、[白标构建](docs/白标构建与品牌隔离.md) |
 
 ## 上游项目与许可
 

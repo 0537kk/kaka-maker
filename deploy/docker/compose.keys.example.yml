@@ -1,0 +1,19 @@
+# OPTIONAL: merge only when real independently managed key files are required.
+# docker compose --env-file .env.docker -f docker-compose.yml \
+#   -f deploy/docker/compose.keys.example.yml -p kaka-maker ...
+# Create the private host key directory yourself (owner UID 1000 and mode 0700,
+# private key files mode 0600/0400); no actual keys are provided.
+x-file-keys: &file-keys
+  type: bind
+  source: ${KAKA_DOCKER_KEYS_DIR:-./deploy/docker/local/keys}
+  target: /run/kaka-keys
+  read_only: true
+  bind:
+    create_host_path: false
+services:
+  api:
+    volumes:
+      - *file-keys
+  bootstrap:
+    volumes:
+      - *file-keys
