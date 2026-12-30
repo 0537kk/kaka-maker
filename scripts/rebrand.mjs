@@ -210,7 +210,7 @@ try{await new Promise((resolve,reject)=>{probe.once('error',reject);probe.listen
 catch{console.error('port_in_use: 端口已被占用；拒绝复用其他服务。');process.exit(1);}
 try{verifyData(true);}catch(e){console.error(e.code==='cloud_data_identity_unknown'?'cloud_data_identity_unknown: 不读取未核验归属的现有数据。':'cloud_data_path_invalid: 拒绝外部或链接数据。');process.exit(1);}
 const env={};for(const k of ['PATH','Path','HOME','USERPROFILE','SystemRoot','WINDIR','TEMP','TMP','TMPDIR','LANG','LC_ALL'])if(process.env[k]!==undefined)env[k]=process.env[k];
-Object.assign(env,{NODE_ENV:'development',HOST:host,PORT:String(port),KAKA_DATA_DIR:data,KAKA_DB:path.join(data,'kaka.sqlite'),KAKA_JWT_SECRET:crypto.randomBytes(48).toString('hex'),KAKA_TRUST_PROXY:'false',KAKA_SMS_MODE:'disabled',KAKA_PAYMENT_MODE:'disabled',KAKA_WXPAY_REFUNDS_ENABLED:'false',KAKA_GUARDIAN_ENABLED:'false',KAKA_DEMO_ACCOUNTS_ENABLED:'false'});
+Object.assign(env,{NODE_ENV:'development',HOST:host,PORT:String(port),KAKA_DATA_DIR:data,KAKA_DB:path.join(data,'kaka.sqlite'),KAKA_JWT_SECRET:crypto.randomBytes(48).toString('hex'),KAKA_TRUST_PROXY:'false',KAKA_SMS_MODE:'disabled',KAKA_PAYMENT_MODE:'disabled',KAKA_WXPAY_REFUNDS_ENABLED:'false',KAKA_DEMO_ACCOUNTS_ENABLED:'false'});
 const child=spawnSync(process.execPath,['src/server.js'],{cwd:cloud,env,stdio:'inherit',shell:false});process.exitCode=child.status??1;
 `;
  return Buffer.from("#!/usr/bin/env node\n// Foreground local development only. Reject unknown or linked data and never reuse another service.\n"+
@@ -229,7 +229,7 @@ function deploymentEnv(v){
 '# KAKA_BOOTSTRAP_ADMIN_PHONE=\n# KAKA_BOOTSTRAP_ADMIN_PASSWORD=\n# KAKA_BOOTSTRAP_ADMIN_NAME=\n'+
 'KAKA_SMS_MODE=disabled\n# KAKA_SMS_SECRET_ID=\n# KAKA_SMS_SECRET_KEY=\n# KAKA_SMS_SDK_APP_ID=\n# KAKA_SMS_REGION=\n# KAKA_SMS_SIGN_NAME=\n# KAKA_SMS_RESET_TEMPLATE_ID=\n# KAKA_SMS_BIND_TEMPLATE_ID=\n# KAKA_SMS_OTP_SECRET=\n'+
 'KAKA_PAYMENT_MODE=disabled\nKAKA_WXPAY_REFUNDS_ENABLED=false\n# KAKA_WXPAY_APPID=\n# KAKA_WXPAY_MCHID=\n# KAKA_WXPAY_MERCHANT_SERIAL=\n# KAKA_WXPAY_MERCHANT_PRIVATE_KEY_FILE=\n# KAKA_WXPAY_PLATFORM_KEY_ID=\n# KAKA_WXPAY_PLATFORM_PUBLIC_KEY_FILE=\n# KAKA_WXPAY_API_V3_KEY=\n# KAKA_WXPAY_NOTIFY_URL=https://<real-host>/api/payments/wechat/notify\n'+
-'KAKA_GUARDIAN_ENABLED=false\n# KAKA_GUARDIAN_RATE_SECRET=\n# KAKA_RUNTIME_DIR=/opt/'+slug+'/replica/releases/runtime-mirror\n','utf8');
+'# KAKA_RUNTIME_DIR=/opt/'+slug+'/replica/releases/runtime-mirror\n','utf8');
 }
 function deploymentRules(v){
  const slug=v.brand.slug;
@@ -244,7 +244,6 @@ function transform(file,bytes,v,privacyRules){
  if(file==='scripts/start.mjs')return generatedStart(v);
  if(file==='scripts/stop.mjs')return generatedStop();
  if(file==='deploy/kaka-cloud.env.example')return deploymentEnv(v);
- if(file==='miniprogram/config.js'||file==='miniprogram/config.example.js')return Buffer.from("// Deployment-owned config is deliberately blank. Never put AppID, AppSecret, tokens or credentials here.\nmodule.exports=Object.freeze({apiOrigin:''});\n");
  if(file==='engine/kaka/brand.json')return engineBrand(bytes,v);
  if(file==='package.json'||file==='package-lock.json'||/^(?:cloud-api|admin-web|desktop)\/package(?:-lock)?\.json$/.test(file))return rewritePackage(file,bytes,v,privacyRules);
  if(file==='.gitignore')return Buffer.from(utf8(bytes).replace(/\s*$/,'\n')+'\n/white-label/out/\n/white-label/.white-label-*/\n','utf8');
@@ -278,9 +277,6 @@ function transform(file,bytes,v,privacyRules){
    .replace(/(^\s*ssl_certificate\s+)[^;\n]*;/gm,'$1/etc/ssl/'+slug+'-cloud/fullchain.pem;')
    .replace(/(^\s*ssl_certificate_key\s+)[^;\n]*;/gm,'$1/etc/ssl/'+slug+'-cloud/privkey.pem;')
    .replace(/(^\s*proxy_pass\s+)[^;\n]*;/gm,'$1http://127.0.0.1:'+v.devPort+';');
- }
- if(file==='miniprogram/app.json'){
-  const j=parsedJson(Buffer.from(text));for(const key of ['appid','appId','appSecret','AppSecret'])delete j[key];return json(j);
  }
  return Buffer.from(text,'utf8');
 }

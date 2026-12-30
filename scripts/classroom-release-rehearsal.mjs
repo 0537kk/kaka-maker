@@ -21,7 +21,7 @@ const sourceCloud=path.join(source,'cloud'),restoredCloud=path.join(restored,'cl
 const cli=path.join(repo,'cloud-api','scripts','backup.mjs');
 const random=()=>crypto.randomBytes(32).toString('hex');
 for(const key of Object.keys(process.env))if(key.startsWith('KAKA_')||/^(?:https?|all|no)_proxy$/i.test(key))delete process.env[key];
-Object.assign(process.env,{NODE_ENV:'test',KAKA_DATA_DIR:source,KAKA_DB:sourceDb,KAKA_JWT_SECRET:random(),KAKA_AI_ENC_KEY:random(),KAKA_GUARDIAN_ENABLED:'true',KAKA_GUARDIAN_RATE_SECRET:random(),KAKA_PAYMENT_MODE:'disabled',KAKA_SMS_MODE:'disabled',KAKA_TRUST_PROXY:'false',NO_PROXY:'127.0.0.1,localhost'});
+Object.assign(process.env,{NODE_ENV:'test',KAKA_DATA_DIR:source,KAKA_DB:sourceDb,KAKA_JWT_SECRET:random(),KAKA_AI_ENC_KEY:random(),KAKA_PAYMENT_MODE:'disabled',KAKA_SMS_MODE:'disabled',KAKA_TRUST_PROXY:'false',NO_PROXY:'127.0.0.1,localhost'});
 const originalFetch=globalThis.fetch,requests=[];
 let app=null,db=null,upstream=null,providerURL=null,unexpectedOutgoing=0;
 globalThis.fetch=async(url,options)=>{
@@ -29,7 +29,7 @@ globalThis.fetch=async(url,options)=>{
  return originalFetch(url,options);
 };
 const completed=[];
-const W='/api/org/cloud/works',M='/api/org/meetings',A='/api/org/assignments',G='/api/guardian',L='/api/org/guardian-links',S='/api/org/public-shares';
+const W='/api/org/cloud/works',M='/api/org/meetings',A='/api/org/assignments',S='/api/org/public-shares';
 const git=spawnSync('git',['rev-parse','HEAD'],{cwd:repo,encoding:'utf8',timeout:5000});
 const gitSha=String(git.stdout||'').trim();
 const digest=bytes=>crypto.createHash('sha256').update(bytes).digest('hex');
@@ -59,7 +59,7 @@ async function call(method,url,auth,payload,expected=200,code){
  if(code)assert.equal(data?.error?.code,code,method+' '+cleanLabel(url)+' refusal code');
  return data;
 }
-const bear=token=>'Bearer '+token,guardian=token=>'Guardian '+token;
+const bear=token=>'Bearer '+token;
 const login=async a=>bear((await call('POST','/api/auth/login',null,{account:a.phone,password:a.password})).token);
 const count=(sql,args=[])=>Number(db.prepare(sql).get(...args).n);
 const noPrivate=(json,values=[])=>{
@@ -191,20 +191,16 @@ try{
  assert.equal(studentDetail.my_recipient.latest_submission.feedback,PRIVATE.feedback);assert.equal(studentDetail.my_recipient.latest_submission.work_revision_id,revision.id);
  assert.equal(count('SELECT COUNT(*) n FROM assignment_submissions WHERE assignment_id=?',[assignment.id]),1);
  report('06 real assignment publish, exact classroom snapshot, idempotent submission and teacher review');
- // Guardian account has completely independent authentication and receives
- // only the classroom/assignment aggregate, never private source material.
- const guardianInvite=(await call('POST',L,managerAuth,{student_id:student.id,relationship:'parent',consent_verified:true,scope:'learning_summary'},201)).data;
- const guardianPassword='Fixture-family-'+random();
- const family=(await call('POST',G+'/claim',null,{invite_code:guardianInvite.invite_code,password:guardianPassword,confirm_scope:true},201)).data;
- const familyAuth=guardian(family.session_token);
- const summary=(await call('GET',G+'/summary',familyAuth)).data;
- assert.equal(summary.student_name,student.name);assert.equal(summary.attendance.attended_count,1);
- assert.deepEqual(summary.assignments,{received_count:1,submitted_count:0,reviewed_count:1,returned_count:0,not_submitted_count:0});
- noPrivate(summary,[student.phone,teacher.phone,guardianPassword,family.session_token,guardianInvite.invite_code]);
- checkNoPrivateKeys(summary,['student_id','phone','class_id','work_id','meeting_id','feedback','note','instructions','token','session_token']);
- await call('GET',G+'/summary?student_id='+peer.id,familyAuth,undefined,400);
- await call('GET',W,familyAuth,undefined,401);await call('GET',G+'/summary',studentAuth,undefined,401);
- report('07 explicit synthetic guardian claim, own aggregate only and cross-authentication refusal');
+ // Retired product must not expose any parent-facing route. A former
+ // authentication scheme cannot access the student or institution APIs.
+ const retiredAuth='Guardian '+random();
+ for(const route of ['/api/guardian/status','/api/guardian/summary','/api/org/guardian-links','/api/org/guardian-notices','/api/admin/guardian-links/summary']){
+  await call('GET',route,managerAuth,undefined,404);
+ }
+ await call('POST','/api/guardian/login',null,{login_id:'retired-fixture',password:'not-used'},404);
+ await call('GET',W,retiredAuth,undefined,401);
+ assert.ok(!before.capabilities.some(x=>x.startsWith('guardian.')));
+ report('07 retired parent endpoints and former authentication rejected, only institution/student access remains');
 
  // No external endpoint can be reached in this process. The real API sends
  // its one positive request to an ephemeral localhost HTTP mock; an inherited
@@ -231,6 +227,7 @@ try{
  const balanceBefore=row(db,'SELECT balance_points FROM orgs WHERE id=?',[org]).balance_points,otherBalance=row(db,'SELECT balance_points FROM orgs WHERE id=?',[foreignOrg]).balance_points;
  await call('POST',strict,studentAuth,safePrompt,403,'student_consent_required');
  await grant('external_ai',true,foreignManagerAuth,404);
+ await call('POST',protection,managerAuth,{scope:'external_ai',granted:true,confirm:true,guardian_permission_verified:true},400);
  assert.equal(requests.length,0);assert.equal(count('SELECT COUNT(*) n FROM usage_records'),usageBefore);
  await grant('external_ai',true);await grant('public_share',true);
  const scopes=(await call('GET','/api/org/student-protection/me',studentAuth)).data.scopes;
@@ -292,10 +289,9 @@ try{
  const regrant=await grant('public_share',true);assert.equal(regrant.data.scopes.public_share.granted,true);
  assert.equal((await raw('GET',publicLink.public_path,null)).statusCode,404,'Fresh grant cannot resurrect an old public URL');
  await grant('public_share',false);
- const revokedLink=(await call('POST',L+'/'+guardianInvite.id+'/revoke',managerAuth,{confirm:true})).data;assert.equal(revokedLink.status,'revoked');
- await call('GET',G+'/summary',familyAuth,undefined,401);
- await call('POST',G+'/login',null,{login_id:family.login_id,password:guardianPassword},401);
- report('11 consent and guardian revocation deny new external traffic, old links and guardian token; no personal ledger fallback');
+ await call('GET','/api/guardian/summary',retiredAuth,undefined,404);
+ await call('POST','/api/guardian/login',null,{login_id:'retired-fixture',password:'not-used'},404);
+ report('11 institutional permission revocation denies new external traffic and old public links; no personal ledger fallback');
  // Normal login/session revocation does not delete learning history or
  // private workspace snapshots. Reauthenticate explicitly and compare bytes.
  await call('POST','/api/auth/logout',studentAuth,{});

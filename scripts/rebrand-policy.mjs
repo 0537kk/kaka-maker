@@ -114,7 +114,6 @@ const topFiles=new Set(['.gitignore','README.md','package.json','package-lock.js
 const cloudFiles=new Set(['cloud-api/package.json','cloud-api/package-lock.json','cloud-api/RBAC.md']);
 const webFiles=new Set(['admin-web/package.json','admin-web/package-lock.json','admin-web/index.html','admin-web/vite.config.js','admin-web/src/brand.json']);
 const desktopFiles=new Set(['desktop/package.json','desktop/package-lock.json','desktop/index.html','desktop/vite.config.mjs','desktop/brand.json']);
-const miniFiles=new Set(['miniprogram/README.md','miniprogram/app.js','miniprogram/app.json','miniprogram/config.js','miniprogram/config.example.js','miniprogram/sitemap.json']);
 const deployFiles=new Set(['deploy/kaka-cloud.env.example','deploy/kaka-cloud.service.example','deploy/nginx.conf.example']);
 const forbiddenParts=new Set(['.git','.hg','.svn','.venv','node_modules','__pycache__','.pytest_cache','.mypy_cache','.ruff_cache','.cache','.run','.kaka','.hermes','.kaka-creator','.ssh','.aws','.gnupg','.kube','.azure','.config','.local','dist','out','publish','releases','release-assets','credentials','secrets']);
 function forbidden(pathname){
@@ -126,10 +125,10 @@ function forbidden(pathname){
  return false;
 }
 export function allowedTrackedPath(rel){
- if(topFiles.has(rel)||cloudFiles.has(rel)||webFiles.has(rel)||desktopFiles.has(rel)||miniFiles.has(rel)||deployFiles.has(rel))return true;
+ if(topFiles.has(rel)||cloudFiles.has(rel)||webFiles.has(rel)||desktopFiles.has(rel)||deployFiles.has(rel))return true;
  if(forbidden(rel))return false;
  if(rel.startsWith('engine/'))return !rel.startsWith('engine/.github/');
- if(/^cloud-api\/(?:src|scripts|test)\//.test(rel)||/^admin-web\/(?:src|test)\//.test(rel)||/^desktop\/(?:src|electron|scripts|test)\//.test(rel)||/^miniprogram\/(?:lib|pages|test)\//.test(rel))return true;
+ if(/^cloud-api\/(?:src|scripts|test)\//.test(rel)||/^admin-web\/(?:src|test)\//.test(rel)||/^desktop\/(?:src|electron|scripts|test)\//.test(rel))return true;
  if(/^scripts\/(?:[A-Za-z0-9_-]+\.(?:mjs|cjs|js|py)|test\/.+\.(?:mjs|cjs|js))$/.test(rel))return true;
  if(/^docs\/[^/]+\.md$/.test(rel)&&!rel.startsWith('docs/验收报告'))return true;
  return false;
@@ -162,13 +161,13 @@ export function selectTrackedFiles(index){
 export const REQUIRED_SOURCE_FILES=Object.freeze([
  '.gitignore','README.md','package.json','.github/workflows/release-readiness.yml',
  'cloud-api/package.json','cloud-api/package-lock.json','cloud-api/src/server.js','cloud-api/src/app.js','cloud-api/src/schema.sql','cloud-api/src/db.js','cloud-api/src/seed.js',
- 'cloud-api/src/routes/auth.js','cloud-api/src/routes/org.js','cloud-api/src/routes/works.js','cloud-api/src/routes/assignments.js','cloud-api/src/routes/ai.js','cloud-api/src/routes/guardians.js','cloud-api/src/routes/safety-reports.js','cloud-api/scripts/backup.mjs','cloud-api/scripts/production-check.mjs',
+ 'cloud-api/src/routes/auth.js','cloud-api/src/routes/org.js','cloud-api/src/routes/works.js','cloud-api/src/routes/assignments.js','cloud-api/src/routes/ai.js','cloud-api/src/institution-security.js','cloud-api/src/routes/safety-reports.js','cloud-api/scripts/backup.mjs','cloud-api/scripts/production-check.mjs',
  'admin-web/package.json','admin-web/package-lock.json','admin-web/index.html','admin-web/vite.config.js','admin-web/src/App.jsx','admin-web/src/brand.js','admin-web/src/brand.json',
  'desktop/package.json','desktop/package-lock.json','desktop/index.html','desktop/vite.config.mjs','desktop/brand.json','desktop/src/App.jsx','desktop/src/brand.mjs',
  'desktop/electron/main.cjs','desktop/electron/preload.cjs','desktop/electron/brand-identity.cjs','desktop/electron/signed-update.cjs','desktop/electron/runtime-bootstrap.cjs','desktop/electron/update-client.cjs','desktop/scripts/pack.mjs','desktop/scripts/pack-win.mjs','desktop/scripts/pack-win-policy.mjs','desktop/scripts/pack-win-renderer.mjs','desktop/scripts/update-trust-pack.mjs','desktop/scripts/brand-pack.mjs',
  'engine/LICENSE','engine/uv.lock','engine/pyproject.toml','engine/kaka/brand.json','engine/kaka/home/SOUL.md','engine/hermes_cli/web_server.py','engine/tui_gateway/server.py',
  'scripts/rebrand.mjs','scripts/rebrand-policy.mjs','scripts/start.mjs','scripts/stop.mjs',
- 'deploy/kaka-cloud.env.example','deploy/kaka-cloud.service.example','deploy/nginx.conf.example','miniprogram/app.js','miniprogram/app.json','miniprogram/config.js','miniprogram/lib/guardian-api.js',
+ 'deploy/kaka-cloud.env.example','deploy/kaka-cloud.service.example','deploy/nginx.conf.example',
 ]);
 export const SYNTHETIC_PHONE='13800000099';
 export const SYNTHETIC_PASSWORD='WhiteLabelDemoOnly123';
