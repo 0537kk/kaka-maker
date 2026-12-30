@@ -64,6 +64,10 @@ function migrateRbac(db) {
   try {
     const version = Number(db.prepare('PRAGMA user_version').get().user_version);
     if (version > CURRENT_SCHEMA_VERSION) throw new Error('数据库版本超出当前服务端支持范围');
+    // v32 replaces two existing public-card protection triggers only: the
+    // identical authorization predicates/atomic retirement now use institution
+    // wording for NEW revocations. Historic card rows/reasons are untouched.
+    if(version<32)db.exec('DROP TRIGGER IF EXISTS safety_public_share_retire_update; DROP TRIGGER IF EXISTS safety_public_share_retire_insert;');
     db.exec(fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8'));
     if (version === 0) {
       const columns = new Set(db.prepare('PRAGMA table_info(handoffs)').all().map(c => c.name));

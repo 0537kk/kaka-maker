@@ -44,6 +44,7 @@ function legacyV31(file){
  insertRow(db,'student_safety_consents',{org_id:org,student_id:student,scope:'external_ai',status:'granted',revision:1,verified_by:manager,verified_ms:at,expires_ms:at+31536000000,updated_ms:at});
  insertRow(db,'student_safety_consent_events',{org_id:org,student_id:student,scope:'external_ai',action:'grant',status:'granted',actor_id:manager,occurred_ms:at,revision:1});
  const before=Object.fromEntries([...historicalTables,'users','orgs','student_safety_consents','student_safety_consent_events','inbox_messages'].map(table=>[table,all(db,table)]));
+ db.exec('DROP TRIGGER IF EXISTS safety_public_share_retire_update; DROP TRIGGER IF EXISTS safety_public_share_retire_insert');
  db.exec(fs.readFileSync(new URL('./support/guardian-v31-operational-triggers.sql',import.meta.url),'utf8'));
  db.exec('PRAGMA user_version=31');db.close();return {actors,before,live,pending,old,session,priorSession,liveA,oldA,unread,read,cancelled,token,file};
 }
@@ -91,4 +92,31 @@ test('fresh DB four roles only; old provider and HTML/API routes absent even wit
  assert.equal((await call(ids.platform,'GET','/api/admin/inbox-messages')).statusCode,200);assert.equal((await call(ids.foreign,'GET','/api/org/inbox-messages')).json().total,0);
  assert.equal((await call(ids.student,'GET','/api/org/student-protection/me')).statusCode,200);
  for(const table of historicalTables)assert.equal(all(db,table).length,0,table);
+});
+
+test('v31 public-card protection trigger migration preserves old reason and isolates new institution-authorized revocation',async t=>{
+ const fixture=legacyV31(path.join(root,'old31-public-trigger.sqlite')),{DatabaseSync}=await import('node:sqlite');
+ const ids=fixture.actors,legacy=new DatabaseSync(fixture.file);
+ const make=(db,owner,role,org,n,extra={})=>insertRow(db,'public_work_shares',{org_id:org,owner_id:owner,owner_role:role,work_id:n,revision_id:n,revision_number:1,snapshot_hash:sha('snapshot-'+n),card_hash:sha('card-'+n),title:'Synthetic card',public_content:1,guardian_permission:1,image_rights:1,copyright:1,status:'pending',...extra});
+ const old=make(legacy,ids.student,'student',ids.org,7654321,{status:'revoked',revoked_at:'2026-01-01',revocation_reason:'学生公开分享监护许可已变更，须重新申请',revision:4});
+ const untouched=row(legacy,'SELECT * FROM public_work_shares WHERE id=?',[old]);
+ for(const name of ['safety_public_share_retire_insert','safety_public_share_retire_update'])assert.match(row(legacy,"SELECT sql FROM sqlite_master WHERE name=?",[name]).sql,/监护许可/);
+ legacy.close();
+ const db=openDb(fixture.file);t.after(()=>db.close());
+ for(const name of ['safety_public_share_retire_insert','safety_public_share_retire_update']){
+  const sql=row(db,"SELECT sql FROM sqlite_master WHERE name=?",[name]).sql;
+  assert.match(sql,/机构授权/);assert.doesNotMatch(sql,/监护许可/);
+ }
+ assert.deepEqual(row(db,'SELECT * FROM public_work_shares WHERE id=?',[old]),untouched);
+ const a=make(db,ids.student,'student',ids.org,7654322),teacher=make(db,ids.teacher,'teacher',ids.org,7654323),foreign=make(db,ids.student,'student',ids.other,7654324);
+ insertRow(db,'student_safety_consents',{org_id:ids.org,student_id:ids.student,scope:'public_share',status:'granted',revision:1,verified_by:ids.manager,verified_ms:at,expires_ms:at+31536000000,updated_ms:at});
+ const card=id=>row(db,'SELECT status,revocation_reason,revision FROM public_work_shares WHERE id=?',[id]);
+ assert.equal(card(a).status,'revoked');assert.equal(card(a).revocation_reason,'学生公开分享机构授权需独立审核');assert.equal(card(a).revision,2);
+ const b=make(db,ids.student,'student',ids.org,7654325,{status:'approved',reviewed_by:ids.manager,reviewed_at:'2026-01-01',token_digest:sha('issued'),issued_at:'2026-01-01',expires_at:'2099-01-01'});
+ db.prepare("UPDATE student_safety_consents SET status='revoked',revoked_by=?,revoked_ms=?,updated_ms=?,revision=2 WHERE org_id=? AND student_id=? AND scope='public_share'").run(ids.manager,at+1000,at+1000,ids.org,ids.student);
+ assert.equal(card(b).status,'revoked');assert.equal(card(b).revocation_reason,'学生公开分享机构授权已变更，须重新申请');assert.equal(card(b).revision,2);
+ assert.equal(row(db,'SELECT token_digest FROM public_work_shares WHERE id=?',[b]).token_digest,null);
+ assert.equal(card(teacher).status,'pending');assert.equal(card(foreign).status,'pending');
+ assert.deepEqual(row(db,'SELECT * FROM public_work_shares WHERE id=?',[old]),untouched);
+ const fresh=openDb(':memory:');try{for(const name of ['safety_public_share_retire_insert','safety_public_share_retire_update'])assert.match(row(fresh,"SELECT sql FROM sqlite_master WHERE name=?",[name]).sql,/机构授权/);}finally{fresh.close();}
 });

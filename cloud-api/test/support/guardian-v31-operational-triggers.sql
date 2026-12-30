@@ -27,3 +27,13 @@ CREATE TRIGGER IF NOT EXISTS guardian_academic_base_revoke AFTER UPDATE OF statu
   INSERT INTO guardian_academic_events(link_id,org_id,revision,actor_role,actor_id,action,created_ms)
    SELECT p.link_id,p.org_id,p.revision,'system',NULL,'link_revoked',p.updated_ms FROM guardian_academic_permissions p WHERE p.link_id=NEW.id AND NOT EXISTS(SELECT 1 FROM guardian_academic_events e WHERE e.link_id=p.link_id AND e.revision=p.revision);
  END;
+
+-- Exact pre-v32 public-card retirement text; current migration replaces trigger definitions only.
+CREATE TRIGGER IF NOT EXISTS safety_public_share_retire_update AFTER UPDATE ON student_safety_consents
+WHEN NEW.scope='public_share'
+BEGIN UPDATE public_work_shares SET status='revoked',token_digest=NULL,revoked_at=datetime('now'),revoked_by=NEW.revoked_by,revocation_reason='学生公开分享监护许可已变更，须重新申请',revision=revision+1
+ WHERE org_id=NEW.org_id AND owner_id=NEW.student_id AND owner_role='student' AND status IN ('pending','approved'); END;
+CREATE TRIGGER IF NOT EXISTS safety_public_share_retire_insert AFTER INSERT ON student_safety_consents
+WHEN NEW.scope='public_share'
+BEGIN UPDATE public_work_shares SET status='revoked',token_digest=NULL,revoked_at=datetime('now'),revoked_by=NEW.revoked_by,revocation_reason='学生公开分享监护许可需独立审核',revision=revision+1
+ WHERE org_id=NEW.org_id AND owner_id=NEW.student_id AND owner_role='student' AND status IN ('pending','approved'); END;

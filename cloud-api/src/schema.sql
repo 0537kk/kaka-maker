@@ -572,11 +572,11 @@ BEGIN SELECT RAISE(ABORT,'student safety consent revision conflict'); END;
 -- verification. Source works and earlier review evidence remain unchanged.
 CREATE TRIGGER IF NOT EXISTS safety_public_share_retire_update AFTER UPDATE ON student_safety_consents
 WHEN NEW.scope='public_share'
-BEGIN UPDATE public_work_shares SET status='revoked',token_digest=NULL,revoked_at=datetime('now'),revoked_by=NEW.revoked_by,revocation_reason='学生公开分享监护许可已变更，须重新申请',revision=revision+1
+BEGIN UPDATE public_work_shares SET status='revoked',token_digest=NULL,revoked_at=datetime('now'),revoked_by=NEW.revoked_by,revocation_reason='学生公开分享机构授权已变更，须重新申请',revision=revision+1
  WHERE org_id=NEW.org_id AND owner_id=NEW.student_id AND owner_role='student' AND status IN ('pending','approved'); END;
 CREATE TRIGGER IF NOT EXISTS safety_public_share_retire_insert AFTER INSERT ON student_safety_consents
 WHEN NEW.scope='public_share'
-BEGIN UPDATE public_work_shares SET status='revoked',token_digest=NULL,revoked_at=datetime('now'),revoked_by=NEW.revoked_by,revocation_reason='学生公开分享监护许可需独立审核',revision=revision+1
+BEGIN UPDATE public_work_shares SET status='revoked',token_digest=NULL,revoked_at=datetime('now'),revoked_by=NEW.revoked_by,revocation_reason='学生公开分享机构授权需独立审核',revision=revision+1
  WHERE org_id=NEW.org_id AND owner_id=NEW.student_id AND owner_role='student' AND status IN ('pending','approved'); END;
 CREATE TRIGGER IF NOT EXISTS safety_revoke_student_change AFTER UPDATE OF status,role,org_id ON users WHEN NEW.status IS NOT OLD.status OR NEW.role IS NOT OLD.role OR NEW.org_id IS NOT OLD.org_id
 BEGIN
