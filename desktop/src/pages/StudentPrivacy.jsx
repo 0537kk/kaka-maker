@@ -87,7 +87,7 @@ export default function StudentPrivacy({session,notify}){
   <h3>新建本人隐私申请</h3>
   <label><input type="radio" name="privacy-kind" data-testid="privacy-kind-export" checked={kind==='export'} disabled={acting} onChange={()=>changeKind('export')}/> 申请导出本人最小数据</label>
   <label><input type="radio" name="privacy-kind" data-testid="privacy-kind-delete" checked={kind==='delete'} disabled={acting} onChange={()=>changeKind('delete')}/> 申请清理指定云端数据</label>
-  {kind==='export'?<p>机构批准后，可手动下载 JSON 或 CSV 文件。文件仅包含本人账号必要字段、学习/作业状态、许可状态、本人用量汇总及安全和隐私请求状态，不包含原对话、私密反馈、手机号、密码或家长账号。</p>:<>
+  {kind==='export'?<p>机构批准后，可手动下载 JSON 或 CSV 文件。文件仅包含本人账号必要字段、学习/作业状态、许可状态、本人用量汇总及安全和隐私请求状态，不包含原对话、私密反馈、手机号、密码或其他账号资料。</p>:<>
    <label><input type="checkbox" data-testid="privacy-expired-media" checked={media} disabled={acting} onChange={e=>change(()=>setMedia(e.target.checked))}/> 清理本人已过期的媒体临时载荷（保留审核记录）</label>
    <div className="privacy-between"><b>选择本人云端草稿（至多20个）</b><button type="button" disabled={acting} onClick={()=>{setWorkIds([]);setConfirm(false);void loadCandidates()}}>刷新候选</button></div>
    {!candidates?<p>等待服务器核对作品候选…</p>:<>{candidates.truncated&&<p>仅展示最近100项；其余记录需联系机构核对。</p>}{!candidates.data.length&&<p>暂无云端作品</p>}{candidates.data.map(w=><label className="privacy-work" key={w.work_id}><input type="checkbox" data-testid={'privacy-work-'+w.work_id} checked={workIds.includes(w.work_id)} disabled={acting||!w.eligible||!workIds.includes(w.work_id)&&workIds.length>=20} onChange={e=>change(()=>setWorkIds(prev=>e.target.checked?[...prev,w.work_id]:prev.filter(id=>id!==w.work_id)))}/><span>{w.title||'未命名作品'} #{w.work_id}<small>{w.eligible?'候选草稿，最终由机构核对':PRIVACY_REASONS[w.retained_reason]||'保留'}</small></span></label>)}</>}

@@ -772,7 +772,7 @@ async function refreshStudentProtection(epoch=sessionEpoch){
   const read={epoch,token:session.token};studentProtectionRead=read;
   read.promise=(async()=>{
     let r;
-    try{r=await cloudFetch('GET',protection.STATUS_PATH,undefined,5000,undefined,{noRedirect:true});}catch{r=null;}
+    try{r=accountSecurity.secureAuthTransport(API_BASE)?await cloudFetch('GET',protection.STATUS_PATH,undefined,5000,undefined,{noRedirect:true}):null;}catch{r=null;}
     if(epoch!==sessionEpoch||read.token!==session.token||!isStudent())return changedSession();
     studentProtection=r?.ok?protection.normalizeStudentProtection(r.data?.data):null;
     if(!protection.studentScopeGranted(studentProtection,'external_ai')&&studentRealSelected){

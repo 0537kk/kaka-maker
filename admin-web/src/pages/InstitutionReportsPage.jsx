@@ -2,7 +2,7 @@ import React,{useEffect,useRef,useState} from 'react';
 import {BarChart3,Download,RefreshCw} from 'lucide-react';
 import {api,auth,toQuery,useAuth} from '../api.js';
 import {Badge,Button,DataTable,Field,Input,PageHeader,StatCard} from '../components.jsx';
-import {guardianSecureTransport} from './guardian-policy.js';
+import {institutionSecureTransport} from './institution-secure-transport.js';
 const ROOT='/org/reports/institution',PAGE=20;
 const TYPES={ai_usage:'AI 用量与成本估算',attendance:'人工考勤与实际课消',lesson_ledger:'独立课时流水',point_ledger:'机构实际积分流水',accounts:'账户、套餐与机构服务'};
 const STATES={active:'有效/启用',disabled:'停用',deleted:'已删除',expired:'过期',invalid:'配置异常',unlimited:'无独立到期',shared:'共享权益',unknown:'未知',unavailable:'不可用',not_started:'尚未开始',present:'出勤',late:'迟到',absent:'缺席',excused:'请假',attendance_confirmed:'考勤已确认',settled:'已结算',grant:'课时额度登记',consume:'实扣课时',server_demo:'服务器演示通道',provider_record:'供应商通道记录（非账单）'};
@@ -65,7 +65,7 @@ async function downloadApplied(query,format,token){
  const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='institution-'+query.dataset+'.'+format;document.body.appendChild(a);try{a.click();}finally{a.remove();setTimeout(()=>URL.revokeObjectURL(url),1500);}
 }
 export function InstitutionReportsPage({user}){
- const secure=guardianSecureTransport(window.location,window.isSecureContext),token=auth.token,scope=secure&&user?.role==='org_admin'&&user.capabilities?.includes('billing.read')&&user.capabilities?.includes('report.read')?user.id+':'+user.org_id+':'+token:null,scopeRef=useRef(scope);scopeRef.current=scope;
+ const secure=institutionSecureTransport(window.location,window.isSecureContext),token=auth.token,scope=secure&&user?.role==='org_admin'&&user.capabilities?.includes('billing.read')&&user.capabilities?.includes('report.read')?user.id+':'+user.org_id+':'+token:null,scopeRef=useRef(scope);scopeRef.current=scope;
  const [form,setForm]=useState(filterDefaults('ai_usage')),[query,setQuery]=useState(filtersFor(filterDefaults('ai_usage'))),[page,setPage]=useState(1),[options,setOptions]=useState(null),[result,setResult]=useState(null),[busy,setBusy]=useState(false),[downloading,setDownloading]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState('');
  const seq=useRef(0),alive=useRef(true),guard=useRef(false);
  const same=k=>alive.current&&scopeRef.current===k&&auth.token===token;

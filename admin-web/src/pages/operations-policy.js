@@ -1,5 +1,5 @@
 import {can} from '../permissions.js';
-import {guardianSecureTransport} from './guardian-policy.js';
+import {institutionSecureTransport} from './institution-secure-transport.js';
 
 const checks=Object.freeze({
  database:['ok','unavailable'],schema:['ok','mismatch','unavailable'],
@@ -42,7 +42,7 @@ class OperationsError extends Error{
 // Keep this read-only API fixed to the current origin, and never follow a
 // redirect or let a late response invalidate a different login session.
 export async function readOperationsStatus({user,token,signal,location=globalThis.location,secureContext=globalThis.isSecureContext},fetcher=globalThis.fetch){
- if(!operationsAccess(user)||typeof token!=='string'||!token||!guardianSecureTransport(location,secureContext))throw new OperationsError(403);
+ if(!operationsAccess(user)||typeof token!=='string'||!token||!institutionSecureTransport(location,secureContext))throw new OperationsError(403);
  if(signal?.aborted)throw new OperationsError(0);
  let response;
  try{response=await fetcher('/api/admin/operations/status',{method:'GET',headers:{Accept:'application/json',Authorization:'Bearer '+token},cache:'no-store',redirect:'error',credentials:'omit',signal});}
@@ -55,7 +55,7 @@ export async function readOperationsStatus({user,token,signal,location=globalThi
  return parseOperationsStatus(body);
 }
 
-const cleanupFields=['login_buckets','mfa_enrollments','mfa_challenges','sms_verify_events','guardian_rate_events','org_rate_events','expired_sms_challenges','expired_media_reviews'];
+const cleanupFields=['login_buckets','mfa_enrollments','mfa_challenges','sms_verify_events','org_rate_events','expired_sms_challenges','expired_media_reviews'];
 const abnormalFields=['wechat_pending','refund_held','video_pending'];
 const safeCounts=(d,keys,max)=>d===null?null:d&&keys.every(k=>k==='expired_media_reviews'&&d[k]===null||count(d[k])&&d[k]<=max)?Object.fromEntries(keys.map(k=>[k,d[k]])):undefined;
 export function parseMaintenanceStatus(reply){
@@ -69,7 +69,7 @@ export function parseMaintenanceStatus(reply){
  return {state:d.state,attempts:d.attempts,...Object.fromEntries(times.map(k=>[k,d[k]])),needs_attention:d.needs_attention,cleanup,abnormal,count_cap:d.count_cap};
 }
 export async function readMaintenanceStatus({user,token,signal,location=globalThis.location,secureContext=globalThis.isSecureContext},fetcher=globalThis.fetch){
- if(!operationsAccess(user)||typeof token!=='string'||!token||!guardianSecureTransport(location,secureContext)||signal?.aborted)throw new OperationsError(403);
+ if(!operationsAccess(user)||typeof token!=='string'||!token||!institutionSecureTransport(location,secureContext)||signal?.aborted)throw new OperationsError(403);
  let r;try{r=await fetcher('/api/admin/operations/maintenance',{method:'GET',headers:{Accept:'application/json',Authorization:'Bearer '+token},cache:'no-store',redirect:'error',credentials:'omit',signal});}catch{throw new OperationsError(0);}
  if(signal?.aborted||!r.ok||!r.headers.get('content-type')?.includes('application/json'))throw new OperationsError(r.status);
  let b;try{b=await r.json();}catch{throw new OperationsError(0);}

@@ -3,22 +3,20 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import {
   LayoutDashboard, Building2, Users, BookOpen, Layers, GraduationCap, FolderKanban, FileText, Trophy, Inbox,
-  Wallet, Receipt, CreditCard, Gift, Megaphone, BellRing, Settings2, Library, ShieldCheck, ScrollText, Smartphone,
-  Globe2, Activity, UserX, Gauge, Store, UserCog, BarChart3, ClipboardCheck, PackageOpen, Sparkles, KeyRound, CircleDollarSign,
+  Wallet, Receipt, CreditCard, Gift, Megaphone, Settings2, Library, ShieldCheck, ScrollText,
+  Activity, UserX, Gauge, Store, UserCog, BarChart3, ClipboardCheck, PackageOpen, Sparkles, KeyRound, CircleDollarSign,
   Presentation, MessagesSquare, Network, AlertTriangle, MapPinned, Share2,
 } from 'lucide-react';
 import { AuthContext, api, auth, ApiError } from './api.js';
 import {authStage,secureAuthOrigin,fullSessionResponse,factorPayload,safeAuthError} from './pages/account-security-policy.js';
 import { canAccessRoute, filteredNav, firstAllowedRoute, normalizeSessionUser } from './permissions.js';
-import {guardianSecureTransport} from './pages/guardian-policy.js';
+import {institutionSecureTransport} from './pages/institution-secure-transport.js';
 import {OrgSafetyReports,AdminSafetyReports,SafetyReportSecureRequired} from './pages/SafetyReportsPage.jsx';
 import AdminOperations,{OperationsSecureRequired} from './pages/OperationsPage.jsx';
 import {isOperationsPath} from './pages/operations-policy.js';
 import {OrgStudentProtection} from './pages/StudentProtectionPage.jsx';
 import {OrgPrivacyRequests,PrivacySecureRequired} from './pages/PrivacyRequestsPage.jsx';
 import {OrgInstitutionReports,InstitutionReportsSecureRequired} from './pages/InstitutionReportsPage.jsx';
-import {AdminWechatNotify} from './pages/GuardianNoticePage.jsx';
-import {OrgGuardianLinks,GuardianPortal,AdminGuardianSummary} from './pages/GuardianPages.jsx';
 import {OrgContracts,AdminContracts} from './pages/ContractPages.jsx';
 import {OrgInvoices,AdminInvoices} from './pages/InvoicePages.jsx';
 import PermissionAuditPage from './pages/PermissionAuditPage.jsx';
@@ -28,7 +26,7 @@ import OrgAcademic from './pages/AcademicPage.jsx';
 import AccountSecurityPanel from './pages/AccountSecurityPanel.jsx';
 import {
   OrgHome, OrgAccounts, OrgClasses, OrgClassDetail, OrgBillingPackages, OrgStudentOrders, OrgRecharge,
-  OrgTeacherTraining, OrgTrainingDetail, OrgPromoMaterials, OrgHackathon, OrgInbox, OrgMpNotify,
+  OrgTeacherTraining, OrgTrainingDetail, OrgPromoMaterials, OrgHackathon, OrgInbox,
 } from './pages/OrgPages.jsx';
 import { OrgCourses, OrgCourseDetail, OrgCourseReader } from './pages/OrgCourses.jsx';
 import { OrgWorks } from './pages/OrgWorks.jsx';
@@ -38,7 +36,7 @@ import { OrgTeachingTools } from './pages/PlatformCourses.jsx';
 import {
   SuperDashboard, SuperOrgs, SuperOrgDetail, SuperUsers, SuperCourses, SuperCourseDetail, SuperPlaza,
   SuperTrainings, SuperTrainingDetail, SuperBilling, SuperUsage, SuperRecharge, SuperWorks, SuperHackathon,
-  SuperInbox, SuperLoginLogs, SuperMp, SuperRisk, SuperRateLimits, SuperRegionWatch, SuperAdmins, SuperOrgRegionAccounts,
+  SuperInbox, SuperLoginLogs, SuperRisk, SuperRateLimits, SuperRegionWatch, SuperAdmins, SuperOrgRegionAccounts,
   SuperSharedIp, SuperConnectors, SuperAccessAnomalies,
 } from './pages/PlatformPages.jsx';
 import {
@@ -53,8 +51,7 @@ const NAV_ORG = [
       { to: '/org/classes', label: '班级管理', icon: Users, end: false },
       { to: '/org/academic', label: '教务与课消', icon: ClipboardCheck },
       { to: '/org/accounts', label: '账号管理', icon: UserCog },
-      { to: '/org/guardian-links', label: '家长学习摘要授权', icon: ShieldCheck },
-      { to: '/org/student-protection', label: '学生保护许可', icon: ShieldCheck },
+      { to: '/org/student-protection', label: '学生保护与机构授权', icon: ShieldCheck },
       { to: '/org/privacy-requests', label: '学生隐私请求', icon: ShieldCheck },
       { to: '/org/safety-reports', label: '安全反馈处理', icon: ShieldCheck },
       { to: '/org/courses', label: '课程中心', icon: BookOpen, end: false },
@@ -84,7 +81,6 @@ const NAV_ORG = [
       { to: '/org/contracts', label: '合同内容核对', icon: FileText },
       { to: '/org/creative-materials', label: '创意素材库', icon: Layers },
       { to: '/org/promo-materials', label: '宣传物料', icon: Megaphone },
-      { to: '/org/mp-notify', label: '家长站内提醒', icon: BellRing },
       { to: '/org/permission-audit-logs', label: '权限审计日志', icon: ShieldCheck },
     ],
   },
@@ -96,7 +92,6 @@ const NAV_ADMIN = [
     title: '机构与用户',
     items: [
       { to: '/admin/orgs', label: '机构管理', icon: Building2, matchPrefix: '/admin/orgs' },
-      { to: '/admin/guardian-links', label: '家长授权机构汇总', icon: ShieldCheck },
       { to: '/admin/contracts', label: '合同管理', icon: FileText },
       { to: '/admin/org-region-accounts', label: '区域账号分布', icon: MapPinned },
       { to: '/admin/users', label: '平台用户', icon: Users },
@@ -139,8 +134,6 @@ const NAV_ADMIN = [
       { to: '/admin/login-logs', label: '登录日志', icon: ScrollText },
       { to: '/admin/permission-audit-logs', label: '权限审计日志', icon: ShieldCheck },
       { to: '/admin/safety-reports', label: '安全反馈全局统计', icon: ShieldCheck },
-      { to: '/admin/mp-visitors', label: '历史访客登记', icon: Smartphone },
-      { to: '/admin/wechat-mini', label: '微信通道状态', icon: Globe2 },
       { to: '/admin/region-watch', label: '区域预警', icon: AlertTriangle },
       { to: '/admin/course-access-anomalies', label: '访问异常', icon: Network },
       { to: '/admin/risk-disabled-users', label: '风控禁用', icon: UserX },
@@ -295,14 +288,18 @@ import { Outlet } from 'react-router-dom';
 export default function App() {
   useEffect(()=>{applyBrandTheme();},[]);
   const location=useLocation();
-  // Parent/guardian entry never mounts the administrator authentication provider.
-  const sensitivePath=location.pathname.replace(/\/+$/,'');
-  if(sensitivePath==='/guardian')return <GuardianPortal/>;
-  if(isOperationsPath(location.pathname)&&!guardianSecureTransport(window.location,window.isSecureContext))return <OperationsSecureRequired/>;
+  // Retired product URLs are inert: no authentication provider, network
+  // requests, account fields or redirection to another login flow.
+  let sensitivePath;try{sensitivePath=decodeURIComponent(location.pathname).replace(/\/+$/,'').toLowerCase();}catch{sensitivePath='';}
+  if(/^\/(?:guardian(?:\/|$)|org\/(?:guardian-links|mp-notify)(?:\/|$)|admin\/(?:guardian-links|mp-visitors|wechat-mini)(?:\/|$))/.test(sensitivePath))
+    return <main className="center-screen" data-testid="retired-feature-page"><EmptyState icon={ShieldCheck} title="页面不存在" desc="此入口已停用。请使用当前有效的机构或平台工作台。"/></main>;
+  if(sensitivePath==='/org/student-protection'&&!institutionSecureTransport(window.location,window.isSecureContext))
+    return <main className="center-screen" data-testid="institution-protection-https-required"><EmptyState icon={ShieldCheck} title="需要安全连接" desc="学生保护与机构使用授权须通过可信 HTTPS 连接处理。"/></main>;
+  if(isOperationsPath(location.pathname)&&!institutionSecureTransport(window.location,window.isSecureContext))return <OperationsSecureRequired/>;
   // Do not mount regular bearer-backed auth for a direct sensitive-report entry over remote HTTP.
-  if(sensitivePath==='/org/privacy-requests'&&!guardianSecureTransport(window.location,window.isSecureContext))return <PrivacySecureRequired/>;
-  if(sensitivePath==='/org/institution-reports'&&!guardianSecureTransport(window.location,window.isSecureContext))return <InstitutionReportsSecureRequired/>;
-  if(['/org/safety-reports','/admin/safety-reports'].includes(sensitivePath)&&!guardianSecureTransport(window.location,window.isSecureContext))return <SafetyReportSecureRequired/>;
+  if(sensitivePath==='/org/privacy-requests'&&!institutionSecureTransport(window.location,window.isSecureContext))return <PrivacySecureRequired/>;
+  if(sensitivePath==='/org/institution-reports'&&!institutionSecureTransport(window.location,window.isSecureContext))return <InstitutionReportsSecureRequired/>;
+  if(['/org/safety-reports','/admin/safety-reports'].includes(sensitivePath)&&!institutionSecureTransport(window.location,window.isSecureContext))return <SafetyReportSecureRequired/>;
   return (
     <ToastProvider>
       <ConfirmProvider>
@@ -314,7 +311,6 @@ export default function App() {
               <Route index element={<OrgHome />} />
               <Route path="institution-reports" element={<OrgInstitutionReports />} />
               <Route path="accounts" element={<OrgAccounts />} />
-              <Route path="guardian-links" element={<OrgGuardianLinks />} />
               <Route path="student-protection" element={<OrgStudentProtection />} />
               <Route path="privacy-requests" element={<OrgPrivacyRequests />} />
               <Route path="safety-reports" element={<OrgSafetyReports />} />
@@ -342,14 +338,12 @@ export default function App() {
               <Route path="works/data" element={<OrgWorks tab="data" />} />
               <Route path="hackathon" element={<OrgHackathon />} />
               <Route path="inbox" element={<OrgInbox />} />
-              <Route path="mp-notify" element={<OrgMpNotify />} />
               <Route path="permission-audit-logs" element={<PermissionAuditPage scope="org" />} />
             </Route>
             <Route path="/admin" element={<Guard role="platform_admin"><AdminLayout /></Guard>}>
               <Route index element={<SuperDashboard />} />
               <Route path="operations" element={<AdminOperations />} />
               <Route path="orgs" element={<SuperOrgs />} />
-              <Route path="guardian-links" element={<AdminGuardianSummary />} />
               <Route path="safety-reports" element={<AdminSafetyReports />} />
               <Route path="orgs/:id" element={<SuperOrgDetail />} />
               <Route path="org-region-accounts" element={<SuperOrgRegionAccounts />} />
@@ -375,8 +369,6 @@ export default function App() {
               <Route path="billing" element={<SuperBilling />} />
               <Route path="login-logs" element={<SuperLoginLogs />} />
               <Route path="permission-audit-logs" element={<PermissionAuditPage scope="admin" />} />
-              <Route path="mp-visitors" element={<SuperMp mode="visitors" />} />
-              <Route path="wechat-mini" element={<AdminWechatNotify />} />
               <Route path="region-watch" element={<SuperRegionWatch />} />
               <Route path="course-access-anomalies" element={<SuperAccessAnomalies />} />
               <Route path="risk-disabled-users" element={<SuperRisk />} />

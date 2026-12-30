@@ -2,14 +2,14 @@ import React,{useEffect,useRef,useState} from 'react';
 import {auth,fmtNum} from '../api.js';
 import {Badge,Button} from '../components.jsx';
 import {readMaintenanceStatus} from './operations-policy.js';
-import {guardianSecureTransport} from './guardian-policy.js';
+import {institutionSecureTransport} from './institution-secure-transport.js';
 const states={never_run:'尚未运行',running:'已领取维护任务',succeeded:'最近维护成功',failed:'最近维护失败'};
 const abnormal={wechat_pending:'待人工核对的微信充值',refund_held:'待人工核对的冻结退款',video_pending:'待人工核对的未结束视频'};
-const cleanup={login_buckets:'到期登录失败桶',mfa_enrollments:'到期 MFA 申请',mfa_challenges:'到期 MFA 临时挑战',sms_verify_events:'旧短信验证限流事件',guardian_rate_events:'旧家长限流事件',org_rate_events:'旧机构限流事件',expired_sms_challenges:'已失效短信挑战',expired_media_reviews:'到期媒体审核原件'};
+const cleanup={login_buckets:'到期登录失败桶',mfa_enrollments:'到期 MFA 申请',mfa_challenges:'到期 MFA 临时挑战',sms_verify_events:'旧短信验证限流事件',org_rate_events:'旧机构限流事件',expired_sms_challenges:'已失效短信挑战',expired_media_reviews:'到期媒体审核原件'};
 const utc=value=>value?value.replace('T',' ').replace(/\.\d{3}Z$/,' UTC'):'暂无';
 export default function OperationsMaintenancePanel({user,token,sessionChanged}){
  const [state,setState]=useState({loading:true,data:null,error:false});
- const alive=useRef(false),current=useRef(null);const valid=()=>alive.current&&!sessionChanged&&auth.token===token&&guardianSecureTransport(window.location,window.isSecureContext);
+ const alive=useRef(false),current=useRef(null);const valid=()=>alive.current&&!sessionChanged&&auth.token===token&&institutionSecureTransport(window.location,window.isSecureContext);
  async function refresh(){
   if(current.current||!valid())return;const c=new AbortController();current.current=c;setState({loading:true,data:null,error:false});
   try{const data=await readMaintenanceStatus({user,token,signal:c.signal});if(valid()&&current.current===c)setState({loading:false,data,error:false});}

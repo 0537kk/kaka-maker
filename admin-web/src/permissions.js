@@ -7,22 +7,22 @@ const ROUTE_POLICY = {
  '/org/teacher-training':['training.read'], '/org/teacher-training/:id':['training.read'],
  '/org/works':['work.read'], '/org/works/data':['report.read'], '/org/public-shares':['public_share.review'], '/org/hackathon':['hackathon.review'],
  '/org/inbox':['notify.manage'], '/org/student-orders':['account.manage','billing.manage'],
- '/org/billing-packages':['billing.manage'], '/org/recharge':['billing.manage'], '/org/invoices':['invoice.read'], '/org/contracts':['contract.read'], '/org/guardian-links':['guardian.read'], '/org/student-protection':['student_protection.read'], '/org/privacy-requests':['privacy.review'], '/org/safety-reports':['safety_report.review_org'], '/org/creative-materials':['creative_material.read','creative_material.manage'], '/org/promo-materials':['material.read'], '/org/mp-notify':['notify.manage','guardian.read'],
+ '/org/billing-packages':['billing.manage'], '/org/recharge':['billing.manage'], '/org/invoices':['invoice.read'], '/org/contracts':['contract.read'], '/org/student-protection':['student_protection.read'], '/org/privacy-requests':['privacy.review'], '/org/safety-reports':['safety_report.review_org'], '/org/creative-materials':['creative_material.read','creative_material.manage'], '/org/promo-materials':['material.read'],
  '/org/permission-audit-logs':['audit.read'],
- '/admin':['platform.manage'], '/admin/operations':['operations.read'], '/admin/orgs':['org.manage'], '/admin/guardian-links':['guardian.read'], '/admin/safety-reports':['safety_report.aggregate'], '/admin/orgs/:id':['org.manage'], '/admin/org-region-accounts':['org.read','report.read'],
+ '/admin':['platform.manage'], '/admin/operations':['operations.read'], '/admin/orgs':['org.manage'], '/admin/safety-reports':['safety_report.aggregate'], '/admin/orgs/:id':['org.manage'], '/admin/org-region-accounts':['org.read','report.read'],
  '/admin/users':['account.manage'], '/admin/platform-admins':['account.manage'], '/admin/courses':['course.read'], '/admin/courses/:id':['course.read'],
  '/admin/plaza':['course.manage'], '/admin/teacher-trainings':['material.manage','training.read'], '/admin/teacher-trainings/:id':['material.manage','training.read'],
  '/admin/knowledge-bases':['knowledge.manage'], '/admin/creative-materials':['creative_material.read','creative_material.manage'], '/admin/promo-materials':['material.manage'],
  '/admin/works':['work.read'], '/admin/public-shares':['public_share.supervise'], '/admin/hackathon':['hackathon.review'], '/admin/inbox':['notify.manage'], '/admin/mcp-connectors':['teaching_tools.manage'],
  '/admin/usage-records':['billing.read','report.read'], '/admin/recharge':['billing.manage'], '/admin/invoices':['invoice.read'], '/admin/contracts':['contract.read'], '/admin/billing':['billing.manage','ai.manage'],
- '/admin/login-logs':['audit.read'], '/admin/permission-audit-logs':['audit.read'], '/admin/mp-visitors':['report.read'], '/admin/wechat-mini':['guardian.read'],
+ '/admin/login-logs':['audit.read'], '/admin/permission-audit-logs':['audit.read'],
  '/admin/region-watch':['report.read'], '/admin/course-access-anomalies':['audit.read'], '/admin/risk-disabled-users':['account.manage'], '/admin/course-access-rate-limits':['platform.manage'], '/admin/shared-ip':['audit.read'],
 };
 
 export function normalizeSessionUser(session) {
  if (!session?.user || typeof session.user !== 'object') return null;
  const caps=Array.isArray(session.capabilities)?session.capabilities:session.user.capabilities;
- return {...session.user,capabilities:Array.isArray(caps)?[...new Set(caps.filter(c=>typeof c==='string'&&c.length>0))]:[],org_name:session.org?.name||'',org:session.org||null};
+ return {...session.user,capabilities:Array.isArray(caps)?[...new Set(caps.filter(c=>typeof c==='string'&&c.length>0&&!c.startsWith('guardian.')))]:[],org_name:session.org?.name||'',org:session.org||null};
 }
 export function can(user, permission) {
  if (!user||!Array.isArray(user.capabilities)) return false;

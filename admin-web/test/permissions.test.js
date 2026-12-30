@@ -44,3 +44,14 @@ test('机构作业监督入口仅面向持有 assignment.read 的机构管理员
  assert.equal(canAccessRoute(user('org_admin',[]),'/org/assignments'),false);
  for(const role of ['student','teacher','platform_admin'])assert.equal(canAccessRoute(user(role,['assignment.read']),'/org/assignments'),false);
 });
+test('removed parent product routes remain denied even with legacy role permissions; institution safety and inbox stay',()=>{
+ const org=user('org_admin',['org.read','guardian.read','guardian.manage','notify.manage','student_protection.read','privacy.review','safety_report.review_org','public_share.review']);
+ const platform=user('platform_admin',['platform.manage','guardian.read','report.read','notify.manage','billing.manage','ai.manage','operations.read']);
+ for(const [actor,routes] of [[org,['/guardian','/org/guardian-links','/org/mp-notify']],[platform,['/guardian','/admin/guardian-links','/admin/mp-visitors','/admin/wechat-mini']]]){
+  for(const route of routes)assert.equal(canAccessRoute(actor,route),false,route);
+  assert.deepEqual(filteredNav(actor,[{title:'retired',items:routes.map(to=>({to}))}]),[]);
+ }
+ for(const route of ['/org/student-protection','/org/privacy-requests','/org/safety-reports','/org/public-shares','/org/inbox'])assert.equal(canAccessRoute(org,route),true,route);
+ assert.equal(canAccessRoute(platform,'/admin/inbox'),true);
+ assert.deepEqual(normalizeSessionUser({user:org,capabilities:org.capabilities}).capabilities.filter(x=>x.startsWith('guardian.')),[]);
+});

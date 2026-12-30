@@ -2,7 +2,7 @@ import React,{useEffect,useRef,useState} from 'react';
 import {Activity,AlertTriangle,Clock,Database,Info,RefreshCw,Server,ShieldCheck} from 'lucide-react';
 import {auth,fmtNum,useAuth} from '../api.js';
 import {Badge,Button,EmptyState,Loading,PageHeader,StatCard} from '../components.jsx';
-import {guardianSecureTransport} from './guardian-policy.js';
+import {institutionSecureTransport} from './institution-secure-transport.js';
 import {operationsAccess,readOperationsStatus} from './operations-policy.js';
 import OperationsMaintenancePanel from './OperationsMaintenancePanel.jsx';
 
@@ -10,7 +10,7 @@ const CHECK_NAMES={database:'数据库',schema:'数据库架构',cloud_storage:'
 const CHECK_STATES={ok:'正常',mismatch:'版本不匹配',unavailable:'不可用'};
 const REQUEST_NAMES={total:'已完成响应总数',success:'成功响应 · 2xx',redirect:'重定向 · 3xx',client_error:'客户端错误 · 4xx',server_error:'服务端错误 · 5xx',other:'其他状态'};
 const REQUEST_TONES={total:'blue',success:'green',redirect:'gray',client_error:'amber',server_error:'red',other:'gray'};
-const transport=()=>guardianSecureTransport(window.location,window.isSecureContext);
+const transport=()=>institutionSecureTransport(window.location,window.isSecureContext);
 
 export function OperationsSecureRequired(){
  return <main className="center-screen" data-testid="operations-https-required"><ShieldCheck size={40}/><h2>系统运行监控需 HTTPS 安全连接</h2><p className="muted" style={{maxWidth:480}}>远程明文 HTTP 不发送管理端凭据或运行状态请求。请使用可信 HTTPS 入口；仅本机 localhost / 127.0.0.1 / ::1 安全上下文允许开发测试。</p></main>;

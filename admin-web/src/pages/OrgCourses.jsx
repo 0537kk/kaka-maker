@@ -433,7 +433,7 @@ export function CourseEditor({ courseId, scope = 'org', backTo, onAfterDelete })
           <Field label="课时标题" required className="span2"><Input value={lessonForm.title || ''} onChange={(e) => setLessonForm((s) => ({ ...s, title: e.target.value }))} placeholder="如：第一课 · 点亮第 1 颗 RGB 灯" autoFocus /></Field>
           <Field label="学习目标 / 简介" className="span2"><Textarea rows={3} value={lessonForm.summary || ''} onChange={(e) => setLessonForm((s) => ({ ...s, summary: e.target.value }))} placeholder="这节课孩子将认识什么、完成什么？" /></Field>
           <Field label="建议时长（分钟）"><Input type="number" min={0} value={lessonForm.minutes ?? 45} onChange={(e) => setLessonForm((s) => ({ ...s, minutes: e.target.value }))} /></Field>
-          <Field label="预计消耗积分" hint="用于家长与机构了解课堂用量"><Input type="number" min={0} value={lessonForm.points_estimate ?? 100} onChange={(e) => setLessonForm((s) => ({ ...s, points_estimate: e.target.value }))} /></Field>
+          <Field label="预计消耗积分" hint="用于教师与机构了解课堂用量"><Input type="number" min={0} value={lessonForm.points_estimate ?? 100} onChange={(e) => setLessonForm((s) => ({ ...s, points_estimate: e.target.value }))} /></Field>
           {lessonModal?.mode === 'edit' ? <Field label="课时状态" className="span2"><Select value={lessonForm.status || 'published'} onChange={(e) => setLessonForm((s) => ({ ...s, status: e.target.value }))} options={[{ value: 'published', label: '已发布（学生可见）' }, { value: 'draft', label: '草稿' }, { value: 'hidden', label: '隐藏' }]} /></Field> : null}
         </div>
         {lessonModal?.mode === 'add' ? <div className="small muted mt12">添加后可立即为此课时添加素材与提示词卡片。</div> : null}

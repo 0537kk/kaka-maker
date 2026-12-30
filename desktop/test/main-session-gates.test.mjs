@@ -181,3 +181,9 @@ test('主进程真实 IPC / kaka:// 处理器由已验证会话门禁，撤销�
   assert.equal(ctx.testSignedIn(),false);assert.ok(signals.includes('SIGTERM'));
   assert.ok(events.some(e=>e.n==='auth:invalidated'));await gate();assert.equal((await call('app:info')).paths.projects,null);assert.equal(fs.readFileSync(path.join(dir,'projects','p-legacy','index.html'),'utf8'),'untouched legacy');
 });
+
+test('legacy family capabilities are not projected into desktop sessions; ordinary protection/inbox remain',()=>{
+ const {capabilitiesFromMe}=createRequire(import.meta.url)('../electron/session-policy.cjs');
+ const caps=['guardian.read','guardian.manage','student_protection.read','notify.manage','work.read'];
+ assert.deepEqual(capabilitiesFromMe({capabilities:caps,user:{capabilities:caps}}),['student_protection.read','notify.manage','work.read']);
+});

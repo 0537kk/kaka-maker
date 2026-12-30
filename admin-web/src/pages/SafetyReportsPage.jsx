@@ -1,15 +1,15 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {AlertTriangle,Info,RefreshCw,ShieldCheck,MessageSquare,Clock} from 'lucide-react';
-import {guardianSecureTransport} from './guardian-policy.js';
+import {institutionSecureTransport} from './institution-secure-transport.js';
 import {api,fmtTime,useAuth} from '../api.js';
 import {Badge,Button,DataTable,Field,Loading,Modal,PageHeader,Select,StatCard,Textarea} from '../components.jsx';
 import {SAFETY_CATEGORIES,SAFETY_AUDIENCES,SAFETY_STATUSES,SAFETY_ACTIONS,SAFETY_ROLES,safetyOrgAccess,safetyAggregateAccess,parseSafetyReportPage,verifySafetyDetail,safetyReportActions,safetyActionBody,verifySafetyUpdate,parseSafetySummary,safetyReportFailure} from './safety-report-policy.js';
 
 const PAGE_SIZE=20;
 const SAFETY_NOTICE='安全反馈是学生主动提交的内部问题记录，不是紧急报警或外部求助服务；不能保证即时响应、危险解除或实际问题解决。遇现实中的即时危险，请及时联系可信成年人或当地紧急求助渠道。';
-const PRIVACY_NOTICE='只查看学生主动提交的简短文本及本反馈的处理记录。不读取私人作品、聊天、项目文件、整段日志、截图或个人证件，不自动联系家长或外部人员。';
+const PRIVACY_NOTICE='只查看学生主动提交的简短文本及本反馈的处理记录。不读取私人作品、聊天、项目文件、整段日志、截图或个人证件，不自动联系外部人员。';
 const ownerKey=u=>safetyOrgAccess(u)?u.org_id+':'+u.id:null;
-const secureTransport=()=>guardianSecureTransport(window.location,window.isSecureContext);
+const secureTransport=()=>institutionSecureTransport(window.location,window.isSecureContext);
 function safetyApi(path,options){if(!secureTransport())throw Error('安全反馈需 HTTPS。');return api(path,options);}
 export function SafetyReportSecureRequired(){return <main className="center-screen" data-testid="safety-report-https-required"><ShieldCheck size={40}/><h2>安全反馈需 HTTPS 安全连接</h2><p className="muted" style={{maxWidth:480}}>为了保护学生反馈正文及登录身份，本页面不会在远程明文 HTTP 连接发送凭据或读取、提交反馈。请使用机构提供的可信 HTTPS 入口；仅本机 localhost / 127.0.0.1 / ::1 安全上下文允许开发测试。</p></main>;}
 

@@ -4,6 +4,7 @@ import {brand,brandStorageKey} from './brand.js';
 import {institutionOperationError} from './pages/institution-entitlements.js';
 import {accountExpiryError} from './pages/account-expiry.js';
 import {rateLimitMessage,retryAfterSeconds,rateConfigError} from './pages/rate-limit-policy.js';
+import {institutionSecureTransport} from './pages/institution-secure-transport.js';
 import {secureAuthOrigin,isAuthSecurityPath,safeAuthError} from './pages/account-security-policy.js';
 
 const TOKEN_KEY = brandStorageKey('kaka_admin_token');
@@ -55,6 +56,8 @@ function apiErrorForResponse(status,payload,path,retryAfterHeader,transient=fals
 export async function api(path,{method='GET',body,signal,temporaryToken,expectedToken,privateRequest=false}={}) {
   const security=isAuthSecurityPath(path);
   if(privateRequest&&!secureAuthOrigin())throw new ApiError('此私有请求必须通过安全连接完成。',403,'secure_transport_required');
+  const institutionPrivate=/^\/(?:org\/(?:student-protection|media-reviews)(?:\/|$|\?)|admin\/student-media-policy(?:\/|$|\?))/.test(path);
+  if(institutionPrivate&&!institutionSecureTransport(globalThis.window?.location,globalThis.window?.isSecureContext))throw new ApiError('学生保护与媒体审核须通过 HTTPS 安全连接处理。',403,'institution_https_required');
   const privateKnowledge=/^\/(?:admin|org)\/knowledge-(?:docs\/(?:import(?:-preview)?|\d+\/embeddings\/(?:index|preview))|bases\/\d+\/embeddings\/(?:status|search))$/.test(path);
   if(privateKnowledge&&!secureAuthOrigin())throw new ApiError('知识文件或向量操作需要 HTTPS 安全通道。',403,'knowledge_https_required');
   if(security&&!secureAuthOrigin())throw new ApiError(safeAuthError('auth_https_required'),403,'auth_https_required');
@@ -66,7 +69,7 @@ export async function api(path,{method='GET',body,signal,temporaryToken,expected
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   let res;
   try {
-    res = await fetch(`/api${path}`, { method, headers, body: body !== undefined ? JSON.stringify(body) : undefined, signal, ...(privateRequest||privateKnowledge||security||temporaryToken!==undefined?{redirect:'error',cache:'no-store',credentials:'omit'}:{}) });
+    res = await fetch(`/api${path}`, { method, headers, body: body !== undefined ? JSON.stringify(body) : undefined, signal, ...(privateRequest||privateKnowledge||institutionPrivate||security||temporaryToken!==undefined?{redirect:'error',cache:'no-store',credentials:'omit'}:{}) });
   } catch (e) {
     if (e?.name === 'AbortError') throw e;
     throw new ApiError(`无法连接服务器，请确认本品牌后台已启动（配置地址 ${brand.api_base}）`, 0, 'network_error');

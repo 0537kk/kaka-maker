@@ -1,11 +1,11 @@
 import { can } from '../permissions.js';
 import { useAuth } from '../api.js';
-// 平台管理端 · 作品库 / 黑客松 / 站内信 / 登录日志 / 微信访客 / 风控禁用 / 访问限流（原创本地实现）
+// 平台管理端 · 作品库 / 黑客松 / 站内信 / 登录日志 / 风控禁用 / 访问限流（原创本地实现）
 import React, { useEffect, useMemo, useState } from 'react';
 import {RATE_SCOPES,RATE_PRECEDENCE,RATE_MIN,RATE_MAX,rateScopeLabel,enabledRule,rateRulePatch,verifiedRatePolicy,verifiedEffectiveRate} from './rate-limit-policy.js';
 import {
-  FolderKanban, Trophy, Inbox, ScrollText, QrCode, ShieldAlert, Gauge, RefreshCw, AlertTriangle, Send, CheckCircle2, XCircle,
-  Eye, EyeOff, Search, Building2, Users, Clock, Globe2, MapPin, Smartphone, ShieldCheck, Trash2, Pencil, Plus, Save, Radio, Lock,
+  FolderKanban, Trophy, Inbox, ScrollText, ShieldAlert, Gauge, RefreshCw, AlertTriangle, Send, CheckCircle2, XCircle,
+  Eye, EyeOff, Search, Building2, Users, Clock, Globe2, ShieldCheck, Trash2, Pencil, Plus, Save, Radio, Lock,
   MessageSquareText, Filter, CircleSlash2, RotateCcw, Award, ExternalLink, Info, TimerReset, Activity, ShieldX,
 } from 'lucide-react';
 import {
@@ -346,50 +346,6 @@ export function SuperLoginLogs() {
         </LoadingBlock>
       </div>
       <div className="notice info mt16"><Info size={15} /><span>若短时间内出现同一账号或同一 IP 的大量失败记录，建议在「粉丝风控」中禁用可疑账号（禁用后该账号已签发的登录会话会立即失效）。</span></div>
-    </>
-  );
-}
-
-/* ============================================================
-   微信访客
-============================================================ */
-export function SuperMp() {
-  const q = useAsync(() => api('/admin/mp-visitors?page_size=200'), []);
-  const [search, setSearch] = useState(''); const [city, setCity] = useState('');
-  const list = q.data || [];
-  const cities = useMemo(() => Array.from(new Set(list.map((v) => v.city).filter(Boolean))), [list]);
-  const stats = useMemo(() => ({ total: list.length, cities: cities.length, today: list.filter((v) => String(v.visited_at || v.created_at || '').slice(0, 10) === new Date().toISOString().slice(0, 10)).length }), [list, cities]);
-  const rows = useMemo(() => list.filter((v) => {
-    if (city && v.city !== city) return false;
-    if (search.trim()) { const k = search.trim().toLowerCase(); return `${v.nickname || ''}${v.openid || ''}${v.city || ''}`.toLowerCase().includes(k); }
-    return true;
-  }), [list, city, search]);
-  return (
-    <>
-      <PageHeader title="历史访客登记（未核验）" icon={QrCode} sub="仅查看既有历史或演示登记；当前微信通道未连接，无法核验真实微信访客，记录不代表任何真实授权、绑定或送达。" actions={<Button variant="outline" icon={RefreshCw} onClick={() => q.reload().catch(() => {})}>刷新</Button>} />
-      <div className="grid g3 mb16">
-        <StatCard label="访客记录总数" value={fmtNum(stats.total)} icon={Users} tone="green" hint="记录去重后的访问条目" />
-        <StatCard label="覆盖城市" value={fmtNum(stats.cities)} icon={MapPin} tone="blue" hint="历史或演示登记的城市字段（未核验）" />
-        <StatCard label="今日访问" value={fmtNum(stats.today)} icon={Smartphone} tone="purple" hint="最近一次访问发生在今天的访客" />
-      </div>
-      <div className="card pad-0">
-        <div className="filter-bar" style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center', padding: '14px 16px' }}>
-          <SearchBox value={search} onChange={setSearch} placeholder="搜索昵称、OpenID、城市…" width={250} />
-          <Select value={city} onChange={(e) => setCity(e.target.value)} placeholder="全部城市" options={cities.map((c) => ({ value: c, label: c }))} style={{ width: 'auto', minWidth: 120 }} />
-          <div className="spacer" /><span className="small muted">共 {rows.length} 位访客</span>
-        </div>
-        <LoadingBlock q={q}>
-          <div style={{ padding: '0 12px 14px' }}>
-            <DataTable rows={rows} emptyText={list.length === 0 ? '还没有微信访客记录' : '没有符合条件的访客'} emptyDesc={list.length === 0 ? '暂无历史或演示登记，不产生真实微信访客。' : '调整筛选条件后再试。'} columns={[
-              { key: 'nickname', title: '微信访客', render: (v) => <div className="row" style={{ gap: 9 }}><div style={{ width: 34, height: 34, borderRadius: 10, background: 'linear-gradient(135deg,#22c55e,#16a36a)', color: '#fff', display: 'grid', placeItems: 'center', flex: '0 0 auto' }}><Users size={16} /></div><div><div style={{ fontWeight: 600, fontSize: 13.5 }}>{v.nickname || '微信用户'}</div><div className="mono small muted">{(v.openid || '').slice(0, 18)}{(v.openid || '').length > 18 ? '…' : ''}</div></div></div> },
-              { key: 'city', title: '城市', render: (v) => v.city ? <span className="row" style={{ gap: 4 }}><MapPin size={13} className="muted" />{v.city}</span> : <span className="small muted">未知</span> },
-              { key: 'visited_at', title: '最近访问时间', render: (v) => <span className="small">{fmtTime(v.visited_at || v.created_at)}</span> },
-              { key: 'created_at', title: '首次记录时间', render: (v) => <span className="small muted">{fmtTime(v.created_at)}</span> },
-            ]} />
-          </div>
-        </LoadingBlock>
-      </div>
-      <div className="notice info mt16"><Info size={15} /><span>历史记录不代表已验证的微信访客或家长授权；系统当前不连接微信、不获取微信用户信息，也不会产生真实小程序码或发送消息。</span></div>
     </>
   );
 }

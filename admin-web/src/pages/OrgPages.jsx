@@ -4,7 +4,6 @@ import {AccountExpiryField,AccountExpiryBadge} from './AccountExpiryField.jsx';
 import {PACKAGE_DATE_HINT,PACKAGE_GRANT_HINT,PACKAGE_RENEW_HINT,PACKAGE_BOOSTER_HINT,activePackage,normalizePackageModelOptions,initialModelPolicy,modelPolicyPayload,packageAccountPatch,stableOrderAttempt,validateOrderForm} from './package-entitlements.js';
 import {PackageModelPolicy,PackageModelPolicyBadge,PackageDateBadge,PackageAccountFields,RenewalPreview,OrderReceiptCell} from './PackageEntitlementFields.jsx';
 import {brand,brandText} from '../brand.js';
-import {OrgGuardianNotices} from './GuardianNoticePage.jsx';
 import { canAccessRoute, can } from '../permissions.js';
 import {PaymentStatus,OrderStatus,RechargeOrderModal} from './RechargeShared.jsx';
 import {InvoiceRequestAction} from './InvoicePages.jsx';
@@ -1235,8 +1234,3 @@ export function OrgInbox() {
     </>
   );
 }
-
-/* ============================================================
-   小程序通知设置
-============================================================ */
-export function OrgMpNotify() { return <OrgGuardianNotices/>; }

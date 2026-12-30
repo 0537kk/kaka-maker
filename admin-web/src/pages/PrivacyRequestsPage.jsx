@@ -2,7 +2,7 @@ import React,{useEffect,useRef,useState} from 'react';
 import {ShieldCheck,RefreshCw} from 'lucide-react';
 import {api,auth,useAuth,fmtTime} from '../api.js';
 import {Badge,Button,DataTable,Modal,PageHeader,Select} from '../components.jsx';
-import {guardianSecureTransport} from './guardian-policy.js';
+import {institutionSecureTransport} from './institution-secure-transport.js';
 const ROOT='/org/privacy-requests',PAGE=20;
 const STATES={pending:'待机构处理',processing:'清理核对中',completed:'已完成',partial:'部分保留／待核对',rejected:'未批准',withdrawn:'已撤回'};
 const REASONS={published_history:'有公开/发布历史，保留',classroom_history:'有班级/课堂历史，保留',assignment_history:'有作业提交，保留',public_share_history:'有公开分享审核历史，保留',hackathon_history:'有竞赛历史，保留',lesson_example_history:'有教学示例历史，保留',legacy_unverified:'旧作品无法证明从未公开，人工核对',draft_changed:'申请后作品变化，需重新申请或人工核对',draft_unavailable:'原作品已不可核对，未执行删除',storage_unverified:'存储无法安全核实，保留并人工核对',storage_cleanup_retry:'存储清理未确认；可重试'};
@@ -22,7 +22,7 @@ function Results({record}){
  {works.length>0&&<div className="card" style={{padding:12}}>{works.map(w=><div key={w.work_id} className="row between wrap" style={{padding:'5px 0'}}><b>云作品 #{w.work_id}</b><Badge tone={w.status==='deleted'?'green':w.status==='cleanup_pending'?'yellow':'gray'}>{w.status==='deleted'?'已确认清理':w.status==='cleanup_pending'?'待重试确认':'保留／人工核对'}</Badge>{w.retained_reason&&<span className="small muted">{w.metadata_removed?'云端入口已撤销，':' '}{REASONS[w.retained_reason]}</span>}</div>)}</div>}</div>;
 }
 export function PrivacyOrgPage({user}){
- const secure=guardianSecureTransport(window.location,window.isSecureContext),owner=secure&&user?.role==='org_admin'&&user.capabilities?.includes('privacy.review')?user.id+':'+user.org_id:null;
+ const secure=institutionSecureTransport(window.location,window.isSecureContext),owner=secure&&user?.role==='org_admin'&&user.capabilities?.includes('privacy.review')?user.id+':'+user.org_id:null;
  const token=auth.token,scope=owner?owner+':'+token:null,scopeRef=useRef(scope);scopeRef.current=scope;
  const [filter,setFilter]=useState('all'),[page,setPage]=useState(1),[listing,setListing]=useState(null),[busy,setBusy]=useState(false),[error,setError]=useState(''),[detail,setDetail]=useState(null),[detailLoading,setDetailLoading]=useState(false),[decision,setDecision]=useState('approve'),[confirmed,setConfirmed]=useState(false),[reason,setReason]=useState('manual_review_required'),[acting,setActing]=useState(false),[message,setMessage]=useState('');
  const alive=useRef(true),seq=useRef(0),detailSeq=useRef(0),lock=useRef(false),request=useRef(null);

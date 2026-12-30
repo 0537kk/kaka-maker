@@ -85,7 +85,7 @@ function LibraryEditor({scope,user,library,orgs,onClose,onSaved}){
    <div className="card" style={{padding:12,border:'1px solid #dbe7ff',background:'#f8fbff'}}>
     <Check label="允许 AI 检索" value={form.agentEnabled} disabled={op.busy||form.status!=='published'} onChange={v=>setForm(f=>({...f,agentEnabled:v,studentVisible:v?f.studentVisible:false,confirmSafe:false}))} hint="只让已发布并明确开启检索的库进入允许范围内的 AI 知识检索。"/>
     <Check label="学生可见" value={form.studentVisible} disabled={op.busy||form.status!=='published'||!form.agentEnabled} onChange={v=>setForm(f=>({...f,studentVisible:v,confirmSafe:false}))} hint="学生只可使用已发布、允许 AI 检索且明确批准的知识内容。关闭后撤回学生访问。"/>
-    {form.studentVisible?<Check label="确认适合教学且不含个人隐私" value={form.confirmSafe} disabled={op.busy} onChange={v=>setForm(f=>({...f,confirmSafe:v}))} hint="我已审核库的简介和所有现有文档，不包含学生、家长等个人隐私或不适合教学的内容，并同意向适用范围的学生开放。"/>:null}
+    {form.studentVisible?<Check label="确认适合教学且不含个人隐私" value={form.confirmSafe} disabled={op.busy} onChange={v=>setForm(f=>({...f,confirmSafe:v}))} hint="我已审核库的简介和所有现有文档，不包含学生或其他个人隐私或不适合教学的内容，并同意向适用范围的学生开放。"/>:null}
    </div>
    {edit?<Field label="文档数量（服务端统计）"><Input aria-label="文档数量" value={fmtCount(library.docCount)} disabled/></Field>:null}
   </div>
