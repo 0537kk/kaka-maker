@@ -25,7 +25,7 @@ try{
  assert.equal(ledger(),0);
  await call('POST',gateway,student,chat('Explain the area of a square'),403);
  assert.equal(requests.length,0);assert.equal(ledger(),0);
- await call('POST',scopeUrl,other,{scope:'external_ai',granted:true,confirm:true,guardian_permission_verified:true},404);
+ await call('POST',scopeUrl,other,{scope:'external_ai',granted:true,confirm:true,institution_authorization_confirmed:true},404);
  browser=await chromium.launch({executablePath:process.env.KAKA_CHROME||'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',headless:true,args:['--no-sandbox']});
  const ctx=await browser.newContext({viewport:{width:1440,height:1000}});
  await ctx.route('**/*',r=>r.request().url().startsWith(base+'/')||r.request().url().startsWith('data:')?r.continue():r.abort());

@@ -226,7 +226,7 @@ try{
  saveProviderConfig(db,{provider:'deepseek',base_url:providerBase,api_key:fixtureKey,upstream_model:'deepseek-chat',default_model:'kaka-chat',enabled:true,allow_demo_fallback:false});
  const strict='/api/org/ai/hermes/meetings/'+meeting.id+'/v1/chat/completions';
  const protection='/api/org/student-protection/'+student.id+'/consent';
- const grant=(scope,granted,actor=managerAuth,expected=200)=>call('POST',protection,actor,{scope,granted,confirm:true,...(granted?{guardian_permission_verified:true}:{})},expected);
+ const grant=(scope,granted,actor=managerAuth,expected=200)=>call('POST',protection,actor,{scope,granted,confirm:true,...(granted?{institution_authorization_confirmed:true}:{})},expected);
  const usageBefore=count('SELECT COUNT(*) n FROM usage_records'),ledgerBefore=count("SELECT COUNT(*) n FROM point_ledger WHERE kind='ai_usage'");
  const balanceBefore=row(db,'SELECT balance_points FROM orgs WHERE id=?',[org]).balance_points,otherBalance=row(db,'SELECT balance_points FROM orgs WHERE id=?',[foreignOrg]).balance_points;
  await call('POST',strict,studentAuth,safePrompt,403,'student_consent_required');
@@ -254,7 +254,7 @@ try{
  report('08 explicit separate student grants, privacy denial, exactly one local mock AI call with correct class/org usage and points');
 
  const published=(await call('POST',W+'/'+work.id+'/publish',studentAuth,{revision_id:revision.id})).data;assert.equal(published.published_revision_id,revision.id);
- const card=(await call('POST',S,studentAuth,{work_id:work.id,revision_id:revision.id,title:'Square learning game',description:'A static anonymous learning card.',image_data_uri:imageUri,confirm_image_from_work:true,confirm_public_content:true,confirm_guardian_permission:true,confirm_image_rights:true,confirm_copyright:true},201)).data;
+ const card=(await call('POST',S,studentAuth,{work_id:work.id,revision_id:revision.id,title:'Square learning game',description:'A static anonymous learning card.',image_data_uri:imageUri,confirm_image_from_work:true,confirm_public_content:true,confirm_authorized_content:true,confirm_image_rights:true,confirm_copyright:true},201)).data;
  assert.equal(card.status,'pending');assert.equal(card.revision_id,revision.id);
  const approval=(await call('PUT',S+'/'+card.id+'/review',managerAuth,{revision:card.revision,status:'approved',confirm_public_safe:true})).data;
  assert.equal(approval.status,'approved');assert.equal(approval.link_state,'not_issued');

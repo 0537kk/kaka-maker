@@ -29,7 +29,7 @@ try{
  await page.goto(base+'/login');
  const image=await page.evaluate(()=>{const c=document.createElement('canvas');c.width=60;c.height=40;const x=c.getContext('2d');x.fillStyle='#baddfa';x.fillRect(0,0,60,40);return c.toDataURL('image/png');});
  const title='合成几何作品',desc='只公开这个静态几何图形。';
- const s=(await call(owner,'POST','/api/org/public-shares',{work_id:work.id,revision_id:rev.id,title,description:desc,image_data_uri:image,confirm_image_from_work:true,confirm_public_content:true,confirm_guardian_permission:true,confirm_image_rights:true,confirm_copyright:true},201)).data;
+ const s=(await call(owner,'POST','/api/org/public-shares',{work_id:work.id,revision_id:rev.id,title,description:desc,image_data_uri:image,confirm_image_from_work:true,confirm_public_content:true,confirm_authorized_content:true,confirm_image_rights:true,confirm_copyright:true},201)).data;
  assert.equal(s.status,'pending');assert.ok(!(await call(owner,'GET','/api/org/public-shares/'+s.id)).data.public_path);
  await call(foreign,'GET','/api/org/public-shares/'+s.id,undefined,404);
  await page.locator('input[autocomplete="username"]').fill(reviewer.phone);await page.locator('input[autocomplete="current-password"]').fill(password);await page.locator('button[type="submit"]').click();await page.waitForURL(u=>!u.pathname.includes('login'));await page.goto(base+'/org/public-shares');
