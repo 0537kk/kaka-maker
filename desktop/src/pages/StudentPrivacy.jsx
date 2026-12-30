@@ -81,7 +81,7 @@ export default function StudentPrivacy({session,notify}){
  const visible=list?.scope===scope&&list?.page===page&&list?.filter===filter?list:null;
  return <section className="privacy-page" data-testid="student-privacy-page">
  <header><span className="privacy-chip">安心学习</span><h2>个人隐私与数据</h2><p>你可以向机构申请下载本人最小学习数据，或申请清理明确选择的本人私有云端草稿和已经过期的临时媒体。机构处理前不会执行清理。</p></header>
- <aside className="privacy-notice"><b>保留重要学习记录</b><p>已有关联课堂、作业、公开、竞赛及教学示例等历史的作品不会删除。旧作品无法确认从未公开、存储异常时将保留人工核对。账号、学籍、监护记录、账本、安全反馈及已受理任务不在清理范围。你的本机作品、备份和外部服务数据不会自动删除，也不代表物理擦除。</p></aside>
+ <aside className="privacy-notice"><b>保留重要学习记录</b><p>已有关联课堂、作业、公开、竞赛及教学示例等历史的作品不会删除。旧作品无法确认从未公开、存储异常时将保留人工核对。账号、学籍、机构使用授权记录、账本、安全反馈及已受理任务不在清理范围。你的本机作品、备份和外部服务数据不会自动删除，也不代表物理擦除。</p></aside>
  {error&&<p role="alert" className="privacy-error">{error}</p>}{msg&&<p role="status">{msg}</p>}
  <form className="privacy-card" onSubmit={submit}>
   <h3>新建本人隐私申请</h3>

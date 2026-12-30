@@ -8,8 +8,8 @@ import {publicShareAccess,publicShareSessionKey,normalizePublicShare,publicShare
 const arr=value=>Array.isArray(value)?value:[];
 const roleLabel={student:'学生',teacher:'教师',org_admin:'机构管理员'};
 const count=value=>Number.isSafeInteger(Number(value))&&value!==null&&value!==undefined&&value!==''&&Number(value)>=0?Number(value):null;
-const defaultChecks=()=>({reviewed:false,guardian:false,rights:false,privacy:false});
-const checkLabels={reviewed:'已查看精确版本及全部拟公开内容',guardian:'已核验适用的监护人合法授权',rights:'已核验肖像、版权及公开传播权',privacy:'已检查并移除个人隐私及敏感信息'};
+const defaultChecks=()=>({reviewed:false,authorization:false,rights:false,privacy:false});
+const checkLabels={reviewed:'已查看精确版本及全部拟公开内容',authorization:'已核验拟公开内容及适用授权',rights:'已核验肖像、版权及公开传播权',privacy:'已检查并移除个人隐私及敏感信息'};
 function Notice({children,error=false}){return <div className={'notice '+(error?'warn':'info')} role={error?'alert':'status'} style={{margin:'8px 0',alignItems:'flex-start'}}>{error?<AlertTriangle size={15}/>:<Info size={15}/>}<span style={{overflowWrap:'anywhere'}}>{children}</span></div>;}
 function Check({label,checked,disabled,onChange,hint}){
  return <div className="field" style={{margin:'8px 0'}}><label className="row" style={{gap:8,alignItems:'flex-start'}}><input type="checkbox" aria-label={label} checked={checked} disabled={disabled} onChange={e=>onChange(e.target.checked)}/><span>{label}</span></label>{hint?<span className="hint">{hint}</span>:null}</div>;
@@ -38,10 +38,10 @@ function State({resource,emptyText='暂时没有可查看记录'}){
  return <EmptyState icon={ShieldCheck} title={emptyText} desc="请刷新后重试或调整筛选范围。"/>;
 }
 function HumanStatements({row}){
- const labels=[['public_content','已明确拟公开内容'],['guardian_permission','适用的监护人授权'],['image_rights','肖像及图像使用权'],['copyright','版权及公开传播权'],...(row.hasImage?[['image_from_work','静态图片来自对应作品']]:[])];
+ const labels=[['public_content','已明确拟公开内容'],['authorized_content','拟公开内容的适用授权'],['image_rights','肖像及图像使用权'],['copyright','版权及公开传播权'],...(row.hasImage?[['image_from_work','静态图片来自对应作品']]:[])];
  return <section className="card" data-testid="public-share-author-statements" style={{padding:13,border:'1px solid #e2eaf6',boxShadow:'none'}}>
   <b>提交人声明（非已核实证明）</b>
-  <p className="small muted" style={{lineHeight:1.65,margin:'7px 0'}}>以下是申请人提交的声明，不表示系统或审核者实际获得或验证了监护人同意、肖像权、版权等。需要人工核实；无法核实请驳回。</p>
+  <p className="small muted" style={{lineHeight:1.65,margin:'7px 0'}}>以下是申请人提交的声明，不表示系统或审核者实际获得或验证了内容授权、肖像权、版权等。需要人工核实；无法核实请驳回。</p>
   <div className="row wrap" style={{gap:7}}>{labels.map(([key,label])=><Badge key={key} tone={row.authorConfirmations[key]?'blue':'red'}>{row.authorConfirmations[key]?<CheckCircle2 size={12}/>:<AlertTriangle size={12}/>} {label}：{row.authorConfirmations[key]?'已声明':'未声明'}</Badge>)}</div>
  </section>;
 }
@@ -89,9 +89,9 @@ function PreviewBody({scope,row,busy,user,onApprove,onReject,onRevoke}){
   </section>
   {localError?<Notice error>{localError}</Notice>:null}
   {scope==='org'&&row.canReview&&mode===''?<section className="card" style={{padding:13,border:'1px solid #dce7fb',background:'#fafcff',boxShadow:'none'}} data-testid="public-share-approval">
-   <b>人工审核声明</b><p className="small muted" style={{lineHeight:1.65}}>勾选表示你针对本次拟公开内容作出人工核验声明，并不代表系统已经获得或验证监护人同意、肖像授权或版权。无法核实、含私人信息或预览不完整时，应驳回。</p>
+   <b>人工审核声明</b><p className="small muted" style={{lineHeight:1.65}}>勾选表示你针对本次拟公开内容作出人工核验声明，并不代表系统已经获得或验证内容授权、肖像授权或版权。无法核实、含私人信息或预览不完整时，应驳回。</p>
    <Check label={checkLabels.reviewed} checked={checks.reviewed} disabled={busy||!decoded} onChange={v=>setChecks(c=>({...c,reviewed:v}))} hint="须查看此处固定版本编号、哈希、匿名标题、简介及全部静态图片（如有）。"/>
-   <Check label={checkLabels.guardian} checked={checks.guardian} disabled={busy} onChange={v=>setChecks(c=>({...c,guardian:v}))} hint="已实际核验适用的未成年人法定监护人授权；无法确认时请勿批准。"/>
+   <Check label={checkLabels.authorization} checked={checks.authorization} disabled={busy} onChange={v=>setChecks(c=>({...c,authorization:v}))} hint="已核验本次内容符合机构公开规则并具有适用的对外展示授权；无法确认时请勿批准。"/>
    <Check label={checkLabels.rights} checked={checks.rights} disabled={busy} onChange={v=>setChecks(c=>({...c,rights:v}))} hint="已核验涉及人的肖像使用权、作品及素材版权、拟公开传播授权。"/>
    <Check label={checkLabels.privacy} checked={checks.privacy} disabled={busy} onChange={v=>setChecks(c=>({...c,privacy:v}))} hint="已检查拟公开标题、简介及图片，个人身份、联系方式、地址、学生敏感资料等均已移除或依法适当处理。"/>
    <div className="row wrap" style={{gap:8,marginTop:9}}><Button loading={busy} disabled={!approvalAllowed} icon={ShieldCheck} onClick={approve}>批准公开分享</Button><Button type="button" variant="outline" disabled={busy} onClick={()=>start('reject')}>驳回申请</Button></div>

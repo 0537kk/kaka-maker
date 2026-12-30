@@ -1,4 +1,4 @@
-export const CONSENT_MESSAGE='此功能尚未取得有效监护授权。请联系本机构管理员核实监护同意；仍可使用本地演示和个人作品。';
+export const CONSENT_MESSAGE='此功能尚未获得有效机构使用授权。请联系本机构管理员核对使用许可；仍可使用本地演示和个人作品。';
 export const SCOPE_LABELS={external_ai:'真实 AI',media_upload:'上传图像 / 语音',public_share:'匿名公开分享'};
 const date=v=>typeof v==='string'&&/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(v)&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString()===v;
 export function studentProtectionView(value){

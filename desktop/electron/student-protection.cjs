@@ -1,4 +1,4 @@
-// Student-only, server-authoritative projection. No guardian identity or proof
+// Student-only, server-authoritative projection. No private identity evidence
 // is accepted from the renderer or persisted with the account session.
 const ROOT='/api/org/student-protection';
 const STATUS_PATH=ROOT+'/me';
@@ -23,6 +23,6 @@ function normalizeStudentProtection(value){
 function studentScopeGranted(value,key,now=Date.now()){
   const s=value?.scopes?.[key];return SCOPES.includes(key)&&s?.granted===true&&s.status==='granted'&&iso(s.verified_at)&&iso(s.expires_at)&&s.revoked_at===null&&Date.parse(s.verified_at)<=now&&Date.parse(s.expires_at)>now;
 }
-const CONSENT_MESSAGE='此功能尚未取得有效监护授权。请联系本机构管理员核实监护同意；仍可使用本地演示和个人作品。';
+const CONSENT_MESSAGE='此功能尚未获得有效机构使用授权。请联系本机构管理员核对使用许可；仍可使用本地演示和个人作品。';
 function consentError(){return Object.assign(new Error(CONSENT_MESSAGE),{code:'student_consent_required',status:403});}
 module.exports={ROOT,STATUS_PATH,SCOPES,normalizeStudentProtection,studentScopeGranted,CONSENT_MESSAGE,consentError};

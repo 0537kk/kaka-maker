@@ -30,7 +30,7 @@ test('公开截图仅允许用户所见的无元数据 PNG；URL、文件路径�
  for(const bad of [png(true),'https://evil.invalid/logo.png','/Users/private.png','data:image/svg+xml;base64,PHN2Zz4=','data:image/png;base64,AAAA',png()+'AAAA'])assert.throws(()=>validateShareScreenshot(bad));
 });
 const ROOT='/api/org/public-shares';
-const submitted={revision_id:81,title:'匿名作品展示',description:'只展示我的创意',confirm_public_content:true,confirm_guardian_permission:true,confirm_image_rights:true,confirm_copyright:true};
+const submitted={revision_id:81,title:'匿名作品展示',description:'只展示我的创意',confirm_public_content:true,confirm_authorized_content:true,confirm_image_rights:true,confirm_copyright:true};
 const hash='a'.repeat(64),imageHash='b'.repeat(64),rawPath='/share/'+'t'.repeat(43);
 const dto={id:17,owner_id:7,org_id:9,work_id:42,revision_id:81,revision_number:2,snapshot_hash:hash,title:submitted.title,description:submitted.description,has_image:false,image_hash:null,status:'pending',revision:1,requested_at:'2026-12-29T12:00:00Z',reviewed_at:null,review_reason:null,revoked_at:null,revocation_reason:null,expires_at:null,link_state:'not_issued',can_issue:false,can_review:false,can_revoke:true,confirmations:{}};
 const approved={...dto,status:'approved',revision:2,reviewed_at:'2026-12-29T12:01:00Z',can_issue:true};
@@ -40,7 +40,7 @@ test('申请必须四项明确声明、人工匿名标题和精确版本；生�
  const {prepareShareRequest,normalizeShareDto,prepareShareIssue,safePublicShareUrl}=require('./public-share-policy.cjs');
  assert.deepEqual(prepareShareRequest(submitted,work),{...submitted,work_id:42});
  assert.equal(prepareShareRequest({...submitted,image_data_uri:png(),confirm_image_from_work:true},work).image_data_uri,png());
- for(const bad of [{...submitted,confirm_public_content:false},{...submitted,confirm_guardian_permission:false},{...submitted,confirm_image_rights:false},{...submitted,confirm_copyright:false},{...submitted,title:' '},{...submitted,title:'a'.repeat(81)},{...submitted,description:'d'.repeat(401)},{...submitted,revision_id:99},{...submitted,image_data_uri:png()},{...submitted,work_id:8},{...submitted,image_data_uri:'https://evil.invalid',confirm_image_from_work:true}])assert.throws(()=>prepareShareRequest(bad,work));
+ for(const bad of [{...submitted,confirm_public_content:false},{...submitted,confirm_authorized_content:false},{...submitted,confirm_image_rights:false},{...submitted,confirm_copyright:false},{...submitted,title:' '},{...submitted,title:'a'.repeat(81)},{...submitted,description:'d'.repeat(401)},{...submitted,revision_id:99},{...submitted,image_data_uri:png()},{...submitted,work_id:8},{...submitted,image_data_uri:'https://evil.invalid',confirm_image_from_work:true}])assert.throws(()=>prepareShareRequest(bad,work));
  const fixed=normalizeShareDto({...approved,public_path:rawPath,token:'SECRET',user_name:'PRIVATE'},42,17,user);
  assert.throws(()=>normalizeShareDto({...approved,owner_id:8},42,17,user));assert.throws(()=>normalizeShareDto({...approved,org_id:99},42,17,user));
  for(const key of ['public_path','token','user_name','owner_id','org_id'])assert.equal(Object.hasOwn(fixed,key),false);
@@ -81,7 +81,7 @@ test('真实主进程公开分享IPC：本人+项目+epoch、严格版本/审核
  await call('projects:setCloud',{id:projectId,cloudWorkId:42,cloudStatus:'published',cloudPublishedRevision:2});
  const env={projectId,expectedEpoch},request=(over={})=>call('sharing:request',{...env,input:submitted,...over});
  const list=await call('sharing:list',env);assert.equal(list.ok,true);assert.equal(list.data.work.published_revision.id,81);assert.equal(list.data.shares.length,1);assert.equal(list.data.shares[0].public_path,undefined);assert.equal(list.data.shares[0].raw_token,undefined);assert.equal(list.data.shares[0].user_name,undefined);
- for(const over of [{expectedEpoch:undefined},{projectId:'p-absent'},{input:{...submitted,confirm_guardian_permission:false}},{input:{...submitted,revision_id:99}}])assert.equal((await request(over)).ok,false);assert.equal(shareCount,0);
+ for(const over of [{expectedEpoch:undefined},{projectId:'p-absent'},{input:{...submitted,confirm_authorized_content:false}},{input:{...submitted,revision_id:99}}])assert.equal((await request(over)).ok,false);assert.equal(shareCount,0);
  assert.equal((await call('cloud:request',{method:'POST',path:ROOT,body:submitted})).ok,false);assert.equal(shareCount,0);
  ownerId=8;assert.equal((await request()).ok,false);ownerId=7;workStatus='draft';assert.equal((await request()).ok,false);workStatus='published';publishId=99;assert.equal((await request()).ok,false);publishId=81;assert.equal(shareCount,0);
  deniedScopes=['public_share'];assert.equal((await request()).error.code,'student_consent_required');assert.equal(shareCount,0);assert.equal((await call('sharing:list',env)).ok,true);deniedScopes=[];

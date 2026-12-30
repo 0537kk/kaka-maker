@@ -22,7 +22,7 @@ import {publicShareAccess,normalizePublicShare,publicShareListPath,publicSharePa
 import {createHash} from 'node:crypto';
 const platform={id:1,role:'platform_admin',status:'active',org_id:null,capabilities:['public_share.supervise']};
 const manager={id:2,role:'org_admin',status:'active',org_id:7,org:{id:7,status:'active'},capabilities:['public_share.review']};
-const share={id:8,org_id:7,owner_id:22,owner_role:'student',work_id:11,revision_id:16,revision_number:2,snapshot_hash:'a'.repeat(64),title:'匿名创作',description:'<script>safe text</script>',has_image:false,image_hash:null,status:'pending',revision:1,requested_at:'2026-12-29T12:00:00Z',link_state:'not_issued',can_review:true,can_revoke:false,confirmations:{public_content:true,guardian_permission:true,image_rights:true,copyright:true,image_from_work:false},token:'NEVER_SHOW',raw_public_path:'NEVER_SHOW',content:'NEVER_SHOW'};
+const share={id:8,org_id:7,owner_id:22,owner_role:'student',work_id:11,revision_id:16,revision_number:2,snapshot_hash:'a'.repeat(64),title:'匿名创作',description:'<script>safe text</script>',has_image:false,image_hash:null,status:'pending',revision:1,requested_at:'2026-12-29T12:00:00Z',link_state:'not_issued',can_review:true,can_revoke:false,confirmations:{public_content:true,authorized_content:true,image_rights:true,copyright:true,image_from_work:false},token:'NEVER_SHOW',raw_public_path:'NEVER_SHOW',content:'NEVER_SHOW'};
 test('review and supervise have distinct capability roles; manager scoped to own institution, no self-approval or public token/raw source field',()=>{
  assert.equal(canAccessRoute(manager,'/org/public-shares'),true);assert.equal(canAccessRoute(platform,'/admin/public-shares'),true);
  assert.equal(canAccessRoute(platform,'/org/public-shares'),false);
@@ -37,11 +37,11 @@ test('review and supervise have distinct capability roles; manager scoped to own
  assert.equal(publicSharePath('org',8),'/org/public-shares/8');
 });
 test('approval requires own pending share, exact reviewed metadata, all independent human declarations, and safe rendered preview',()=>{
- const row=normalizePublicShare(manager,'org',share),checks={reviewed:true,guardian:true,rights:true,privacy:true,previewReady:true};
+ const row=normalizePublicShare(manager,'org',share),checks={reviewed:true,authorization:true,rights:true,privacy:true,previewReady:true};
  assert.deepEqual(buildApproval(manager,row,checks),{revision:1,status:'approved',confirm_public_safe:true});
  for(const field of Object.keys(checks))assert.throws(()=>buildApproval(manager,row,{...checks,[field]:false}),/确认|预览/);
  assert.throws(()=>buildApproval(platform,normalizePublicShare(platform,'admin',share),checks),/审核|权限/);
- assert.throws(()=>buildApproval(manager,{...row,authorConfirmations:{...row.authorConfirmations,guardian_permission:false}},checks),/声明|确认/);
+ assert.throws(()=>buildApproval(manager,{...row,authorConfirmations:{...row.authorConfirmations,authorized_content:false}},checks),/声明|确认/);
  assert.deepEqual(buildRejection(manager,row,'补充授权凭据'),{revision:1,status:'rejected',reason:'补充授权凭据'});
  assert.throws(()=>buildRejection(manager,row,''));
  const approved=normalizePublicShare(platform,'admin',{...share,status:'approved',link_state:'active',can_revoke:true,expires_at:'2027-01-01T00:00:00Z'});

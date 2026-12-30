@@ -9,7 +9,7 @@ const ROLE_SET=new Set(['student','teacher','org_admin']);
 const positive=x=>Number.isSafeInteger(x)&&x>0;
 const CONFIRMATIONS=[
  ['confirm_public_content','我确认仅公开下方匿名标题、说明和选定截图，不包含姓名、学校、联系方式、账号、位置或其他隐私。'],
- ['confirm_guardian_permission','如涉及未成年人，我已取得所需监护人授权；否则确认不涉及未成年人。'],
+ ['confirm_authorized_content','我已核对本次拟公开内容具有适用的对外展示授权，并符合本机构公开规则。'],
  ['confirm_image_rights','我确认没有未经许可的肖像、照片、个人资料或第三方图片。'],
  ['confirm_copyright','我确认展示内容为原创或已获得必要版权和展示许可。'],
 ];
@@ -166,7 +166,7 @@ export default function PublicShare({session,projectId,notify,onClose}){
  return <div className="km-modal-overlay public-share-overlay" onMouseDown={e=>{if(e.target===e.currentTarget)close();}}>
  <section className="public-share-drawer" role="dialog" aria-modal="true" aria-label="公开分享" data-testid="public-share-drawer">
   <header className="share-head"><span className="share-icon"><Icon name="lock" size={21}/></span><div><small>作品安全展示</small><h3>公开分享</h3><p>审核后生成限时静态展示卡</p></div><button type="button" className="km-icon-btn" aria-label="关闭公开分享" onClick={close}>×</button></header>
-  <div className="share-notice"><b>对外仅展示匿名卡片</b><p>拥有链接的人可在有效期内看到你明确提交的标题、说明和可选作品截图。不会提供学生姓名、机构班级、源代码、文件、私有数据或可运行的作品页面。机构审核通过不等于自动公开，也不等于已经取得真实监护授权。</p></div>
+  <div className="share-notice"><b>对外仅展示匿名卡片</b><p>拥有链接的人可在有效期内看到你明确提交的标题、说明和可选作品截图。不会提供学生姓名、机构班级、源代码、文件、私有数据或可运行的作品页面。机构审核通过不等于自动公开，也不代表系统已自动验证实际内容授权。</p></div>
   {!shareAllowed&&<p className="share-notice" role="status">{CONSENT_MESSAGE} 仍可查看和撤销已有分享记录。</p>}
   <div className="share-toolbar"><p>{loading?'正在核对本人云端作品及分享记录…':published?<><b>社区已发布版本 r{published.number}</b> · 申请仅绑定此版本</>:data?.work?.status==='taken_down'?'作品已下架，不可新增申请或生成链接。':data?'作品未在社区发布，不能申请公开分享。':''}</p><button type="button" className="share-secondary" disabled={loading||busy||previewLoading} onClick={()=>load(data?.page||1)}><Icon name="refresh" size={13}/>刷新分享状态</button></div>
   {error&&<div className="share-error" role="alert">{error}</div>}

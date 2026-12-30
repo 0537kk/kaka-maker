@@ -5,7 +5,7 @@ let chromium;try{({chromium}=req(path.join(desktop,'../admin-web/node_modules/pl
 const ungranted={granted:false,status:'not_granted',verified_at:null,expires_at:null,revoked_at:null};
 const grant={granted:true,status:'granted',verified_at:new Date(Date.now()-1000).toISOString(),expires_at:new Date(Date.now()+600000).toISOString(),revoked_at:null};
 const state=(a=ungranted,b=ungranted,c=ungranted)=>({scopes:{external_ai:a,media_upload:b,public_share:c}});
-test('真实Chromium：学生读取监护状态、未授权保护真实模型和媒体、保留本地草稿/作品，刷新授权不自动切换，撤销重新锁定',{skip:!chromium||!fs.existsSync(chrome)},async()=>{
+test('真实Chromium：学生读取机构授权状态、未授权保护真实模型和媒体、保留本地草稿/作品，刷新授权不自动切换，撤销重新锁定',{skip:!chromium||!fs.existsSync(chrome)},async()=>{
  const bundle=await build({stdin:{contents:`import React,{useState} from 'react';import {createRoot} from 'react-dom/client';import Workspace from './src/pages/Workspace.jsx';import StudentProtectionStatus from './src/components/StudentProtectionStatus.jsx';import {normalizeSession} from './src/session-access.mjs';
  function Fixture(){const [raw,setRaw]=useState(window.reply),[engine,setEngine]=useState(window.currentEngine);const session=normalizeSession(raw);window.setPolicy=p=>setRaw(x=>({...x,student_protection:p}));window.setTeacher=()=>setRaw(x=>({...x,user:{...x.user,role:'teacher'}}));window.setFixtureEngine=setEngine;return React.createElement(React.Fragment,null,React.createElement(StudentProtectionStatus,{session,onRefresh:()=>{window.refreshes++;window.setPolicy(window.nextPolicy)}}),React.createElement(Workspace,{user:session.user,session,access:{ai:true,workManage:true,workRead:true},notify:msg=>window.notices.push(msg),engine,onModelChange:setEngine}));}
  createRoot(document.getElementById('root')).render(React.createElement(Fixture));`,sourcefile:'protection-fixture.jsx',resolveDir:desktop,loader:'jsx'},bundle:true,write:false,format:'iife',platform:'browser',outfile:'fixture.js',define:{'process.env.NODE_ENV':JSON.stringify('production')}});
@@ -19,7 +19,7 @@ test('真实Chromium：学生读取监护状态、未授权保护真实模型和
   assert.equal(await vision.isDisabled(),true);assert.equal(await asr.isDisabled(),true);
   const choose=page.getByRole('button',{name:'选择模型',exact:true});await choose.click();const real=page.getByRole('option',{name:'model-fixture'});await real.waitFor();assert.equal(await real.isDisabled(),true);
   assert.equal(await page.getByRole('option',{name:'kaka-local'}).isDisabled(),false);
-  await page.evaluate(p=>window.nextPolicy=p,state(grant,grant,grant));await panel.getByRole('button',{name:'刷新监护授权'}).click();
+  await page.evaluate(p=>window.nextPolicy=p,state(grant,grant,grant));await panel.getByRole('button',{name:'刷新机构使用授权'}).click();
   await panel.getByText('有效',{exact:true}).first().waitFor();assert.equal(await real.isDisabled(),false);assert.equal(await page.evaluate(()=>window.calls.length),0);assert.match(await choose.innerText(),/kaka-local/);
   assert.equal(await vision.isDisabled(),false);assert.equal(await asr.isDisabled(),false);await real.click();await page.waitForFunction(()=>window.calls.length===1);await page.getByRole('button',{name:'选择模型'}).filter({hasText:'model-fixture'}).waitFor();
   await page.evaluate(p=>window.setPolicy(p),state({granted:false,status:'revoked',verified_at:null,expires_at:null,revoked_at:new Date().toISOString()}));

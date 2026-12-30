@@ -44,7 +44,7 @@ const ROUTES=Object.freeze({status:{method:'GET',auth:false},claim:{method:'POST
  noticePreferencesUpdate:{method:'PUT',auth:true,path:'notices/preferences',body:true,noticePreference:true},
  notices:{method:'GET',auth:true,path:'notices',pagination:true},
  noticeRead:{method:'POST',auth:true,path:'notices',body:true,noticeRead:true},
- wechatStatus:{method:'GET',auth:true,path:'wechat/status'}, studentProtection:{method:'GET',auth:true,path:'student-protection'},
+ wechatStatus:{method:'GET',auth:true,path:'wechat/status'},
  academicPermission:{method:'GET',auth:true,path:'academic-permission'}, academicPermissionUpdate:{method:'PUT',auth:true,path:'academic-permission',body:true,academicPermission:true}, academicSummary:{method:'GET',auth:true,path:'academic-summary'}});
 export function guardianSecureTransport(location,isSecureContext){
  if(!location||isSecureContext!==true)return false;

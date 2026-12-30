@@ -63,7 +63,7 @@ export function normalizePublicShare(user,scope,r){
  if(scope==='org'&&id(r.org_id)!==id(user.org_id))return null;
  const hasImage=bool(r.has_image);
  if(hasImage&&!HASH.test(r.image_hash||''))return null;
- const confirmations=Object.fromEntries(['public_content','guardian_permission','image_rights','copyright','image_from_work'].map(k=>[k,r.confirmations?.[k]===true]));
+ const confirmations=Object.fromEntries(['public_content','authorized_content','image_rights','copyright','image_from_work'].map(k=>[k,r.confirmations?.[k]===true]));
  return {id:id(r.id),orgId:id(r.org_id),ownerId:id(r.owner_id),ownerRole:r.owner_role,workId:id(r.work_id),revisionId:id(r.revision_id),revisionNumber:id(r.revision_number),
   snapshotHash:r.snapshot_hash.toLowerCase(),title:r.title,description:r.description,hasImage,imageHash:hasImage?r.image_hash.toLowerCase():null,
   status:r.status,revision:r.revision,requestedAt:text(r.requested_at,80),reviewedAt:text(r.reviewed_at,80),reviewReason:text(r.review_reason,200),
@@ -83,9 +83,9 @@ function reviewable(user,row){
 export function buildApproval(user,row,checks){
  reviewable(user,row);
  if(!HASH.test(row.snapshotHash||'')||!id(row.revisionId))throw new Error('未能确认精确分享版本。');
- if(!row.authorConfirmations?.public_content||!row.authorConfirmations.guardian_permission||!row.authorConfirmations.image_rights||!row.authorConfirmations.copyright||
+ if(!row.authorConfirmations?.public_content||!row.authorConfirmations.authorized_content||!row.authorConfirmations.image_rights||!row.authorConfirmations.copyright||
    row.hasImage&&!row.authorConfirmations.image_from_work)throw new Error('提交人的安全内容或权利声明不完整，不能批准。');
- if(!checks?.previewReady||!checks.reviewed||!checks.guardian||!checks.rights||!checks.privacy)throw new Error('请确认已经查看精确版本和全部拟公开内容、静态预览及人工审核声明。');
+ if(!checks?.previewReady||!checks.reviewed||!checks.authorization||!checks.rights||!checks.privacy)throw new Error('请确认已经查看精确版本和全部拟公开内容、静态预览及人工审核声明。');
  return {revision:row.revision,status:'approved',confirm_public_safe:true};
 }
 function reason(value){

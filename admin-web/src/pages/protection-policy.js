@@ -13,8 +13,8 @@ const timestamp=v=>v==null?null:iso(v)?v:(()=>{throw Error('许可时间未能�
 const period=365*86400000;
 export function studentProtectionAccess(user,action='read'){return Boolean(user?.role==='org_admin'&&pos(user.id)&&pos(user.org_id)&&can(user,'student_protection.read')&&(action==='read'||action==='manage'&&can(user,'student_protection.manage')));}
 export function parseProtectionStudent(d,user){if(!studentProtectionAccess(user)||!d||!pos(d.id)||d.org_id!==user.org_id||d.status!=='active'||d.role!=='student')throw Error('无权核对该学员。');return {id:d.id,name:name(d.name)};}
-export function parseProtectionState(reply,studentId,{guardian=false,now=Date.now()}={}){
- const d=reply?.data??reply;if(!d||!d.scopes||typeof d.scopes!=='object'||Array.isArray(d.scopes)||Object.keys(d.scopes).length!==Object.keys(PROTECTION_SCOPES).length||!guardian&&(!pos(studentId)||d.student_id!==studentId))throw Error('学生保护许可状态未能核对。');
+export function parseProtectionState(reply,studentId,{now=Date.now()}={}){
+ const d=reply?.data??reply;if(!d||!d.scopes||typeof d.scopes!=='object'||Array.isArray(d.scopes)||Object.keys(d.scopes).length!==Object.keys(PROTECTION_SCOPES).length||(!pos(studentId)||d.student_id!==studentId))throw Error('学生保护许可状态未能核对。');
  const scopes={};
  for(const scope of Object.keys(PROTECTION_SCOPES)){const r=d.scopes[scope];
   if(!r||!['granted','status','verified_at','expires_at','revoked_at'].every(k=>Object.hasOwn(r,k))||!Object.hasOwn(PROTECTION_LABELS,r.status)||typeof r.granted!=='boolean'||r.granted!==(r.status==='granted'))throw Error('单项许可状态未能核对。');
@@ -23,8 +23,8 @@ export function parseProtectionState(reply,studentId,{guardian=false,now=Date.no
   if(Boolean(verified)!==Boolean(expires)||verified&&Date.parse(expires)-Date.parse(verified)!==period||verified&&revoked&&Date.parse(revoked)<Date.parse(verified))throw Error('许可365天有效期未能核对。');
   scopes[scope]={granted:r.granted,status:r.status,verified_at:verified,expires_at:expires,revoked_at:revoked};
  }
- return guardian?{scopes}:{student_id:studentId,student_name:name(d.student_name),scopes};
+ return {student_id:studentId,student_name:name(d.student_name),scopes};
 }
-export function protectionConsentBody(scope,granted,confirmed){if(!Object.hasOwn(PROTECTION_SCOPES,scope)||typeof granted!=='boolean'||confirmed!==true)throw Error('请明确确认单一用途的监护许可。');return {scope,granted,confirm:true,...(granted?{guardian_permission_verified:true}:{})};}
+export function protectionConsentBody(scope,granted,confirmed){if(!Object.hasOwn(PROTECTION_SCOPES,scope)||typeof granted!=='boolean'||confirmed!==true)throw Error('请明确确认单一用途的机构使用许可。');return {scope,granted,confirm:true,...(granted?{institution_authorization_confirmed:true}:{})};}
 export function protectionActionAllowed(state,scope,granted,user){const row=state?.scopes?.[scope];return Boolean(studentProtectionAccess(user,'manage')&&pos(state?.student_id)&&Object.hasOwn(PROTECTION_SCOPES,scope)&&typeof granted==='boolean'&&row&&(granted?row.status!=='granted':row.status!=='revoked')&&(!row.granted||Date.parse(row.expires_at)>Date.now()));}
 export function protectionFailure(e){if(e?.status===403||e?.status===404)return '无法访问该学员或没有此保护许可权限。请重新选择本机构有效学员。';if(e?.status===409)return '许可状态可能已变化，请刷新并重新核验。';if(e?.status===400)return '单项许可资料或明确确认未能通过核对。';return '服务端操作结果尚未确认，已禁止再次操作，直到重新核对当前状态。';}

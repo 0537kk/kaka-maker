@@ -767,7 +767,7 @@ async function cloudFetch(method, apiPath, body, timeoutMs = 20000, authToken = 
 const isStudent=()=>signedIn()&&session.user?.role==='student';
 async function refreshStudentProtection(epoch=sessionEpoch){
   if(epoch!==sessionEpoch)return changedSession();
-  if(!isStudent()){studentProtection=null;return {ok:false,status:403,error:{code:'forbidden',message:'仅本人学生账号可查询监护授权状态。'}};}
+  if(!isStudent()){studentProtection=null;return {ok:false,status:403,error:{code:'forbidden',message:'仅本人学生账号可查询机构使用授权状态。'}};}
   if(studentProtectionRead?.epoch===epoch)return studentProtectionRead.promise;
   const read={epoch,token:session.token};studentProtectionRead=read;
   read.promise=(async()=>{
@@ -783,7 +783,7 @@ async function refreshStudentProtection(epoch=sessionEpoch){
     }
     if(epoch!==sessionEpoch||read.token!==session.token||!isStudent())return changedSession();
     return studentProtection?{ok:true,status:200,data:{data:studentProtection}}:
-      {ok:false,status:503,error:{code:'student_protection_unavailable',message:'暂无法核实监护授权状态，请刷新或联系机构管理员。'}};
+      {ok:false,status:503,error:{code:'student_protection_unavailable',message:'暂无法核实机构使用授权状态，请刷新或联系机构管理员。'}};
   })();
   try{return await read.promise;}finally{if(studentProtectionRead===read)studentProtectionRead=null;}
 }
@@ -1489,7 +1489,7 @@ function markCodeSelectionRequired(){
 function unavailableStudentConfig(id){
   const item=cloudModelCatalog.models.find(m=>m.id===id);
   const error=!protection.studentScopeGranted(studentProtection,'external_ai')?protection.CONSENT_MESSAGE:
-    '监护授权已确认，请主动重新选择可用的真实模型。不会自动发送本机草稿或切换收费模型。';
+    '机构使用授权已确认，请主动重新选择可用的真实模型。不会自动发送本机草稿或切换收费模型。';
   return {mode:'model-unavailable',id,label:id+'（不可用）',provider:item?.provider||null,upstreamModel:item?.upstream_model||null,supportsReasoning:false,reasoning:null,gatewayBaseUrl:null,token:null,unavailable:true,protectionRequired:true,error};
 }
 function selectedModelId(){
@@ -2122,7 +2122,7 @@ function registerIpc() {
     }
     if(endpoint===protection.ROOT||endpoint.startsWith(protection.ROOT+'/')){
       if(!isStudent()||apiPath!==protection.STATUS_PATH||String(method).toUpperCase()!=='GET'||expectedEpoch!==sessionEpoch||body!==undefined||projectId!==undefined||lockId!==undefined||expectedGeneration!==undefined)
-        return {ok:false,status:403,error:{code:'forbidden',message:'桌面仅能查询当前学生本人的监护授权状态。'}};
+        return {ok:false,status:403,error:{code:'forbidden',message:'桌面仅能查询当前学生本人的机构使用授权状态。'}};
       return refreshStudentProtection(expectedEpoch);
     }
     if(String(method).toUpperCase()==='POST'&&(endpoint===WORK_ROOT||/^\/api\/org\/cloud\/works\/[1-9]\d*\/(?:revisions|publish|unpublish)$/.test(endpoint)))

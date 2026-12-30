@@ -55,7 +55,7 @@ function validateShareScreenshot(uri){
   return uri;
 }
 const ROOT='/api/org/public-shares',CAP='public_share.manage';
-const CONFIRMATIONS=['confirm_public_content','confirm_guardian_permission','confirm_image_rights','confirm_copyright'];
+const CONFIRMATIONS=['confirm_public_content','confirm_authorized_content','confirm_image_rights','confirm_copyright'];
 const STATUSES=new Set(['pending','approved','rejected','revoked']),LINK_STATES=new Set(['not_issued','active','expired','unavailable']);
 const hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 const keys=(v,allowed)=>v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).every(k=>allowed.includes(k));
@@ -67,7 +67,7 @@ function boundedText(v,max,{required=false}={}){
 function prepareShareRequest(input,work){
   if(!keys(input,['revision_id','title','description','image_data_uri','confirm_image_from_work',...CONFIRMATIONS]))throw fail('申请不得包含账号、路径、文件列表或其他额外字段。');
   const revision=assertPublishedRevision(work,input.revision_id);
-  if(!CONFIRMATIONS.every(c=>input[c]===true))throw fail('申请公开分享前，请逐项明确确认公开内容、监护授权、肖像和版权。','confirmation_required');
+  if(!CONFIRMATIONS.every(c=>input[c]===true))throw fail('申请公开分享前，请逐项明确确认公开内容、适用内容授权、肖像和版权。','confirmation_required');
   const clean={work_id:work.id,revision_id:revision.id,title:boundedText(input.title,80,{required:true}),description:boundedText(input.description??'',400)};
   for(const c of CONFIRMATIONS)clean[c]=true;
   if(input.image_data_uri!==undefined){

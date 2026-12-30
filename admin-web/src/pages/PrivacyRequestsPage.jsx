@@ -72,7 +72,7 @@ export function PrivacyOrgPage({user}){
  if(!secure)return <PrivacySecureRequired/>;if(!owner)return null;
  const v=detail?.scope===scope?detail.data:null;
  return <><PageHeader title="学生隐私请求管理" icon={ShieldCheck} sub="仅处理本机构正常登录学生主动提出的本人请求；管理端不会读取或下载学生导出文件。" actions={<Button variant="outline" icon={RefreshCw} loading={busy} onClick={load}>刷新申请</Button>}/>
- <div className="card" style={{padding:16,marginBottom:16}}><b>处理边界</b><p>仅确认本人最小数据导出或明确选定的可核验云端私有草稿、已过期媒体临时载荷。保留曾公开、课堂、作业、竞赛、教学示例及监护、账本、安全反馈、已受理任务等历史。旧作品不能证明从未公开时转人工核对。无法核验的文件不强删；本机项目、备份和 WAL 不在此流程自动清除。</p></div>
+ <div className="card" style={{padding:16,marginBottom:16}}><b>处理边界</b><p>仅确认本人最小数据导出或明确选定的可核验云端私有草稿、已过期媒体临时载荷。保留曾公开、课堂、作业、竞赛、教学示例及机构授权、账本、安全反馈、已受理任务等历史。旧作品不能证明从未公开时转人工核对。无法核验的文件不强删；本机项目、备份和 WAL 不在此流程自动清除。</p></div>
  {error&&<p role="alert" style={{color:'#b45309'}}>{error}</p>}
  <section className="card pad-0" data-testid="privacy-request-admin-page"><div className="row between" style={{padding:14}}><Select aria-label="隐私申请状态筛选" data-testid="privacy-status-filter" style={{width:'auto'}} value={filter} options={[[ 'all','全部'],...Object.entries(STATES)]} onChange={e=>{setFilter(e.target.value);setPage(1);close();}}/><span className="muted">本机构 {visible?.total??0} 条</span></div>
  <DataTable loading={busy} rows={visible?.list||[]} columns={[
