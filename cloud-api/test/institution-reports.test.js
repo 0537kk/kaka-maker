@@ -89,3 +89,20 @@ test('explicit 10,000-row export cap is enforced; same-day pagination remains so
  assert.equal(p.total,10001);assert.equal(p.summary.recorded_points,10001);assert.ok(p.rows[1].usage_id>q.rows[0].usage_id);
  err(await f.call(f.admin,'dataset=ai_usage&'+RANGE+'&format=csv',ROOT+'/export'),409,'report_limit');
 });
+
+test('voice dialogue uses the original input duration for the new tariff without changing actual usage',async t=>{
+ const f=await fixture(t);
+ const usage={model:'kaka-realtime',modality:'realtime',source:'custom-speech',points:3,input_tokens:0,output_tokens:0,
+   detail:JSON.stringify({mode:'voice-dialogue',sample_count:16001,price_per_minute:120,voice:'private-voice'})};
+ const id=f.addUsage(f.teacher,usage);
+ f.addUsage(f.teacher,usage);
+ insertRow(f.db,'voice_dialogue_requests',{org_id:f.a,user_id:f.teacher.id,request_id:'synthetic-receipt',
+   status:'succeeded',sample_count:16001,points:3,usage_id:id,created_at:at,finished_at:at});
+ run(f.db,"UPDATE ai_models SET price_per_call=60 WHERE name='kaka-realtime'");
+ const d=data(await f.call(f.admin,'dataset=ai_usage&'+RANGE+'&model=kaka-realtime'));
+ assert.equal(d.summary.historical_rate_known_rows,1);
+ assert.equal(d.summary.estimate_unknown_rows,1);
+ assert.equal(d.rows.find(x=>x.usage_id===id).current_tariff_points_estimate,2);
+ assert.equal(d.summary.recorded_points,6);
+ assert.equal(JSON.stringify(d).includes('private-voice'),false);
+});

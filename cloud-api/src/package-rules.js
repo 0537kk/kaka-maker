@@ -42,7 +42,7 @@ export function parseStoredAllowedModels(value){
  try{const p=JSON.parse(value);if(p===null)throw modelsError(409);return validateModelList(p,409);}catch{throw modelsError(409);}
 }
 export function packageModelOptions(db){
- const allowed=new Set(['chat','image','video','audio','code','vision','asr']);
+ const allowed=new Set(['chat','image','video','audio','code','vision','asr','realtime']);
  const list=rows(db,"SELECT name,modality,enabled FROM ai_models ORDER BY id").filter(r=>MODEL.test(r.name)&&r.name!=='kaka-local'&&r.name!=='kaka-asr'&&allowed.has(r.modality)).map(r=>({id:r.name,modality:r.modality,enabled:r.enabled===1}));
  // ASR has its own guarded binding, not a generic ai_models row. This option is
  // a known logical slot even before deployment has provisioned credentials.

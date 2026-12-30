@@ -15,7 +15,7 @@ const net = require('node:net');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
 const WebSocket = require('ws');
-const {CODE_MODEL_ID,validUpstreamModelId,validNamedGateway}=require('./named-model.cjs');
+const {isCustomProvider,CODE_MODEL_ID,validUpstreamModelId,validNamedGateway}=require('./named-model.cjs');
 const {assertPe64}=require('./runtime-platform.cjs');
 
 const MODEL_ID = 'kaka-local';
@@ -104,7 +104,7 @@ class HermesRuntime {
     const gateway = typeof c.gatewayBaseUrl === 'string' ? c.gatewayBaseUrl.replace(/\/+$/, '') : '';
     let gatewayOk = false;
     try { const u = new URL(gateway); gatewayOk = ['http:', 'https:'].includes(u.protocol); } catch { /* 非 URL 配置拒绝启用 */ }
-    const provider = typeof c.provider === 'string' && Object.prototype.hasOwnProperty.call(REAL_PROVIDER_LABELS, c.provider) ? c.provider : null;
+    const provider = typeof c.provider === 'string' && (Object.hasOwn(REAL_PROVIDER_LABELS,c.provider)||isCustomProvider(c.provider)) ? c.provider : null;
     const upstreamModel=validUpstreamModelId(c.upstreamModel)?c.upstreamModel:null;
     const named=id===CODE_MODEL_ID||c.named===true;
     if(named)gatewayOk=gatewayOk&&id===CODE_MODEL_ID&&validNamedGateway(gateway);
@@ -116,7 +116,7 @@ class HermesRuntime {
       const reasoning = supportsReasoning
         ? { thinking: wanted.thinking !== false, effort: REASONING_EFFORTS.includes(wantedEffort) ? wantedEffort : DEFAULT_REASONING.effort }
         : null;
-      const providerLabel = REAL_PROVIDER_LABELS[provider];
+      const providerLabel = REAL_PROVIDER_LABELS[provider]||provider;
       return {
         model: id, modelLabel: `${providerLabel} · ${upstreamModel || id}`, upstreamModel,
         mode: provider, modeLabel: `Hermes Agent · ${c.label || `${providerLabel} ${upstreamModel || id}`}`, provider, demo: false,

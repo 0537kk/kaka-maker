@@ -23,7 +23,7 @@ test('actual Chrome management pages + real temporary cloud: authenticate, expli
  const preview=detail.getByRole('img',{name:'核验通过的确切审核图片'});await preview.waitFor();assert.equal(await preview.evaluate(img=>img.naturalWidth),1);
  const approve=detail.getByRole('button',{name:'确认审核通过'});assert.equal(await approve.isDisabled(),true);await detail.getByLabel('确认本次媒体人工审核决定').check();await approve.click();await panel.getByText(/已登记人工审核通过/).waitFor();
  assert.equal(row(db,'SELECT status FROM student_media_reviews WHERE id=?',[r.id]).status,'approved');assert.deepEqual(orgUI.remote,[]);await orgUI.context.close();
- const platformUI=await login(platform,'/admin/billing'),config=platformUI.page.getByTestId('student-media-policy');await config.waitFor();
+ const platformUI=await login(platform,'/admin/student-media-policy'),config=platformUI.page.getByTestId('student-media-policy');await config.waitFor();
  const enable=config.getByRole('button',{name:'明确启用学生审核交付'}).first();await enable.waitFor();await enable.click();
  const save=config.getByRole('button',{name:'保存审核交付配置'});assert.equal(await save.isDisabled(),true);await config.getByLabel('确认学生媒体审核交付设置').check();await save.click();await config.getByText('已核实交付',{exact:true}).waitFor();
  assert.equal(row(db,"SELECT enabled FROM student_media_policies WHERE kind='image'").enabled,1);assert.equal(unexpected,0);assert.deepEqual(platformUI.remote,[]);

@@ -1,3 +1,4 @@
+import {isCustomProvider} from '../model-provider.mjs';
 import React,{useEffect,useRef,useState} from 'react';
 import {Icon} from '../components/Icons.jsx';
 import {k} from '../cloud.js';
@@ -10,23 +11,23 @@ const API='/api/org/ai/vision-analyze',CONFIG='/api/org/ai/runtime-config';
 const LABELS={doubao:'豆包',deepseek:'DeepSeek'};
 const validUpstream=v=>typeof v==='string'&&v.length<=128&&/^[A-Za-z0-9][A-Za-z0-9._:-]*(?:\/[A-Za-z0-9][A-Za-z0-9._:-]*)*$/.test(v);
 function bindingOf(raw){
- if(!raw||raw.id!=='kaka-vision'||raw.modality!=='vision'||raw.demo!==false||!Object.hasOwn(LABELS,raw.provider)||!validUpstream(raw.upstream_model)||
+ if(!raw||!['kaka-chat','kaka-vision'].includes(raw.id)||raw.modality!=='vision'||raw.demo!==false||!(Object.hasOwn(LABELS,raw.provider)||isCustomProvider(raw.provider))||!validUpstream(raw.upstream_model)||
  raw.analyze_path!==API||raw.meeting_analyze_path!==API+'/meetings/:meetingId'||typeof raw.binding_version!=='string'||!(/^[a-f0-9]{64}$/).test(raw.binding_version))return null;
- return {provider:raw.provider,providerLabel:LABELS[raw.provider],upstreamModel:raw.upstream_model,bindingVersion:raw.binding_version};
+ return {id:raw.id,provider:raw.provider,providerLabel:LABELS[raw.provider]||raw.provider,upstreamModel:raw.upstream_model,bindingVersion:raw.binding_version};
 }
 function normalizeResult(reply,binding){
  const d=reply?.data;
- if(!d||d.model!=='kaka-vision'||d.provider!==binding.provider||d.upstream_model!==binding.upstreamModel||typeof d.text!=='string'||!d.text.trim()||
+ if(!d||d.model!==binding.id||d.provider!==binding.provider||d.upstream_model!==binding.upstreamModel||typeof d.text!=='string'||!d.text.trim()||
  !d.usage||typeof d.usage.points!=='number'||!Number.isFinite(d.usage.points)||d.usage.points<0)throw Error('服务器未返回可核对的图片理解结果，请检查服务记录。');
  const tokens=v=>Number.isSafeInteger(v)&&v>=0?v:null;
  return {text:d.text.slice(0,40000),truncated:d.text.length>40000,providerLabel:binding.providerLabel,upstreamModel:binding.upstreamModel,points:d.usage.points,inputTokens:tokens(d.usage.input_tokens),outputTokens:tokens(d.usage.output_tokens)};
 }
 const message=e=>e?.message||'请求暂未完成，请稍后确认。';
 
-export default function VisionTool({session,projectId,expectedGeneration,projectTitle,notify,onClose}){
+export default function VisionTool({session,projectId,expectedGeneration,projectTitle,initialQuestion,notify,onClose}){
  const [binding,setBinding]=useState(null),[loading,setLoading]=useState(true),[bindingError,setBindingError]=useState('');
  const [image,setImage]=useState(null),[preparing,setPreparing]=useState(false),[imageError,setImageError]=useState('');
- const [question,setQuestion]=useState(''),[confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false),[result,setResult]=useState(null),[error,setError]=useState('');
+ const [question,setQuestion]=useState(initialQuestion||''),[confirmed,setConfirmed]=useState(false),[busy,setBusy]=useState(false),[result,setResult]=useState(null),[error,setError]=useState('');
  const alive=useRef(true),selectionSeq=useRef(0),bindingSeq=useRef(0),requestLock=useRef(false);
  const epoch=session?.epoch;
  const student=session?.user?.role==='student';
@@ -99,7 +100,7 @@ export default function VisionTool({session,projectId,expectedGeneration,project
  const ready=Boolean(!loading&&binding&&!bindingError);
  return <div className="km-modal-overlay vision-overlay" onMouseDown={e=>{if(e.target===e.currentTarget&&!busy)close();}}>
   <section className="km-media-modal vision-modal" role="dialog" aria-modal="true" aria-label="图片理解" data-testid="vision-tool">
-   <header className="vision-head"><span className="vision-icon"><Icon name="image" size={22}/></span><div><h3>看看这张图片</h3><p>独立图片理解 · {projectTitle||'当前作品'} · 不会切换或调用阿飞的聊天模型。</p></div><button type="button" className="km-icon-btn" aria-label="关闭图片理解" onClick={close}><Icon name="stop" size={14}/></button></header>
+   <header className="vision-head"><span className="vision-icon"><Icon name="image" size={22}/></span><div><h3>看看这张图片</h3><p>图片附件 · {projectTitle||'当前作品'} · 只发送你确认的这张图和问题。</p></div><button type="button" className="km-icon-btn" aria-label="关闭图片理解" onClick={close}><Icon name="stop" size={14}/></button></header>
    <div className="vision-model" aria-label="图片理解服务商">
     <div><small>图片理解服务</small>{ready?<strong>{binding.providerLabel} · {binding.upstreamModel}</strong>:<strong>{loading?'正在确认服务…':'当前不可用'}</strong>}</div>
     <button className="vision-outline" type="button" disabled={loading||busy} onClick={()=>void loadBinding()}><Icon name="refresh" size={14}/>刷新服务</button>

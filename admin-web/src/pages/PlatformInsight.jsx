@@ -25,7 +25,7 @@ function downloadCsv(filename, header, rows) {
 export function SuperRegionWatch() {
   const q = useAsync(async () => {
     const [o, u, us, st] = await Promise.all([api('/admin/orgs?page_size=200'), api('/admin/users?page_size=200'), api('/admin/usage-records?page_size=200'), api('/admin/settings')]);
-    return { orgs: o.data || [], users: u.data || [], usage: us.data || [], settings: st || {} };
+    return { orgs: o.data || [], users: u.data || [], usage: us.data || [], settings: st.data || {} };
   }, []);
   const [highlight, setHighlight] = useState(false);
   const orgs = q.data?.orgs || []; const users = q.data?.users || []; const usage = q.data?.usage || [];
@@ -62,7 +62,7 @@ export function SuperRegionWatch() {
         <>
           <div className="row wrap between mb12" style={{ gap: 10 }}>
             <div className="row" style={{ gap: 8 }}><button className={`chip ${!highlight ? 'active' : ''}`} onClick={() => setHighlight(false)}>全部区域（{regionGroups.length}）</button><button className={`chip ${highlight ? 'active' : ''}`} onClick={() => setHighlight(true)}><AlertTriangle size={12} style={{ verticalAlign: -2 }} /> 仅看预警（{stats.warn}）</button></div>
-            <span className="small muted">预警阈值可在「计费与模型 → 平台运营设置」调整</span>
+            <span className="small muted">预警阈值可在「平台运营设置」调整</span>
           </div>
           {shown.length === 0 ? <EmptyState icon={MapPin} title={highlight ? '各区域席位充足' : '还没有机构数据'} desc={highlight ? `当前没有区域席位使用率达到 ${warnPct}% 的预警线。` : '在「机构管理」中新增机构并填写所在区域后，这里会自动按区域汇总。'} /> : (
             <div className="stack" style={{ gap: 14 }}>

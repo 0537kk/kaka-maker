@@ -43,7 +43,7 @@ test('真实 Workspace DOM：授权检索、最多5个精确引用、未确认/d
    const open=page.getByRole('button',{name:'知识库',exact:true}),modal=page.getByTestId('knowledge-tool'),selected=modal.getByTestId('knowledge-selected'),send=modal.getByRole('button',{name:'发送引用问答'}),consent=modal.getByLabel('确认发送所选知识引用'),question=modal.getByLabel('引用问题'),q=modal.getByLabel('知识搜索'),search=modal.getByRole('button',{name:'查询知识库'});
    const doSearch=async value=>{await q.fill(value);await search.click();await modal.getByTestId('knowledge-search-results').waitFor();};
    const n=()=>page.evaluate(()=>window.answerCalls.length);
-   await open.waitFor();await open.click();await modal.waitFor();
+   await page.getByRole('button',{name:'添加附件与工具'}).click();await open.click();await modal.waitFor();
    await modal.getByLabel('知识库范围').selectOption('1');await doSearch('设计');
    const req=await page.evaluate(()=>window.requests.find(x=>x.path.endsWith('/search')));
    assert.deepEqual(req.body,{query:'设计',limit:5,kb_ids:[1]});assert.equal(req.expectedEpoch,4);
@@ -89,7 +89,7 @@ test('真实 Workspace DOM：授权检索、最多5个精确引用、未确认/d
    await page.waitForFunction(id=>window.cancelled.some(x=>x.requestId===id),fourth.requestId);
    await page.evaluate(({row,text})=>window.pending.shift().resolve({ok:true,data:{text,model:'kaka-chat',provider:'deepseek',upstream_model:'deepseek-chat',references:[row],usage:{points:4}}}),{row:rows[5],text:'旧项目不得显示'});
    await page.waitForFunction(()=>document.querySelector('.km-doc-name')?.textContent==='合成作品B');
-   await open.click();await modal.waitFor();assert.equal(await selected.getByTestId('knowledge-selection-count').innerText(),'0/5');assert.equal(await answer.count(),0);
+   await page.getByRole('button',{name:'添加附件与工具'}).click();await open.click();await modal.waitFor();assert.equal(await selected.getByTestId('knowledge-selection-count').innerText(),'0/5');assert.equal(await answer.count(),0);
    assert.equal(await page.evaluate(()=>window.hermes.length),0);assert.equal(await page.evaluate(()=>window.writes.length),0);
    assert.deepEqual(errors,[]);assert.deepEqual(remote,[]);
  }finally{await browser.close();}

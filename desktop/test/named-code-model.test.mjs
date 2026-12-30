@@ -28,7 +28,7 @@ test('named model upstream identifier and Hermes YAML: namespace/model allowed, 
    assert.equal(invalid.demo,false);assert.equal(invalid.unavailable,true);assert.equal(invalid.model,'kaka-code');
  }
 });
-test('真实主进程VM: demo仍是默认，显式code独立provider和课堂route，停用/失联不fallback，帐号及选择隔离',async t=>{
+test('真实主进程VM: 默认离线，旧编程偏好不再可选，不回退，重新选择对话模型并隔离账号',async t=>{
  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'kaka-named-code-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
  const handlers=new Map(),runtimes=[],submits=[],requests=[];
  let raw=demo,failConfig=false,userId=7;
@@ -58,28 +58,33 @@ test('真实主进程VM: demo仍是默认，显式code独立provider和课堂rou
  const call=(n,p)=>Promise.resolve().then(()=>handlers.get(n)(null,p));
  assert.equal((await call('auth:login',{account:'A',password:'x'})).ok,true);
  assert.equal(runtimes.at(-1).opts.modelConfig.id,'kaka-local');
- let status=await call('engine:status');assert.ok(status.models.some(x=>x.id==='kaka-code'&&x.provider==='doubao'));assert.equal(status.model,'kaka-local');
- assert.equal((await call('engine:set-model',{modelId:'kaka-code'})).ok,true);
- let cfg=runtimes.at(-1).opts.modelConfig;assert.equal(cfg.id,'kaka-code');assert.equal(cfg.provider,'doubao');assert.equal(cfg.upstreamModel,'namespace/code-v2.1');assert.match(cfg.gatewayBaseUrl,/\/models\/kaka-code\/v1$/);
+ let status=await call('engine:status');
+ assert.deepEqual(Array.from(status.models,m=>m.id),['kaka-local']);
+ assert.equal((await call('engine:set-model',{modelId:'kaka-code'})).ok,false);
  const personal=await call('projects:create',{title:'personal'}),teaching=await call('projects:create',{title:'class',meetingId:33});
- assert.equal((await call('engine:start',{projectId:teaching.meta.id,instruction:'synthetic'})).ok,true);
- assert.match(submits.at(-1).config.gatewayBaseUrl,/\/models\/kaka-code\/meetings\/33\/v1$/);
- assert.equal((await call('engine:start',{projectId:personal.meta.id,instruction:'synthetic'})).ok,true);
- assert.match(submits.at(-1).config.gatewayBaseUrl,/\/models\/kaka-code\/v1$/);
- raw=legacy;assert.equal((await call('engine:refresh-models')).ok,true);
- assert.equal((await call('engine:status')).model,'kaka-code');
+ raw={...legacy,models:[...legacy.models,{...legacy.models[0],id:'kaka-vision'}]};
+ status=(await call('engine:refresh-models')).status;
+ assert.deepEqual(Array.from(status.models,m=>m.id),['kaka-chat','kaka-local']);
+ assert.equal(status.model,'kaka-local');
+ // A preference written by a previous desktop release must not silently
+ // become permission to send drafts through another model.
+ vm.runInContext("savePreferredModel('kaka-code')",ctx);
+ userId=8;assert.equal((await call('auth:login',{account:'B',password:'x'})).ok,true);
+ assert.equal((await call('engine:status')).model,'kaka-local');
+ userId=7;assert.equal((await call('auth:login',{account:'A',password:'x'})).ok,true);
+ status=await call('engine:status');assert.equal(status.modelUnavailable,true);assert.equal(status.demo,false);
+ assert.equal((await call('engine:start',{projectId:personal.meta.id,instruction:'do not send'})).ok,false);
+ assert.equal(submits.length,0);
  assert.equal((await call('engine:set-model',{modelId:'kaka-chat'})).ok,true);
- assert.equal(runtimes.at(-1).opts.modelConfig.provider,'deepseek');assert.match(runtimes.at(-1).opts.modelConfig.gatewayBaseUrl,/\/hermes\/v1$/);
- assert.equal((await call('engine:set-model',{modelId:'kaka-code'})).ok,true);
- const old=runtimes.at(-1),before=runtimes.length,beforeSubmits=submits.length;
- raw={...legacy,named_models:[]};status=(await call('engine:refresh-models')).status;
- assert.equal(status.model,'kaka-code');assert.equal(status.modelUnavailable,true);assert.equal(status.demo,false);assert.equal(status.ready,false);assert.equal(old.stopped,true);assert.equal(runtimes.length,before);
- assert.equal((await call('engine:start',{projectId:personal.meta.id,instruction:'do not send'})).code,'model_unavailable');assert.equal(submits.length,beforeSubmits);
- raw=legacy;status=(await call('engine:refresh-models')).status;assert.equal(status.modelUnavailable,true,'restored requires explicit re-selection');
- assert.equal((await call('engine:set-model',{modelId:'kaka-code'})).ok,true);
- failConfig=true;assert.equal((await call('engine:start',{projectId:personal.meta.id,instruction:'offline reject'})).code,'package_entitlement_unverified');status=await call('engine:status');assert.equal(status.modelUnavailable,true);assert.equal(submits.length,beforeSubmits);
- failConfig=false;raw=demo;userId=8;assert.equal((await call('auth:login',{account:'B',password:'x'})).ok,true);assert.equal((await call('engine:status')).model,'kaka-local');assert.equal(runtimes.at(-1).opts.modelConfig.id,'kaka-local');
- // A's explicitly invalidated code selection survives relogin even if the slot returned meanwhile.
- raw=legacy;userId=7;assert.equal((await call('auth:login',{account:'A',password:'x'})).ok,true);assert.equal((await call('engine:status')).modelUnavailable,true);
- assert.equal((await call('engine:set-model',{modelId:'kaka-chat'})).ok,true);assert.equal((await call('engine:start',{projectId:personal.meta.id,instruction:'explicit legacy'})).ok,true);assert.equal(submits.at(-1).config.id,'kaka-chat');
+ assert.equal((await call('engine:start',{projectId:teaching.meta.id,instruction:'synthetic'})).ok,true);
+ assert.match(submits.at(-1).config.gatewayBaseUrl,/\/hermes\/meetings\/33\/v1$/);
+ assert.equal((await call('engine:start',{projectId:personal.meta.id,instruction:'synthetic'})).ok,true);
+ assert.match(submits.at(-1).config.gatewayBaseUrl,/\/hermes\/v1$/);
+ const before=submits.length;failConfig=true;
+ assert.equal((await call('engine:start',{projectId:personal.meta.id,instruction:'offline reject'})).code,'package_entitlement_unverified');
+ assert.equal((await call('engine:status')).modelUnavailable,true);assert.equal(submits.length,before);
+ failConfig=false;raw={...legacy,mode:'custom-test',models:[{...legacy.models[0],provider:'custom-test'}]};
+ assert.equal((await call('engine:set-model',{modelId:'kaka-chat'})).ok,true);
+ assert.equal((await call('engine:start',{projectId:personal.meta.id,instruction:'explicit chat'})).ok,true);
+ assert.equal(submits.at(-1).config.id,'kaka-chat');assert.equal(submits.at(-1).config.provider,'custom-test');
 });

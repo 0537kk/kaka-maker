@@ -11,6 +11,7 @@ const num=v=>typeof v==='number'&&Number.isFinite(v)?v.toLocaleString('zh-CN'):'
 const text=v=>v===null||v===undefined||v===''?'—':String(v);
 const state=v=>STATES[v]||text(v);
 const time=v=>typeof v==='string'&&Number.isFinite(Date.parse(v))?new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',dateStyle:'short',timeStyle:'short',hourCycle:'h23'}).format(new Date(v)):'未知';
+import {capabilityName} from './ai-capabilities.js';
 const filterDefaults=dataset=>({dataset,from:localDay(-29),to:localDay(1),class_id:'',user_id:'',model:''});
 const classAllowed=k=>k!=='point_ledger';
 function filtersFor(v){
@@ -28,7 +29,7 @@ function readyQuery(v){
 }
 export function InstitutionReportsSecureRequired(){return <main className="card" style={{margin:'8vh auto',maxWidth:560,padding:24}}><h2>机构报表需要 HTTPS</h2><p>当前连接不是安全地址，不发送机构报表或登录凭据。请联系管理员配置 HTTPS。</p></main>;}
 const labels={
- ai_usage:[['occurred_at','北京时间',time],['user_name','机构用户',v=>text(v)],['class_name','实际课堂班级',v=>v||'未归班/未核对'],['model','模型',text],['source_kind','记录通道',state],['input_tokens','输入 Token',num],['output_tokens','输出 Token',num],['recorded_points','实际记载净积分',num],['current_tariff_points_estimate','当前费率估算积分',num],['historical_rate_known','历史费率依据',v=>v?'已核对':'未知'],['vendor_actual_cost','供应商账单',()=> '未记录']],
+ ai_usage:[['occurred_at','北京时间',time],['user_name','机构用户',v=>text(v)],['class_name','实际课堂班级',v=>v||'未归班/未核对'],['model','模型',v=>capabilityName(v)?capabilityName(v)+' · '+v:text(v)],['source_kind','记录通道',state],['input_tokens','输入 Token',num],['output_tokens','输出 Token',num],['recorded_points','实际记载净积分',num],['current_tariff_points_estimate','当前费率估算积分',num],['historical_rate_known','历史费率依据',v=>v?'已核对':'未知'],['vendor_actual_cost','供应商账单',()=> '未记录']],
  attendance:[['occurred_at','排课北京时间',time],['class_name','冻结班级',text],['student_name','冻结学员',text],['status','人工考勤',state],['session_status','确认/结算状态',state],['consumed_units','实际已扣课时',num]],
  lesson_ledger:[['occurred_at','入账北京时间',time],['student_name','冻结学员',text],['class_name','关联课消班级',v=>v||'未归班'],['session_id','排课编号',text],['kind','流水类型',state],['units_signed','实际增减课时',num],['balance_after','当时课时额度',num]],
  point_ledger:[['occurred_at','入账北京时间',time],['user_name','机构用户',text],['kind','真实流水类型',text],['points','实际增减积分',num],['balance_after','机构当时余额',num]],
@@ -96,7 +97,7 @@ export function InstitutionReportsPage({user}){
  {form.dataset!=='accounts'?<><Field label="开始日期（北京，含当天）"><Input type="date" aria-label="报表开始日期" data-testid="report-from" value={form.from} onChange={e=>setForm({...form,from:e.target.value})}/></Field><Field label="结束日期（不含当天）"><Input type="date" aria-label="报表结束日期" data-testid="report-to" value={form.to} onChange={e=>setForm({...form,to:e.target.value})}/></Field></>:<p>账号和套餐只提供当前状态快照，不能推断历史有效期。</p>}
  {classAllowed(form.dataset)&&<Field label="班级编号（不限）"><Input type="text" inputMode="numeric" list="report-classes" data-testid="report-class" placeholder="不限或选择班级" value={form.class_id} onChange={e=>setForm({...form,class_id:e.target.value})}/><datalist id="report-classes">{options?.classes.map(x=><option key={x.id} value={x.id}>{x.name} {x.status==='archived'?'（归档）':''}</option>)}</datalist></Field>}
  <Field label="用户编号（不限）"><Input type="text" inputMode="numeric" list="report-users" data-testid="report-user" placeholder="不限或选择用户" value={form.user_id} onChange={e=>setForm({...form,user_id:e.target.value})}/><datalist id="report-users">{options?.users.map(x=><option key={x.id} value={x.id}>{x.name} · {x.role}</option>)}</datalist></Field>
- {form.dataset==='ai_usage'&&<Field label="逻辑模型（不限）"><Input list="report-models" data-testid="report-model" placeholder="不限或选择模型" value={form.model} onChange={e=>setForm({...form,model:e.target.value})}/><datalist id="report-models">{options?.models.map(x=><option key={x} value={x}/>)}</datalist></Field>}
+ {form.dataset==='ai_usage'&&<Field label="逻辑模型（不限）"><Input list="report-models" data-testid="report-model" placeholder="不限或选择模型" value={form.model} onChange={e=>setForm({...form,model:e.target.value})}/><datalist id="report-models">{options?.models.map(x=><option key={x} value={x} label={capabilityName(x)||x}/>)}</datalist></Field>}
  <Button type="submit" data-testid="report-apply" icon={RefreshCw} loading={busy}>查询报表</Button>
  </form>
  {options&&Object.values(options.truncated||{}).some(Boolean)&&<p className="small muted">候选列表有安全上限；可输入已知本机构的编号或模型精确筛选。</p>}

@@ -17,9 +17,9 @@ export const KIND_META = {
   doc: { label: '文档', tone: 'gray', c1: '#64748b', c2: '#94a3b8' },
 };
 export const kindMeta = (k) => KIND_META[k] || { label: k || '其他', tone: 'gray', c1: '#6c5ce7', c2: '#a29bfe' };
-export const MODALITY_LABEL = { chat: '对话', code: '代码', vision: '视觉', image: '生图', video: '视频', audio: '音频' };
+export const MODALITY_LABEL = { chat: '对话', image: '生成图片', video: '生成视频', podcast: '生成播客', audio: '生成配音', asr: '语音听写', realtime: '语音对话', code: '代码（历史）', vision: '视觉（历史）' };
 export const modalityLabel = (m) => MODALITY_LABEL[m] || m || '—';
-export const MODALITY_TONE = { chat: 'purple', code: 'blue', vision: 'green', image: 'pink', video: 'orange', audio: 'amber' };
+export const MODALITY_TONE = { chat: 'purple', code: 'blue', vision: 'green', image: 'pink', video: 'orange', audio: 'amber', podcast: 'pink', asr: 'green', realtime: 'blue' };
 export const USER_STATUS_LABEL = { active: '正常', disabled: '已禁用', deleted: '已注销' };
 export const PAY_STATUS_LABEL = { pending: '待支付', paid: '已支付', closed: '已关闭', cancelled: '已取消', failed: '支付失败', refunded: '已退款' };
 export const LOGIN_RESULT_LABEL = { success: '成功', failed: '失败', fail: '失败', locked: '已锁定' };

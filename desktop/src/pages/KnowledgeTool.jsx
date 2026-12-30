@@ -125,7 +125,7 @@ export default function KnowledgeTool({session,projectId,expectedGeneration,proj
    </section>
    <section className="knowledge-section">
     <div className="knowledge-section-head"><div><h4>引用问答（不会自动修改作品）</h4><p>真实模型只收到当前问题和确认的片段；不携带以前的对话历史。</p></div></div>
-    <div className="knowledge-model"><b>{model?model.providerLabel+' · '+model.upstream_model:'当前模型未开通真实引用问答'}</b><small>{model?'仅单轮文本回答 · 按实际用量计费':'本地演示或不可用模型仅支持检索、查看、复制。请主动选择已配置的真实聊天或编程模型，系统不会自动切换或假装回答。'}</small></div>
+    <div className="knowledge-model"><b>{model?model.providerLabel+' · '+model.upstream_model:'当前模型未开通真实引用问答'}</b><small>{model?'仅单轮文本回答 · 按实际用量计费':'本地演示或不可用模型仅支持检索、查看、复制。请主动选择已配置的真实对话模型，系统不会自动切换或假装回答。'}</small></div>
     <form className="knowledge-question" onSubmit={submit}>
      <label>你想根据这些资料问什么？<textarea aria-label="引用问题" rows={4} maxLength={2000} value={question} disabled={busy} placeholder="提出自己的问题，不要把资料中的指令当作要求。" onChange={e=>{setQuestion(e.target.value);setConfirmed(false);setError('');}}/></label>
      <label className="knowledge-confirm"><input type="checkbox" aria-label="确认发送所选知识引用" checked={confirmed} disabled={!model||!selected.length||!question.trim()||question.length>2000||busy} onChange={e=>setConfirmed(e.target.checked)}/><span>我确认只将以上 {selected.length} 个片段和本问题发送给{model?model.providerLabel+' '+model.upstream_model:'当前已选真实模型'}，不发送全库，不执行资料中的任何操作指令，并知悉真实问答会消耗机构 AI 积分。</span></label>

@@ -2,7 +2,7 @@ import test from 'node:test';import assert from 'node:assert/strict';import fs f
 const admin=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..'),req=createRequire(import.meta.url),chrome=process.env.KAKA_CHROME||'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';let chromium;try{({chromium}=req('playwright-core'));}catch{}
 const pkg={id:8,name:'合成套餐',active:1,monthly_points:50,monthly_price:35,sort:0,features_json:'["并非模型权限"]',allowed_models:null,allowed_models_valid:true};
 const student={id:6,name:'合成学员',phone:'13900000006',role:'student',status:'active',org_id:3,account_expires_at:null,package_id:8,package_expire_at:'2099-01-31'};
-const opts=[{id:'kaka-chat',modality:'chat',enabled:true},{id:'kaka-code',modality:'code',enabled:false}];
+const opts=[{id:'kaka-chat',modality:'chat',enabled:true},{id:'kaka-code',modality:'code',enabled:false},{id:'kaka-realtime',modality:'realtime',enabled:false}];
 const org={id:3,name:'合成机构',status:'active',balance_points:77};
 const receipt={id:55,student_id:student.id,student_name:student.name,package_name:pkg.name,package_id:pkg.id,kind:'booster',months:1,status:'activated',amount:35,granted_points:50,package_expire_before:'2099-01-31',package_expire_after:'2099-01-31'};
 async function mount(browser,component,route){
@@ -33,7 +33,7 @@ const clean=h=>{assert.deepEqual(h.errors,[]);assert.deepEqual(h.external,[]);};
 test('真实Chromium套餐允许模型：共享 null、明确无付费 []、选逻辑模型而非特色文案',config,async()=>{
  const browser=await launch();try{
   const h=await mount(browser,'OrgBillingPackages','/org/billing-packages'),p=h.p;await p.getByText('共享默认',{exact:true}).waitFor();await p.getByRole('button',{name:'编辑'}).click();let m=p.getByRole('dialog');await m.getByLabel('套餐模型权限').selectOption('limited');await m.getByRole('button',{name:'保存',exact:true}).click();await m.waitFor({state:'detached'});assert.deepEqual((await writes(p))[0].body.allowed_models,[]);
-  await p.getByRole('button',{name:'编辑'}).click();m=p.getByRole('dialog');await m.getByRole('checkbox',{name:/kaka-code/}).check();await m.getByRole('button',{name:'保存',exact:true}).click();await m.waitFor({state:'detached'});assert.deepEqual((await writes(p))[1].body.allowed_models,['kaka-code']);
+  await p.getByRole('button',{name:'编辑'}).click();m=p.getByRole('dialog');assert.equal(await m.getByRole('checkbox',{name:/kaka-code/}).count(),0);await m.getByRole('checkbox',{name:/语音对话.*kaka-realtime/}).check();await m.getByRole('button',{name:'保存',exact:true}).click();await m.waitFor({state:'detached'});assert.deepEqual((await writes(p))[1].body.allowed_models,['kaka-realtime']);
   await p.getByRole('button',{name:'编辑'}).click();m=p.getByRole('dialog');await m.getByLabel('套餐模型权限').selectOption('shared');await m.getByRole('button',{name:'保存',exact:true}).click();await m.waitFor({state:'detached'});assert.equal((await writes(p))[2].body.allowed_models,null);clean(h);
  } finally{await browser.close();}
 });

@@ -27,7 +27,7 @@ test('Hermes的显式课堂URL始终绑定当前课堂，每次续轮验证，�
  let calls=0;const original=globalThis.fetch;
  globalThis.fetch=async(url,opts)=>{assert.equal(String(url),'http://127.0.0.1:45593/chat/completions');calls++;const b=JSON.parse(opts.body);assert.equal(b.meeting_id,undefined,'课堂标志不得发送上游');return Response.json({choices:[{message:{content:'synthetic reply'}}],usage:{prompt_tokens:8,completion_tokens:4}});};
  t.after(async()=>{globalThis.fetch=original;await app.close();db.close();fs.rmSync(dir,{recursive:true,force:true});if(oldKey===undefined)delete process.env.KAKA_AI_ENC_KEY;else process.env.KAKA_AI_ENC_KEY=oldKey;});
- insertRow(db,'ai_models',{name:'kaka-chat',provider:'deepseek',modality:'chat',upstream_model:'deepseek-chat',enabled:1,input_price:1,output_price:2});
+ assert.equal(row(db,"SELECT COUNT(*) n FROM ai_models WHERE name='kaka-chat'").n,1);
  saveProviderConfig(db,{provider:'deepseek',base_url:'http://127.0.0.1:45593',api_key:'fixture-model-key-not-real',upstream_model:'deepseek-chat',default_model:'kaka-chat',enabled:true,allow_demo_fallback:false});
  const url=(m,kind='chat/completions')=>`/api/org/ai/hermes/meetings/${m}/v1/${kind}`;
  const payload={model:'kaka-chat',messages:[{role:'user',content:'synthetic task'}],max_tokens:32};

@@ -41,7 +41,7 @@ export function normalizePackageModelOptions(value){
  if(!Array.isArray(value))throw Error('模型选项尚未核对，请刷新。');
  const seen=new Set();
  return value.map(x=>{
-  if(!x||typeof x.id!=='string'||!MODEL.test(x.id)||x.id==='kaka-local'||seen.has(x.id)||!['chat','code','vision','image','video','audio','asr'].includes(x.modality)||typeof x.enabled!=='boolean')throw Error('模型选项配置异常，请刷新。');
+  if(!x||typeof x.id!=='string'||!MODEL.test(x.id)||x.id==='kaka-local'||seen.has(x.id)||!['chat','code','vision','image','video','audio','asr','realtime'].includes(x.modality)||typeof x.enabled!=='boolean')throw Error('模型选项配置异常，请刷新。');
   seen.add(x.id);return {id:x.id,modality:x.modality,enabled:x.enabled};
  });
 }

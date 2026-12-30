@@ -79,14 +79,16 @@ function dated(db,select,base,where,params,column,period){
 function readAi(db,org,f){
  const where=['u.org_id=?'],p=[org];filtered(f,where,p,'u.user_id','c.id','u.model');
  return dated(db,`u.id usage_id,u.user_id,us.name user_name,us.role,c.id class_id,c.name class_name,u.model,u.modality,u.source,u.points,u.input_tokens,u.output_tokens,
- CASE WHEN u.modality='asr' AND length(u.detail)<=8192 THEN u.detail ELSE NULL END asr_detail,u.created_at record_time`,
+ CASE WHEN u.modality IN ('asr','realtime') AND length(u.detail)<=8192 THEN u.detail ELSE NULL END speech_detail,u.created_at record_time`,
   'FROM usage_records u LEFT JOIN users us ON us.id=u.user_id AND us.org_id=u.org_id LEFT JOIN meetings m ON m.id=u.meeting_id AND m.org_id=u.org_id LEFT JOIN classes c ON c.id=m.class_id AND c.org_id=m.org_id',where,p,'u.created_at',f.period);
 }
-function knownAsr(proofs,v){
- if(v.model!=='kaka-asr'||v.modality!=='asr'||v.source!=='openai-compatible-asr'||typeof v.asr_detail!=='string')return null;
- let d;try{d=JSON.parse(v.asr_detail);}catch{return null;}
+function speechSnapshot(proofs,v){
+ const asr=v.modality==='asr' && v.model==='kaka-asr' && v.source==='openai-compatible-asr';
+ const dialogue=v.modality==='realtime' && v.model==='kaka-realtime';
+ if(!(asr||dialogue)||typeof v.speech_detail!=='string')return null;
+ let d;try{d=JSON.parse(v.speech_detail);}catch{return null;}
  const sample=d?.sample_count,price=d?.price_per_minute;
- if(d?.mode!=='asr-transcription'||!Number.isSafeInteger(sample)||sample<16000||sample>960000||!Number.isSafeInteger(price)||price<1||price>1000000)return null;
+ if(d?.mode!==(asr?'asr-transcription':'voice-dialogue')||!Number.isSafeInteger(sample)||sample<16000||sample>960000||!Number.isSafeInteger(price)||price<1||price>1000000)return null;
  const receipt=proofs.get(v.usage_id);
  if(!receipt||receipt.user_id!==v.user_id||receipt.sample_count!==sample||receipt.points!==v.points||Math.max(1,Math.ceil(price*sample/960000))!==v.points)return null;
  return {sample,price};
@@ -95,23 +97,28 @@ function aiRows(db,org,raw){
  const rates=new Map(rows(db,'SELECT name,modality,input_price,output_price,price_per_call FROM ai_models').filter(r=>safeModel(r.name)).map(r=>[r.name,r]));
  const configuredAsr=row(db,'SELECT price_per_minute FROM asr_config LIMIT 1')?.price_per_minute;
  const asrPrice=Number.isSafeInteger(configuredAsr)&&configuredAsr>=1&&configuredAsr<=1000000?configuredAsr:null;
- const asrProofs=new Map(),ids=raw.filter(v=>v.modality==='asr'&&v.model==='kaka-asr').map(v=>v.usage_id);
- for(let i=0;i<ids.length;i+=500){
-  const subset=ids.slice(i,i+500);
-  for(const proof of rows(db,`SELECT usage_id,user_id,sample_count,points FROM asr_requests WHERE org_id=? AND status='succeeded' AND usage_id IN (${subset.map(()=>'?').join(',')})`,[org,...subset])){
-   if(asrProofs.has(proof.usage_id))asrProofs.set(proof.usage_id,null);else asrProofs.set(proof.usage_id,proof);
+ const proofs=new Map();
+ for(const [model,table] of [['kaka-asr','asr_requests'],['kaka-realtime','voice_dialogue_requests']]){
+  const ids=raw.filter(v=>v.model===model).map(v=>v.usage_id);
+  for(let i=0;i<ids.length;i+=500){
+   const subset=ids.slice(i,i+500);
+   for(const proof of rows(db,`SELECT usage_id,user_id,sample_count,points FROM ${table} WHERE org_id=? AND status='succeeded' AND usage_id IN (${subset.map(()=>'?').join(',')})`,[org,...subset])){
+    proofs.set(proof.usage_id,proofs.has(proof.usage_id)?null:proof);
+   }
   }
  }
  const result=raw.map(v=>{
-  const model=safeModel(v.model),modality=['chat','code','vision','image','video','audio','asr'].includes(v.modality)?v.modality:'unknown',tokensIn=nonnegative(v.input_tokens),tokensOut=nonnegative(v.output_tokens),points=nonnegative(v.points);
-  const configured=rates.get(model),snapshot=knownAsr(asrProofs,v);
+  const model=safeModel(v.model),modality=['chat','code','vision','image','video','audio','asr','podcast','realtime'].includes(v.modality)?v.modality:'unknown',tokensIn=nonnegative(v.input_tokens),tokensOut=nonnegative(v.output_tokens),points=nonnegative(v.points);
+  const configured=rates.get(model),snapshot=speechSnapshot(proofs,v);
   let estimate=null;
-  if(modality==='asr'&&snapshot&&asrPrice!==null&&asrPrice>0)estimate=Math.max(1,Math.ceil(asrPrice*snapshot.sample/960000));
-  if(modality!=='asr'){
+  if(modality==='asr'||modality==='realtime'){
+   const price=modality==='asr'?asrPrice:configured?.modality==='realtime'?configured.price_per_call:null;
+   if(snapshot&&Number.isSafeInteger(price)&&price>0&&price<=1000000)estimate=Math.max(1,Math.ceil(price*snapshot.sample/960000));
+  }else{
    const config=model==='kaka-local'&&modality==='chat'&&v.source==='demo'?{modality:'chat',input_price:1,output_price:2}:configured;
    if(config?.modality===modality&&['chat','code','vision'].includes(modality)&&tokensIn!==null&&tokensOut!==null&&(tokensIn>0||tokensOut>0)&&rate(config.input_price)!==null&&rate(config.output_price)!==null)
     estimate=Math.max(1,Math.ceil(tokensIn/1000*config.input_price+tokensOut/1000*config.output_price));
-   else if(config?.modality===modality&&['image','video','audio'].includes(modality)&&rate(config.price_per_call)!==null)estimate=Math.max(1,Math.ceil(config.price_per_call));
+   else if(config?.modality===(modality==='podcast'?'audio':modality)&&['image','video','audio','podcast'].includes(modality)&&rate(config.price_per_call)!==null)estimate=Math.max(1,Math.ceil(config.price_per_call));
   }
   if(estimate!==null&&!Number.isSafeInteger(estimate))estimate=null;
   return {usage_id:v.usage_id,user_id:safeId(v.user_id)?v.user_id:null,user_name:safeLabel(v.user_name),role:['student','teacher','org_admin'].includes(v.role)?v.role:null,

@@ -59,4 +59,4 @@ function assertAsrResult(reply,parsed,binding,source){
  return {text:d.text,model:'kaka-asr',provider:binding.provider,provider_label:binding.provider_label,provider_host:binding.provider_host,upstream_model:binding.upstream_model,
    request_id:d.request_id,usage:{duration_ms:d.usage.duration_ms,points:d.usage.points},balance_points:d.balance_points,meeting:source?{id:d.meeting.id,cap_per_student:d.meeting.cap_per_student}:null};
 }
-module.exports={ASR_PATH,ASR_MEETING_TEMPLATE,normalizeAsrBinding,validateAsrRequest,asrPoints,matchesAsrBinding,asrMeetingPath,assertAsrResult};
+module.exports={canonicalWav,providerHost,ASR_PATH,ASR_MEETING_TEMPLATE,normalizeAsrBinding,validateAsrRequest,asrPoints,matchesAsrBinding,asrMeetingPath,assertAsrResult};

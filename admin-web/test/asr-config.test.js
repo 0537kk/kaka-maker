@@ -10,10 +10,11 @@ test('ASR DTO placeholder is not live, whitelist and loopback gate reject unappr
  assert.notEqual(asrStatus({...filled,enabled:true,ready:false}).label,'已启用 · 配置就绪');
 });
 test('ASR config binding requires explicit confirmation and independent exact key/price; changed address cannot reuse old secret',()=>{
- let f={...initialAsrForm(blank),provider_label:'合法供应商',base_url:'https://api.openai.com/v1',upstream_model:'real-model',price_per_minute:'9',api_key:'fake-key-1234',enabled:false};
+ let f={...initialAsrForm(blank),provider_label:'合法供应商',base_url:'https://api.openai.com/v1',upstream_model:'real-model',api_key:'fake-key-1234',enabled:false};
  assert.throws(()=>buildAsrConfig(blank,f),/确认/);f.confirmCompatible=true;
- assert.deepEqual(buildAsrConfig(blank,f),{revision:1,enabled:false,provider_label:'合法供应商',base_url:'https://api.openai.com/v1',upstream_model:'real-model',price_per_minute:9,api_key:'fake-key-1234',confirm_asr_compatible:true});
- assert.throws(()=>buildAsrConfig(blank,{...f,price_per_minute:'1.2'}),/整数/);
+ assert.deepEqual(buildAsrConfig(blank,f),{revision:1,enabled:false,provider_label:'合法供应商',base_url:'https://api.openai.com/v1',upstream_model:'real-model',api_key:'fake-key-1234',confirm_asr_compatible:true});
+ assert.throws(()=>buildAsrConfig(blank,{...f,enabled:true}),/积分计费/);
+ assert.equal(Object.hasOwn(buildAsrConfig(blank,{...f,price_per_minute:'12'}),'price_per_minute'),false);
  const old={...filled,enabled:true,ready:true};let changed=changeAsrField(initialAsrForm(old),'base_url','https://speech.fixture.invalid/v1');assert.equal(changed.enabled,false);assert.equal(changed.confirmCompatible,false);assert.equal(changed.api_key,'');
  assert.throws(()=>buildAsrConfig(old,{...changed,confirmCompatible:true}),/重新填写/);
  assert.equal(buildAsrConfig(filled,{...initialAsrForm(filled),enabled:true}).enabled,true);assert.equal(Object.hasOwn(buildAsrConfig(filled,initialAsrForm(filled)),'api_key'),false);

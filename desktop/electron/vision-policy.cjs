@@ -1,7 +1,7 @@
 // Vision is an independent explicitly confirmed call, never a Hermes model.
 // This main-process boundary accepts only one sanitized bounded PNG and an
 // exact server binding fingerprint. It never reads a renderer-supplied path.
-const {validUpstreamModelId}=require('./named-model.cjs');
+const {isCustomProvider,validUpstreamModelId}=require('./named-model.cjs');
 const VISION_PATH='/api/org/ai/vision-analyze';
 const VISION_MEETING_PATH=VISION_PATH+'/meetings/:meetingId';
 const MAX_BYTES=5*1024*1024,MAX_EDGE=2048;
@@ -9,10 +9,10 @@ const PROVIDER_LABELS={doubao:'豆包',deepseek:'DeepSeek'};
 const err=(message,code='invalid_vision_input',status=400)=>Object.assign(new Error(message),{code,status});
 const clean=(v,max)=>typeof v==='string'?v.replace(/[\u0000-\u001f\u007f]/g,' ').trim().slice(0,max):'';
 function normalizeVisionBinding(v){
-  if(!v||v.id!=='kaka-vision'||v.modality!=='vision'||v.demo!==false||!Object.hasOwn(PROVIDER_LABELS,v.provider)||
+  if(!v||!['kaka-chat','kaka-vision'].includes(v.id)||v.modality!=='vision'||v.demo!==false||!(Object.hasOwn(PROVIDER_LABELS,v.provider)||isCustomProvider(v.provider))||
     !validUpstreamModelId(v.upstream_model)||v.analyze_path!==VISION_PATH||v.meeting_analyze_path!==VISION_MEETING_PATH||
     typeof v.binding_version!=='string'||!/^[a-f0-9]{64}$/.test(v.binding_version))return null;
-  return {id:'kaka-vision',modality:'vision',demo:false,provider:v.provider,provider_label:PROVIDER_LABELS[v.provider],upstream_model:v.upstream_model,analyze_path:VISION_PATH,meeting_analyze_path:VISION_MEETING_PATH,binding_version:v.binding_version,label:clean(v.label,120)||'图片理解',description:clean(v.description,200)};
+  return {id:v.id,modality:'vision',demo:false,provider:v.provider,provider_label:PROVIDER_LABELS[v.provider]||v.provider,upstream_model:v.upstream_model,analyze_path:VISION_PATH,meeting_analyze_path:VISION_MEETING_PATH,binding_version:v.binding_version,label:clean(v.label,120)||'图片理解',description:clean(v.description,200)};
 }
 function checkPng(buf){
   if(buf.length<45||buf.length>MAX_BYTES||!buf.subarray(0,8).equals(Buffer.from('89504e470d0a1a0a','hex')))throw err('请选择本地重编码后的 PNG 图片。','invalid_image');
@@ -40,7 +40,7 @@ function validateVisionPayload(body){
   const keys=['confirmed','question','image_data_uri','expected_provider','expected_upstream_model','expected_binding_version','meeting_id','review_id'];
   if(Object.keys(body).some(k=>!keys.includes(k)))throw err('图片理解请求不能包含文件路径、链接或额外字段。');
   if(typeof body.question!=='string'||!body.question.trim()||body.question.length>2000)throw err('问题应为 1–2000 字。','invalid_question');
-  if(!Object.hasOwn(PROVIDER_LABELS,body.expected_provider)||!validUpstreamModelId(body.expected_upstream_model)||typeof body.expected_binding_version!=='string'||!/^[a-f0-9]{64}$/.test(body.expected_binding_version))throw err('缺少需明确确认的视觉模型绑定。','vision_model_changed',409);
+  if(!(Object.hasOwn(PROVIDER_LABELS,body.expected_provider)||isCustomProvider(body.expected_provider))||!validUpstreamModelId(body.expected_upstream_model)||typeof body.expected_binding_version!=='string'||!/^[a-f0-9]{64}$/.test(body.expected_binding_version))throw err('缺少需明确确认的视觉模型绑定。','vision_model_changed',409);
   const prefix='data:image/png;base64,',encoded=body.image_data_uri;
   if(typeof encoded!=='string'||!encoded.startsWith(prefix)||encoded.length>prefix.length+Math.ceil(MAX_BYTES/3)*4)throw err('请提供不超过 5 MiB 的 PNG 图片。','invalid_image');
   const base64=encoded.slice(prefix.length);

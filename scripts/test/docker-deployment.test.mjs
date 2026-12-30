@@ -52,7 +52,7 @@ test('production bootstrap explicitly confirms a fresh private volume; existing 
  const database=new DatabaseSync(db,{readOnly:true});try{
  const row=database.prepare("SELECT role,org_id,account_expires_at,must_change_password FROM users").all();
  assert.equal(row.length,1);assert.equal(row[0].role,'platform_admin');assert.equal(row[0].org_id,null);assert.equal(row[0].account_expires_at,null);assert.equal(row[0].must_change_password,1);
- assert.equal(database.prepare('PRAGMA user_version').get().user_version,32);
+ assert.equal(database.prepare('PRAGMA user_version').get().user_version,33);
  }finally{database.close()}
  const before=crypto.createHash('sha256').update(fs.readFileSync(db)).digest('hex');
  assert.notEqual(run({KAKA_DOCKER_BOOTSTRAP_CONFIRM:'I_CONFIRM_NEW_EMPTY_DATABASE'}).status,0);

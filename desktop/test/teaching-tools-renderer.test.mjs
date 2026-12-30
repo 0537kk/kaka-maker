@@ -46,7 +46,7 @@ test('真实 Workspace DOM：真实授权目录和目标，用户点击才call�
    const wait=kind=>page.waitForFunction(kind=>window.pending.some(x=>x.kind===kind),kind);
    const resolve=async(kind,data)=>{await wait(kind);return page.evaluate(({kind,data})=>{const i=window.pending.findIndex(x=>x.kind===kind),rec=window.pending.splice(i,1)[0];rec.resolve(data);return rec.args;},{kind,data});};
    const numCalls=()=>page.evaluate(()=>window.calls.filter(x=>x.kind==='call').length);
-   await draft.waitFor();await draft.fill('原有草稿');await open.click();await drawer.waitFor();await wait('catalog');
+   await draft.waitFor();await draft.fill('原有草稿');await page.getByRole('button',{name:'添加附件与工具'}).click();await open.click();await drawer.waitFor();await wait('catalog');
    assert.equal(await numCalls(),0);assert.ok(await drawer.getByText('正在读取实时授权目录…',{exact:true}).isVisible());
    const firstCatalog=await resolve('catalog',{ok:true,data:cat});assert.equal(firstCatalog.projectId,'p-personal');assert.equal(firstCatalog.expectedEpoch,4);
    await drawer.getByRole('button',{name:'选择工具 课程资料 / 课时概要',exact:true}).click();
@@ -73,7 +73,7 @@ test('真实 Workspace DOM：真实授权目录和目标，用户点击才call�
    await drawer.waitFor({state:'detached'});assert.equal(await draft.inputValue(),'原有草稿\n\n'+template);assert.equal(await page.evaluate(()=>window.hermes.length),0);assert.equal(await numCalls(),callCount);
    // A bound project has no arbitrary lesson/meeting selector. Main receives
    // only the fixed tool identity and injects the authoritative source.
-   await page.evaluate(()=>window.openFixtureProject('p-class'));await page.waitForFunction(()=>document.querySelector('.km-doc-name')?.textContent==='课堂作品');await open.click();await resolve('catalog',{ok:true,data:cat});
+   await page.evaluate(()=>window.openFixtureProject('p-class'));await page.waitForFunction(()=>document.querySelector('.km-doc-name')?.textContent==='课堂作品');await page.getByRole('button',{name:'添加附件与工具'}).click();await open.click();await resolve('catalog',{ok:true,data:cat});
    await drawer.getByRole('button',{name:'选择工具 课程资料 / 课时概要',exact:true}).click();
    assert.equal(await drawer.getByLabel('选择课时').count(),0);assert.ok(await drawer.getByText(/已固定到本课堂/).isVisible());
    await readLesson.click();const boundCall=await resolve('call',{ok:true,data:overview});assert.deepEqual(boundCall.args,{});assert.equal(boundCall.projectId,'p-class');

@@ -6,6 +6,7 @@ import { HttpError, registerCrud, boolInt } from '../crud.js';
 import {retireAuthTickets} from '../auth-mfa.js';
 import { publicProviderConfig, saveProviderConfig, saveModelBinding, testProviderConnection, discoverProviderModels, ensureProvider, validateCodePrice } from '../ai-provider.js';
 
+import {registerCapabilities} from '../ai-capabilities.js';
 import {acceptanceSnapshot,acceptancePlan} from '../ai-acceptance.js';
 import {publicAsrConfig,saveAsrConfig} from '../asr-service.js';
 import {publicSmsStatus} from '../sms-service.js';
@@ -19,6 +20,7 @@ import { ratePolicy,effectiveRatePolicy,presentRateRule,validateRateRule,validat
 export default async function adminRoutes(app, { db }) {
   const admin = guard(db, ['platform_admin'], 'platform.manage');
   ensureProvider(db);
+  registerCapabilities(app,db);
   const passwordHash = (supplied) => {
     const password = supplied;
     if (!validNewPassword(password)) throw new HttpError(400, '请设置符合安全要求的密码', 'weak_password');
@@ -257,9 +259,14 @@ export default async function adminRoutes(app, { db }) {
     filters: ['modality', 'enabled', 'provider'], searchFields: ['name', 'provider'], order: 'id ASC',
     hooks: {
       beforeCreate(data){
+        if(['kaka-podcast','kaka-realtime'].includes(data.name)||data.modality==='realtime')throw new HttpError(400,'请使用固定能力管理入口','reserved_model');
         if(['kaka-code','kaka-vision','kaka-asr'].includes(data.name)||data.modality==='asr')throw new HttpError(400,'独立模型槽由系统管理，请使用独立配置入口','reserved_model');
       },
       beforeUpdate(data,req,existing){
+        if(['kaka-chat','kaka-image','kaka-video','kaka-voice'].includes(existing.name) &&
+           (data.name!==undefined && data.name!==existing.name || data.modality!==undefined && data.modality!==existing.modality))
+          throw new HttpError(400,'固定能力名称与类型不能更改','reserved_model');
+        if(['kaka-podcast','kaka-realtime'].includes(existing.name)||['kaka-podcast','kaka-realtime'].includes(data.name)||data.modality==='realtime')throw new HttpError(400,'请使用固定能力管理入口','reserved_model');
         if(existing.name==='kaka-asr'||data.name==='kaka-asr'||data.modality==='asr')throw new HttpError(400,'ASR 独立模型由专用入口管理','reserved_model');
         if(!['kaka-code','kaka-vision'].includes(existing.name)){
           if(['kaka-code','kaka-vision','kaka-asr'].includes(data.name)||data.modality==='asr')throw new HttpError(400,'独立模型槽名称不可占用','reserved_model');
@@ -274,7 +281,7 @@ export default async function adminRoutes(app, { db }) {
         if(data.price_per_call!==undefined&&Number(data.price_per_call)!==0)throw new HttpError(400,'编程创作槽按Token积分价格计费','invalid_price');
         for(const field of ['input_price','output_price'])if(data[field]!==undefined)validateCodePrice(data[field]);
       },
-      beforeDelete(existing){if(['kaka-code','kaka-vision'].includes(existing.name))throw new HttpError(409,'独立模型槽不能删除，可在配置入口停用','reserved_model');},
+      beforeDelete(existing){if(['kaka-chat','kaka-image','kaka-video','kaka-voice','kaka-podcast','kaka-realtime','kaka-code','kaka-vision'].includes(existing.name))throw new HttpError(409,'独立模型槽不能删除，可在配置入口停用','reserved_model');},
       afterUpdate(updated,req) {
         if (updated.is_default) run(db, "UPDATE ai_models SET is_default = 0 WHERE id <> ? AND modality = ?", [updated.id, updated.modality]);
         auditAction(db,req,{action:'ai.model.update',target_type:'model',target_id:updated.id,detail:{enabled:Boolean(updated.enabled),is_default:Boolean(updated.is_default)}});
@@ -305,7 +312,7 @@ export default async function adminRoutes(app, { db }) {
   // 输入 Key 自动获取模型：只返回目录与建议映射，不落库、不记 Key。
   app.post('/api/admin/ai-provider/discover', { preHandler: admin }, async (req) => ({ data: await discoverProviderModels(db, req.body || {}) }));
   // 每个模型行直接保存真实供应商/上游模型；识别出的 Key 加密保存，空 Key 沿用同供应商已存凭据。
-  app.put('/api/admin/ai-models/:id/integration', { preHandler: admin }, async (req) => {if(row(db,'SELECT name FROM ai_models WHERE id=?',[req.params.id])?.name==='kaka-asr')throw new HttpError(400,'ASR 独立模型由专用入口管理','reserved_model');const data=saveModelBinding(db,{...(req.body||{}),id:req.params.id}); auditAction(db,req,{action:'ai.model.update',target_type:'model',target_id:req.params.id}); return {data};});
+  app.put('/api/admin/ai-models/:id/integration', { preHandler: admin }, async (req) => {if(['kaka-asr','kaka-podcast','kaka-realtime'].includes(row(db,'SELECT name FROM ai_models WHERE id=?',[req.params.id])?.name))throw new HttpError(400,'请使用固定能力管理入口','reserved_model');const data=saveModelBinding(db,{...(req.body||{}),id:req.params.id}); auditAction(db,req,{action:'ai.model.update',target_type:'model',target_id:req.params.id}); return {data};});
 
   // ---------- 平台设置（计费系数 / 短信 / 支付模式等） ----------
   app.get('/api/admin/settings', { preHandler: admin }, async () => {

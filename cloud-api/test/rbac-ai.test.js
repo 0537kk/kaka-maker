@@ -61,7 +61,7 @@ test('AI权限：停用模型、所属任务、课堂限额、非授权拒绝无
     assert.equal(row(db,'SELECT meeting_id FROM usage_records WHERE user_id=? ORDER BY id DESC',[student.id]).meeting_id,meeting);
     await request(student,'POST','/api/org/ai/chat',{messages,model:'kaka-local'},429);
     assert.equal(balance(),b-1); assert.equal(calls,0);
-    insertRow(db,'ai_models',{name:'kaka-chat',provider:'deepseek',modality:'chat',upstream_model:'deepseek-chat',enabled:1,input_price:1,output_price:2});
+    assert.equal(row(db,"SELECT COUNT(*) n FROM ai_models WHERE name='kaka-chat'").n,1);
     saveProviderConfig(db,{provider:'deepseek',base_url:'http://127.0.0.1:45678',api_key:'sk-rbac-fake-key-never-real-1234',upstream_model:'deepseek-chat',default_model:'kaka-chat',enabled:true,allow_demo_fallback:false});
     await request(student,'POST','/api/org/ai/hermes/v1/chat/completions',{messages,model:'kaka-chat'},429);
     const scope={meeting_id:meeting,class_id:cls};

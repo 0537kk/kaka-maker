@@ -2,12 +2,12 @@
 // document text from the renderer, never composes a Hermes instruction and
 // never invokes tools for knowledge answers.
 const crypto=require('node:crypto');
-const {validUpstreamModelId}=require('./named-model.cjs');
+const {isCustomProvider,validUpstreamModelId}=require('./named-model.cjs');
 const ROOT='/api/org/knowledge';
 const ANSWER_PATH=ROOT+'/answer';
 const MEETING_TEMPLATE=ANSWER_PATH+'/meetings/:meetingId';
 const PROVIDER_LABELS={deepseek:'DeepSeek',doubao:'豆包'};
-const SLOTS=new Set(['kaka-chat','kaka-code']);
+const SLOTS=new Set(['kaka-chat']);
 const HASH=/^[a-f0-9]{64}$/;
 const REF_KEYS=['kb_id','doc_id','start','end','content_hash','excerpt_hash'];
 const positive=v=>Number.isSafeInteger(v)&&v>0;
@@ -27,14 +27,14 @@ function normalizeRefs(refs){
   return out;
 }
 function normalizePin(p){
-  if(!p||typeof p!=='object'||!SLOTS.has(p.id)||!Object.hasOwn(PROVIDER_LABELS,p.provider)||!validUpstreamModelId(p.upstream_model)||!hash(p.binding_version))return null;
+  if(!p||typeof p!=='object'||!SLOTS.has(p.id)||!(Object.hasOwn(PROVIDER_LABELS,p.provider)||isCustomProvider(p.provider))||!validUpstreamModelId(p.upstream_model)||!hash(p.binding_version))return null;
   return {id:p.id,provider:p.provider,upstream_model:p.upstream_model,binding_version:p.binding_version};
 }
 function normalizeKnowledgeModels(raw){
   const rows=Array.isArray(raw?.knowledge_models)?raw.knowledge_models:[];
   const out=[];
   for(const r of rows){const p=normalizePin(r);if(!p||r.answer_path!==ANSWER_PATH||r.meeting_answer_path!==MEETING_TEMPLATE||out.some(x=>x.id===p.id))continue;
-    out.push({...p,provider_label:PROVIDER_LABELS[p.provider],answer_path:ANSWER_PATH,meeting_answer_path:MEETING_TEMPLATE});
+    out.push({...p,provider_label:PROVIDER_LABELS[p.provider]||p.provider,answer_path:ANSWER_PATH,meeting_answer_path:MEETING_TEMPLATE});
   }
   return out;
 }
@@ -45,7 +45,7 @@ function validateKnowledgeSend({instruction,refs,confirmed,confirmedModel}={}){
   if(confirmed!==true)throw problem('请确认仅发送已选择的知识片段给当前真实模型。','knowledge_confirmation_required');
   if(typeof instruction!=='string'||!instruction.trim()||instruction.length>2000)throw problem('引用问答的问题应为 1–2000 字。','invalid_question');
   const pin=normalizePin(confirmedModel);
-  if(!pin)throw problem('请选择已配置的真实聊天或编程模型并明确确认引用。','knowledge_model_required',409);
+  if(!pin)throw problem('请选择已配置的真实对话模型并明确确认引用。','knowledge_model_required',409);
   return {question:instruction.trim(),refs:normalizeRefs(refs),pin};
 }
 function assertResolvedReferences(reply,refs){
@@ -69,7 +69,7 @@ function assertKnowledgeAnswer(reply,refs,pin){
   // commands, links, arbitrary action fields or model history are returned.
   const tokens=v=>nonnegative(v)?v:null;
   const references=a.references.map(s=>({...readRef(s.ref),ref:readRef(s.ref),kb_name:typeof s.kb_name==='string'?s.kb_name.slice(0,300):'',doc_title:typeof s.doc_title==='string'?s.doc_title.slice(0,300):'',excerpt:s.excerpt}));
-  return {text:a.text.slice(0,40000),truncated:a.text.length>40000,model:pin.id,provider:pin.provider,provider_label:PROVIDER_LABELS[pin.provider],upstream_model:pin.upstream_model,references,usage:{points:a.usage.points,input_tokens:tokens(a.usage.input_tokens),output_tokens:tokens(a.usage.output_tokens)}};
+  return {text:a.text.slice(0,40000),truncated:a.text.length>40000,model:pin.id,provider:pin.provider,provider_label:PROVIDER_LABELS[pin.provider]||pin.provider,upstream_model:pin.upstream_model,references,usage:{points:a.usage.points,input_tokens:tokens(a.usage.input_tokens),output_tokens:tokens(a.usage.output_tokens)}};
 }
 function knowledgeAnswerPath(meetingId=null){if(meetingId===null)return ANSWER_PATH;if(!positive(meetingId))throw problem('课堂编号不正确。','invalid_meeting');return ANSWER_PATH+'/meetings/'+meetingId;}
 module.exports={ROOT,ANSWER_PATH,normalizeKnowledgeModels,validateKnowledgeSend,assertResolvedReferences,assertKnowledgeAnswer,samePin,knowledgeAnswerPath};

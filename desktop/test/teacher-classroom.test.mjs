@@ -1,5 +1,6 @@
 
 import test from 'node:test';
+import {fileURLToPath} from 'node:url';
 import assert from 'node:assert/strict';
 import {classroomAccess,activeClasses,publishedCourses,publishedLessons,buildStartPayload,buildCapPayload,normalizeAttendance,openClassroom,lessonSelection,loadPublishedCourses} from '../src/pages/teacher-classroom.mjs';
 const session={user:{id:8,role:'teacher',status:'active',org_id:10},org:{id:10,status:'active'},capabilities:['class.read','course.read','meeting.read','meeting.manage']};
@@ -63,7 +64,7 @@ test('独立课堂组件可构建和渲染，教师有开课表单而学生不�
  const {runInNewContext}=await import('node:vm');
  const require=createRequire(import.meta.url);
  const React=require('react'),{renderToStaticMarkup}=require('react-dom/server');
- const {outputFiles}=await build({entryPoints:[new URL('../src/pages/TeacherClassroom.jsx',import.meta.url).pathname],bundle:true,format:'cjs',platform:'node',write:false,loader:{'.css':'empty'},external:['react','react-dom']});
+ const {outputFiles}=await build({entryPoints:[fileURLToPath(new URL('../src/pages/TeacherClassroom.jsx',import.meta.url))],bundle:true,format:'cjs',platform:'node',write:false,loader:{'.css':'empty'},external:['react','react-dom']});
  const holder={exports:{}};
  runInNewContext(outputFiles[0].text,{module:holder,exports:holder.exports,require,console});
  const TeacherClassroom=holder.exports.default;

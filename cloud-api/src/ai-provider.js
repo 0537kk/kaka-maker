@@ -6,6 +6,7 @@
 // - 桌面端不拿供应商 Key：Hermes 请求经登录令牌保护的本机云端代理。
 // - 模型发现使用“当前输入或同地址已保存的 Key”，不写入供应商配置或日志。
 import crypto from 'node:crypto';
+import {customProvider,approvedConnection} from './ai-connection-policy.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DATA_DIR, rows, row, run, now, insertRow, parseJson, addPoints, tx } from './db.js';
@@ -79,7 +80,7 @@ export function ensureProvider(db,{createCode=true}={}) {
 function selectedProviderId(db) {
   ensureProvider(db);
   const picked = parseJson(row(db, "SELECT value_json FROM platform_settings WHERE key = 'ai.provider'")?.value_json, null);
-  if (isValidProvider(picked)) return picked;
+  if (isValidProvider(picked) || customProvider(picked) && row(db,'SELECT 1 FROM ai_providers WHERE provider=?',[picked])) return picked;
   const legacyMode = parseJson(row(db, "SELECT value_json FROM platform_settings WHERE key = 'ai.mode'")?.value_json, null);
   return isValidProvider(legacyMode) ? legacyMode : DEEPSEEK;
 }
@@ -146,11 +147,17 @@ function safeKeyHint(last4) { return last4 ? `••••••••${last4}` 
 /** 服务端内部状态，含解密后的 API Key；绝不能直接序列化给客户端。 */
 export function getProviderState(db, provider = selectedProviderId(db)) {
   ensureProvider(db);
-  if (!isValidProvider(provider)) throw new HttpError(400, '不支持的模型供应商', 'invalid_provider');
+  if (!isValidProvider(provider)&&!customProvider(provider)) throw new HttpError(400, '不支持的模型供应商', 'invalid_provider');
   const p = row(db, 'SELECT * FROM ai_providers WHERE provider = ?', [provider]);
+  if (!p) throw new HttpError(400, '请先添加供应商连接', 'invalid_provider');
+  const protocol=p.protocol || (provider===DOUBAO?'ark':'openai');
   let apiKey = null; let keyError = null;
+  if (customProvider(provider)) {
+    try { approvedConnection(normalizeBaseUrl(p.base_url),provider); }
+    catch { return {...p,protocol,label:p.label,apiKey:null,keyError:'供应商地址不在允许名单中'}; }
+  }
   if (p.api_key_enc) { try { apiKey = decryptSecret(p.api_key_enc); } catch (e) { keyError = e.message || '无法解密 API Key'; } }
-  return { ...p, apiKey, keyError, label: providerLabel(provider) };
+  return { ...p, protocol, apiKey, keyError, label: p.label || providerLabel(provider) };
 }
 
 function mappingForProvider(p) {
@@ -190,14 +197,15 @@ function publicProfile(db, p) {
     ...(upstreamModel ? [upstreamModel] : []), ...models.map(m => m.name), ...strings, ...catalog.map(m => m.id),
   ])].filter(isValidCatalogModelId);
   return {
-    provider: p.provider, label: p.label, configured: hasUsableKey, enabled: Boolean(p.enabled), active,
+    provider: p.provider, label: p.label, configured: hasUsableKey,
+    related_models: rows(db,"SELECT name FROM ai_models WHERE provider=? AND (enabled=1 OR COALESCE(upstream_model,'')<>'') ORDER BY id",[p.provider]).map(m=>m.name), enabled: Boolean(p.enabled), active,
     key_configured: hasUsableKey, key_hint: safeKeyHint(p.key_last4), key_error: p.keyError ? '已保存的 API Key 无法解密，请重新填写' : null,
     base_url: p.base_url || def.baseUrl, default_model: p.default_model || DEFAULT_MODEL, upstream_model: upstreamModel,
     allow_demo_fallback: Boolean(p.allow_demo_fallback), last_test_status: p.last_test_status || 'untested', last_test_message: p.last_test_message || null,
     last_tested_at: p.last_tested_at || null, updated_at: p.updated_at || null,
     models: models.map(m => ({ id: m.id, name: m.name, label: m.name, enabled: Boolean(m.enabled), is_default: Boolean(m.is_default), input_price: m.input_price, output_price: m.output_price, currency: m.currency })),
     available_models: available, model_catalog: catalog, model_mapping: mapping,
-    mode: active ? p.provider : 'demo', secret_storage: 'AES-256-GCM（服务端加密）', protocol: 'OpenAI Chat Completions 兼容',
+    mode: active ? p.provider : 'demo', secret_storage: 'AES-256-GCM（服务端加密）', protocol: p.protocol,
   };
 }
 
@@ -205,9 +213,10 @@ function publicProfile(db, p) {
 export function publicProviderConfig(db) {
   ensureProvider(db);
   const selected = selectedProviderId(db);
-  const providers = PROVIDER_IDS.map(id => publicProfile(db, getProviderState(db, id)));
+  const ids = [...PROVIDER_IDS,...rows(db,"SELECT provider FROM ai_providers WHERE provider LIKE 'custom-%' ORDER BY provider").map(p=>p.provider).filter(customProvider)];
+  const providers = ids.map(id => publicProfile(db, getProviderState(db, id)));
   const current = providers.find(p => p.provider === selected) || providers[0];
-  return { ...current, selected_provider: selected, providers, provider_options: PROVIDER_IDS.map(id => ({ value: id, label: providerLabel(id) })), independent_models:publicIndependentModels(db) };
+  return { ...current, selected_provider: selected, providers, provider_options: providers.map(p => ({ value: p.provider, label: p.label })), independent_models:publicIndependentModels(db) };
 }
 
 /** 保存一个供应商的配置，并把它设为当前选择；四个模型槽同步 provider/base_url 与各自映射。 */
@@ -407,7 +416,13 @@ function independentRuntime(db,name,kind){
 export function getNamedRuntime(db,name){
   return name===CODE_SLOT?independentRuntime(db,name,'code'):{active:false,reason:'unknown_model'};
 }
-export function getVisionRuntime(db){return independentRuntime(db,VISION_SLOT,'vision');}
+export function getVisionRuntime(db){
+  // Legacy accounts can still use their old binding until the administrator
+  // explicitly configures the image-input policy of the chat capability.
+  const opts=parseJson(row(db,"SELECT options_json FROM ai_models WHERE name='kaka-chat'")?.options_json,{});
+  if(!Object.hasOwn(opts,'vision'))return independentRuntime(db,VISION_SLOT,'vision');
+  return opts.vision===true?getKnowledgeAnswerRuntime(db,DEFAULT_MODEL):{active:false};
+}
 /** RAG answers are one-shot and only use the explicitly available real chat/code slots. */
 export function getKnowledgeAnswerRuntime(db,slot){
   if(slot===CODE_SLOT)return getNamedRuntime(db,slot);
@@ -416,7 +431,7 @@ export function getKnowledgeAnswerRuntime(db,slot){
   if(!rt.active)return {active:false};
   const m=rt.models.find(x=>x.name===slot);
   if(!m||m.modality!=='chat'||!validCodePrices(m))return {active:false};
-  const p=getProviderState(db,rt.provider),actual=m.upstream_model||p.upstream_model||providerDefaults(rt.provider).defaultUpstream;
+  const p=getProviderState(db,rt.provider),actual=m.upstream_model||p.upstream_model||providerDefaults(rt.provider)?.defaultUpstream;
   if(!isValidCatalogModelId(actual))return {active:false};
   const baseUrl=normalizeBaseUrl(rt.baseUrl);
   const bindingVersion=crypto.createHash('sha256').update(JSON.stringify([m.id,m.name,p.provider,baseUrl,p.api_key_enc,actual,m.input_price,m.output_price])).digest('hex');
@@ -432,7 +447,7 @@ function knowledgeModelsForClient(db){
 
 function visionModelForClient(db){
   const rt=getVisionRuntime(db);if(!rt.active)return null;
-  return {id:VISION_SLOT,modality:'vision',label:`kaka-vision · ${rt.label} · ${rt.upstreamModel}`,provider:rt.provider,provider_label:rt.label,upstream_model:rt.upstreamModel,demo:false,binding_version:rt.bindingVersion,
+  return {id:rt.modelRow.name,modality:'vision',label:`${rt.modelRow.name} · ${rt.label} · ${rt.upstreamModel}`,provider:rt.provider,provider_label:rt.label,upstream_model:rt.upstreamModel,demo:false,binding_version:rt.bindingVersion,
     analyze_path:'/api/org/ai/vision-analyze',meeting_analyze_path:'/api/org/ai/vision-analyze/meetings/:meetingId',description:'图像理解入口 · 真实图像输入/文本输出兼容模型 · 仅提交明确确认的图片'};
 }
 function namedCodeModels(db){
@@ -511,9 +526,9 @@ function saveIndependentBinding(db,target,body){
 export function getMediaRuntime(db, modelRow) {
   ensureProvider(db);
   if (!modelRow || !['image', 'video', 'audio'].includes(modelRow.modality)) throw new HttpError(503, '平台未配置真实媒体模型', 'model_not_configured');
-  if (!isValidProvider(modelRow.provider) || !modelRow.enabled || !modelRow.upstream_model) throw new HttpError(503, `${modelRow.name} 尚未绑定可用的真实模型，请平台管理员在模型行配置 API Key 并识别模型`, 'model_not_configured');
+  if ((!isValidProvider(modelRow.provider) && !customProvider(modelRow.provider)) || !modelRow.enabled || !modelRow.upstream_model) throw new HttpError(503, `${modelRow.name} 尚未绑定可用模型，请平台管理员检查供应商连接和模型 ID`, 'model_not_configured');
   const p = getProviderState(db, modelRow.provider); const def = providerDefaults(modelRow.provider);
-  if (p.provider === DEEPSEEK) throw new HttpError(503, 'DeepSeek 未提供此类型真实生成通道，请为这一行选择豆包', 'model_not_configured');
+  if (p.protocol !== 'ark') throw new HttpError(503, '此媒体生成功能需要方舟兼容连接', 'model_not_configured');
   if (!p.enabled || !p.apiKey || p.keyError) throw new HttpError(503, `${p.label} 凭据尚未就绪，请平台管理员检查 ${modelRow.name} 所在供应商的 API Key`, 'provider_not_configured');
   return { provider: p.provider, label: p.label, apiKey: p.apiKey, baseUrl: normalizeBaseUrl(p.base_url || def.baseUrl), upstreamModel: modelRow.upstream_model, modelRow };
 }
@@ -543,7 +558,7 @@ function cleanError(error, secret, provider) {
 }
 
 async function fetchModels(baseUrl, apiKey, provider) {
-  const res = await fetch(upstreamUrl(baseUrl, '/models'), { headers: { Authorization: `Bearer ${apiKey}`, Accept: 'application/json' }, signal: AbortSignal.timeout(15000) });
+  const res = await fetch(upstreamUrl(baseUrl, '/models'), { redirect:'error', headers: { Authorization: `Bearer ${apiKey}`, Accept: 'application/json' }, signal: AbortSignal.timeout(15000) });
   const text = await res.text();
   if (!res.ok) throw new Error(upstreamErrorMessage(res.status, text, apiKey, provider));
   let json; try { json = JSON.parse(text); } catch { throw new Error(`${providerLabel(provider)} 返回的模型列表不是合法 JSON`); }
@@ -555,9 +570,9 @@ async function fetchModels(baseUrl, apiKey, provider) {
 export async function discoverProviderModels(db, body = {}) {
   ensureProvider(db);
   const targetId = body.provider !== undefined ? String(body.provider).trim() : selectedProviderId(db);
-  if (!isValidProvider(targetId)) throw new HttpError(400, '不支持的模型供应商，请选择 DeepSeek 或豆包', 'invalid_provider');
   const p = getProviderState(db, targetId); const def = providerDefaults(targetId);
   const baseUrl = body.base_url !== undefined && String(body.base_url).trim() !== '' ? normalizeBaseUrl(body.base_url) : normalizeBaseUrl(p.base_url || def.baseUrl);
+  if(customProvider(targetId))approvedConnection(baseUrl,targetId);
   let apiKey; let keySource = 'request';
   if (body.api_key !== undefined && body.api_key !== null && String(body.api_key).trim() !== '') apiKey = validateApiKey(body.api_key);
   else {
@@ -577,7 +592,7 @@ export async function discoverProviderModels(db, body = {}) {
 /** 管理端连通性测试：使用已保存配置 GET {base_url}/models，并更新该供应商的模型目录和测试状态。 */
 export async function testProviderConnection(db, provider = selectedProviderId(db)) {
   ensureProvider(db);
-  if (!isValidProvider(provider)) throw new HttpError(400, '不支持的模型供应商', 'invalid_provider');
+  if (!isValidProvider(provider)&&!customProvider(provider)) throw new HttpError(400, '不支持的模型供应商', 'invalid_provider');
   const p = getProviderState(db, provider); const def = providerDefaults(provider);
   if (!p.apiKey) throw new HttpError(400, '请先填写并保存 API Key', 'api_key_required');
   const baseUrl = normalizeBaseUrl(p.base_url || def.baseUrl); const started = Date.now(); let result;
@@ -603,7 +618,7 @@ export function runtimeConfigForClient(db) {
   ensureProvider(db);
   const provider = selectedProviderId(db); const p = getProviderState(db, provider); const def = providerDefaults(provider);
   const models = rows(db, "SELECT * FROM ai_models WHERE provider = ? AND modality = 'chat' AND name NOT IN ('kaka-code','kaka-vision','kaka-asr') AND enabled = 1 ORDER BY is_default DESC, id ASC", [provider]);
-  const upstreamModelOf = (m) => m.upstream_model || p.upstream_model || def.defaultUpstream || '';
+  const upstreamModelOf = (m) => m.upstream_model || p.upstream_model || def?.defaultUpstream || '';
   const active = Boolean(p.enabled && p.apiKey && models.some(m => upstreamModelOf(m)));
   const local = { id: LOCAL_MODEL_ID, label: 'kaka-local', provider: 'local', description: '本地离线演示模型（不联网、不消耗外部 API）', demo: true, supports_thinking: false, reasoning_efforts: [] };
   const namedModels=namedCodeModels(db),visionModel=visionModelForClient(db),knowledgeModels=knowledgeModelsForClient(db);
@@ -624,11 +639,11 @@ export function getActiveRuntime(db) {
   ensureProvider(db);
   const provider = selectedProviderId(db); const p = getProviderState(db, provider); const def = providerDefaults(provider);
   const models = rows(db, "SELECT * FROM ai_models WHERE provider = ? AND modality = 'chat' AND name NOT IN ('kaka-code','kaka-vision','kaka-asr') AND enabled = 1 ORDER BY is_default DESC, id ASC", [provider]);
-  const usable = models.filter(m => m.upstream_model || p.upstream_model || def.defaultUpstream);
+  const usable = models.filter(m => m.upstream_model || p.upstream_model || def?.defaultUpstream);
   const active = Boolean(p.enabled && p.apiKey && usable.length);
   if (!active) return { active: false, reason: p.keyError || (!p.apiKey ? 'not_configured' : (!p.enabled ? 'disabled' : 'no_model')) };
   const target = usable.find(m => m.name === p.default_model) || usable[0];
-  const upstreamModel = target.upstream_model || p.upstream_model || def.defaultUpstream;
+  const upstreamModel = target.upstream_model || p.upstream_model || def?.defaultUpstream;
   return { active: true, provider, label: p.label, apiKey: p.apiKey, baseUrl: p.base_url || def.baseUrl, upstreamModel, defaultModel: target.name, models: usable, allowDemoFallback: Boolean(p.allow_demo_fallback) };
 }
 

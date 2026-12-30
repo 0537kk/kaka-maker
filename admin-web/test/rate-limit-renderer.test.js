@@ -31,7 +31,7 @@ async function mount(browser,component){
     return bad('unexpected',400);
   };
  },{rules,policy,orgs});
- const source=`import React from'react';import{createRoot}from'react-dom/client';import{MemoryRouter}from'react-router-dom';import{ToastProvider,ConfirmProvider}from'./src/components.jsx';import{AuthContext}from'./src/api.js';import{SuperRateLimits}from'./src/pages/PlatformTrust.jsx';import{SuperBilling}from'./src/pages/PlatformFinance.jsx';createRoot(document.getElementById('root')).render(<MemoryRouter><ToastProvider><ConfirmProvider><AuthContext.Provider value={{user:{id:1,role:'platform_admin',capabilities:['ai.manage','billing.manage','org.manage']}}}><${component}/></AuthContext.Provider></ConfirmProvider></ToastProvider></MemoryRouter>);`;
+ const source=`import React from'react';import{createRoot}from'react-dom/client';import{MemoryRouter}from'react-router-dom';import{ToastProvider,ConfirmProvider}from'./src/components.jsx';import{AuthContext}from'./src/api.js';import{SuperRateLimits}from'./src/pages/PlatformTrust.jsx';import{SuperSettings}from'./src/pages/PlatformFinance.jsx';createRoot(document.getElementById('root')).render(<MemoryRouter><ToastProvider><ConfirmProvider><AuthContext.Provider value={{user:{id:1,role:'platform_admin',capabilities:['ai.manage','billing.manage','org.manage']}}}><${component}/></AuthContext.Provider></ConfirmProvider></ToastProvider></MemoryRouter>);`;
  const built=await build({stdin:{contents:source,sourcefile:'rate-fixture.jsx',resolveDir:admin,loader:'jsx'},bundle:true,write:false,format:'iife',platform:'browser',outfile:'fixture.js',define:{'process.env.NODE_ENV':'"production"'}});await p.addScriptTag({content:built.outputFiles.find(x=>x.path.endsWith('.js')).text});return{p,errors,network};
 }
 const config={skip:!chromium||!fs.existsSync(chrome)},launch=()=>chromium.launch({headless:true,executablePath:chrome,args:['--no-sandbox']});
@@ -49,7 +49,7 @@ test('真实平台限流管理：canonical三选与legacy明示、服务端effec
 });
 test('真实平台默认设置严格值：0/小数不静默改60，修改其他设置不重写旧有效值',config,async()=>{
  const browser=await launch();try{
-  const h=await mount(browser,'SuperBilling'),p=h.p;await p.getByRole('button',{name:'平台运营设置',exact:true}).click();const rate=p.getByLabel('平台默认限流');await rate.waitFor();await rate.fill('0');await p.getByRole('button',{name:'保存平台设置'}).click();await p.locator('.toast.error').filter({hasText:'1–10000'}).first().waitFor();assert.equal((await writes(p)).length,0);
+  const h=await mount(browser,'SuperSettings'),p=h.p;const rate=p.getByLabel('平台默认限流');await rate.waitFor();await rate.fill('0');await p.getByRole('button',{name:'保存平台设置'}).click();await p.locator('.toast.error').filter({hasText:'1–10000'}).first().waitFor();assert.equal((await writes(p)).length,0);
   await rate.fill('60');await p.getByRole('button',{name:'保存平台设置'}).click();await p.waitForFunction(()=>window.calls.some(x=>x.method==='PUT'));assert.equal(Object.hasOwn((await writes(p))[0].body.settings,'access.rate_limit_default'),false);
   await p.waitForFunction(()=>{const x=[...document.querySelectorAll('button')].find(b=>b.textContent.includes('已保存'));return x&&!x.disabled;});
   await rate.fill('110');await p.getByRole('button',{name:/保存平台设置|已保存/}).click();await p.waitForFunction(()=>window.calls.filter(x=>x.method==='PUT').length===2);assert.equal((await writes(p))[1].body.settings['access.rate_limit_default'],110);

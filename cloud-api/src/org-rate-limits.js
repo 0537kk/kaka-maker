@@ -95,7 +95,7 @@ export function enforceOrgRate(db,req,scope){
  if(!outcome.allowed){const e=new HttpError(429,`本机构该范围访问频率已达上限，请等待 ${outcome.retryAfter} 秒后重试`,'org_rate_limited');e.retryAfter=outcome.retryAfter;throw e;}
 }
 const coursePaths=new Set(['/api/org/courses','/api/org/courses/:id','/api/org/lessons/:id/prompt-board']);
-const aiPaths=new Set(['/api/org/ai/chat','/api/org/ai/hermes/v1/chat/completions','/api/org/ai/hermes/meetings/:meetingId/v1/chat/completions',
+const aiPaths=new Set(['/api/org/ai/voice-dialogue','/api/org/ai/chat','/api/org/ai/hermes/v1/chat/completions','/api/org/ai/hermes/meetings/:meetingId/v1/chat/completions',
  '/api/org/ai/hermes/models/kaka-code/v1/chat/completions','/api/org/ai/hermes/models/kaka-code/meetings/:meetingId/v1/chat/completions',
  '/api/org/ai/vision-analyze','/api/org/ai/vision-analyze/meetings/:meetingId','/api/org/ai/asr-transcribe','/api/org/ai/asr-transcribe/meetings/:meetingId',
  '/api/org/ai/reference-media/image','/api/org/ai/reference-media/video','/api/org/ai/reference-media/image/meetings/:meetingId','/api/org/ai/reference-media/video/meetings/:meetingId',

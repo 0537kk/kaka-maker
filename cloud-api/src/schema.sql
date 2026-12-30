@@ -136,11 +136,11 @@ CREATE TABLE IF NOT EXISTS promo_materials (id INTEGER PRIMARY KEY AUTOINCREMENT
 CREATE TABLE IF NOT EXISTS knowledge_bases (id INTEGER PRIMARY KEY AUTOINCREMENT, org_id INTEGER, name TEXT, description TEXT, doc_count INTEGER DEFAULT 0, status TEXT DEFAULT 'published', agent_enabled INTEGER NOT NULL DEFAULT 0, student_visible INTEGER NOT NULL DEFAULT 0, student_approved_at TEXT, student_approved_by INTEGER, revision INTEGER NOT NULL DEFAULT 1, created_at TEXT DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS knowledge_docs (id INTEGER PRIMARY KEY AUTOINCREMENT, kb_id INTEGER, title TEXT, content TEXT, revision INTEGER NOT NULL DEFAULT 1, created_at TEXT DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS inbox_messages (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, org_id INTEGER, title TEXT, body TEXT, kind TEXT DEFAULT 'system', read_at TEXT, created_at TEXT DEFAULT (datetime('now')));
-CREATE TABLE IF NOT EXISTS ai_models (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE, provider TEXT DEFAULT 'mock', base_url TEXT, modality TEXT DEFAULT 'chat', upstream_model TEXT, code_compatibility_confirmed INTEGER DEFAULT 0, vision_compatibility_confirmed INTEGER DEFAULT 0, input_price REAL DEFAULT 0, output_price REAL DEFAULT 0, price_per_call REAL DEFAULT 0, currency TEXT DEFAULT 'CNY', enabled INTEGER DEFAULT 1, is_default INTEGER DEFAULT 0, created_at TEXT DEFAULT (datetime('now')));
+CREATE TABLE IF NOT EXISTS ai_models (id INTEGER PRIMARY KEY AUTOINCREMENT, options_json TEXT NOT NULL DEFAULT '{}', name TEXT UNIQUE, provider TEXT DEFAULT 'mock', base_url TEXT, modality TEXT DEFAULT 'chat', upstream_model TEXT, code_compatibility_confirmed INTEGER DEFAULT 0, vision_compatibility_confirmed INTEGER DEFAULT 0, input_price REAL DEFAULT 0, output_price REAL DEFAULT 0, price_per_call REAL DEFAULT 0, currency TEXT DEFAULT 'CNY', enabled INTEGER DEFAULT 1, is_default INTEGER DEFAULT 0, created_at TEXT DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS ai_media_jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, org_id INTEGER NOT NULL, user_id INTEGER, provider TEXT, model_name TEXT, upstream_model TEXT, upstream_task_id TEXT UNIQUE, student_review_required INTEGER NOT NULL DEFAULT 0 CHECK(student_review_required IN(0,1)), status TEXT DEFAULT 'submitted', points INTEGER DEFAULT 0, balance_points INTEGER, usage_id INTEGER, settled INTEGER DEFAULT 0, refunded INTEGER DEFAULT 0, result_json TEXT DEFAULT '{}', created_at TEXT, updated_at TEXT);
 -- 真实大模型供应商配置。API Key 只以 AES-256-GCM 密文保存在服务端，永远不通过接口下发。
 CREATE TABLE IF NOT EXISTS ai_providers (
-  provider TEXT PRIMARY KEY, api_key_enc TEXT, key_last4 TEXT, base_url TEXT, default_model TEXT, upstream_model TEXT DEFAULT 'deepseek-chat',
+  provider TEXT PRIMARY KEY, label TEXT, protocol TEXT, api_key_enc TEXT, key_last4 TEXT, base_url TEXT, default_model TEXT, upstream_model TEXT DEFAULT 'deepseek-chat',
   enabled INTEGER DEFAULT 0, allow_demo_fallback INTEGER DEFAULT 0, available_models_json TEXT DEFAULT '[]', model_mapping_json TEXT DEFAULT '{}',
   last_test_status TEXT, last_test_message TEXT, last_tested_at TEXT, updated_at TEXT
 );
@@ -1034,3 +1034,12 @@ CREATE TRIGGER IF NOT EXISTS guardian_academic_event_no_delete BEFORE DELETE ON 
 CREATE TRIGGER IF NOT EXISTS guardian_academic_event_no_replace BEFORE INSERT ON guardian_academic_events
  WHEN EXISTS(SELECT 1 FROM guardian_academic_events WHERE id=NEW.id OR (link_id=NEW.link_id AND revision=NEW.revision))
  BEGIN SELECT RAISE(ABORT,'guardian academic event retained'); END;
+
+-- Keep only a request receipt, never conversation audio or transcripts.
+CREATE TABLE IF NOT EXISTS voice_dialogue_requests (
+  sample_count INTEGER, points INTEGER,
+  org_id INTEGER NOT NULL, user_id INTEGER NOT NULL, request_id TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('pending','succeeded','failed')),
+  usage_id INTEGER, created_at TEXT NOT NULL, finished_at TEXT,
+  PRIMARY KEY(org_id,user_id,request_id)
+);

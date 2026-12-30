@@ -55,6 +55,8 @@ export function classifyModel(raw = {}) {
   // 实时语音/omni 可能同时输出文本与音频；kaka-voice 需要音频输出，因此优先归入语音槽。
   if (hasOut('audio', 'speech') || /(^|\W)(tts|text to speech|speech synthesis|audio generation)(\W|$)/.test(task)) return 'audio';
   if (/(embedding|embed|rerank|moderation)/.test(id) || /(embedding|rerank|moderation)/.test(task)) return 'other';
+  // Image input paired with a text response belongs in the chat selector.
+  if (visionModelCompatibility(raw)==='compatible' || /(^|[-_/])image[-_](?:to[-_])?text($|[-_/])/.test(id)) return 'chat';
   if (/(seedream|seededit|image[-_]?gen|text[-_]?to[-_]?image|(^|[-_/])image(s)?($|[-_/])|dall.?e|flux|stable.?diffusion|kolors|imagen)/.test(id)) return 'image';
   if (/(seedance|video[-_]?gen|text[-_]?to[-_]?video|(^|[-_/])video(s)?($|[-_/])|sora|veo|kling|pixverse|runway)/.test(id)) return 'video';
   if (/(^|[-_/])(tts|voice|speech|audio|realtime)([-_/]|$)|doubao.*(audio|voice|tts)|cosyvoice|seed[-_]?audio/.test(id)) return 'audio';

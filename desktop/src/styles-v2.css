@@ -155,12 +155,12 @@ body { background: #f5f8ff; }
 
 /* ---------- 中栏：输入区 ---------- */
 .km-composer-wrap { position: relative; z-index: 4; margin-top: auto; padding: 0 20px 12px; background: linear-gradient(180deg, rgba(249, 251, 255, 0) 0%, #fafcff 24%); flex-shrink: 0; }
-.km-quick-row { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; margin: 0 4px 8px; }
+.km-quick-row { display: flex; align-items: center; gap: 18px; overflow-x: auto; margin: 0 4px 8px; }
 .km-tool-btn { display: inline-flex; align-items: center; gap: 6px; padding: 3px 1px; border: none; background: transparent; color: #6c7e9d; font-size: 12px; font-weight: 500; white-space: nowrap; transition: color .15s; }
 .km-tool-btn .icon { color: #8b9fbe; }
 .km-tool-btn:hover { color: #2063e4; }
 .km-tool-btn:hover .icon { color: #2e6ee8; }
-.km-composer { position: relative; background: #fff; border: 1.5px solid #dfe9fa; border-radius: 18px; padding: 6px 10px 8px 12px; box-shadow: 0 6px 24px rgba(76, 108, 180, .075); transition: border-color .15s, box-shadow .15s; }
+.km-composer { position: relative; background: #fff; border: 1px solid #dfe5ed; border-radius: 22px; padding: 8px 12px 10px 14px; box-shadow: 0 6px 24px rgba(76, 108, 180, .075); transition: border-color .15s, box-shadow .15s; }
 .km-composer:focus-within { border-color: #8db7ff; box-shadow: 0 0 0 4px rgba(72, 132, 255, .07), 0 6px 24px rgba(76, 108, 180, .075); }
 .km-composer.is-running { border-color: #c4d7ff; }
 #km-prompt { display: block; width: 100%; min-height: 40px; max-height: 120px; padding: 8px 3px 6px; border: none; outline: none; resize: none; background: transparent; color: #243556; font-family: inherit; font-size: 14px; line-height: 1.65; box-shadow: none; }
@@ -170,8 +170,9 @@ body { background: #f5f8ff; }
 .km-plus-btn { width: 30px; height: 30px; flex-shrink: 0; display: grid; place-items: center; border: none; border-radius: 9px; background: transparent; color: #7e90ae; transition: .15s; }
 .km-plus-btn:hover { background: #edf5ff; color: #2364e8; }
 .km-input-hint { flex: 1; min-width: 0; font-size: 10.5px; color: #a4b2c8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.km-composer-right { display: flex; align-items: center; gap: 5px; margin-left: auto; flex-shrink: 0; }
-.km-model-btn { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 8px; border: none; border-radius: 9px; background: #f5f8fe; color: #587092; font-size: 11.5px; font-weight: 600; white-space: nowrap; transition: .15s; }
+.km-composer-right { display: flex; align-items: center; gap: 6px; margin-left: auto; max-width: calc(100% - 38px); }
+.km-model-short { min-width:0; overflow:hidden; text-overflow:ellipsis; }
+.km-model-btn { min-width:0; display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 8px; border: none; border-radius: 9px; background: transparent; color: #576170; font-size: 12.5px; font-weight: 600; white-space: nowrap; transition: .15s; }
 .km-model-btn:hover { background: #eaf2ff; color: #2062e2; }
 .km-model-dot { width: 6px; height: 6px; border-radius: 50%; background: #20c48d; box-shadow: 0 0 0 2.5px rgba(32, 196, 141, .13); flex-shrink: 0; }
 .km-tool-icon { width: 30px; height: 30px; flex-shrink: 0; display: grid; place-items: center; border: none; border-radius: 9px; background: transparent; color: #7e90ae; transition: .15s; }
@@ -184,13 +185,13 @@ body { background: #f5f8ff; }
 .km-composer-foot span:first-child { display: inline-flex; align-items: center; gap: 5px; }
 .km-pop { position: absolute; bottom: calc(100% + 10px); z-index: 40; padding: 10px; border-radius: 16px; border: 1px solid #e0eafa; background: #fff; box-shadow: 0 16px 42px rgba(40, 70, 140, .2); animation: km-pop .14s ease; }
 .km-pop-title { padding: 4px 8px 7px; font-size: 11.5px; font-weight: 700; color: #7e91af; }
-.km-plus-pop { left: 0; width: min(336px, calc(100% - 4px)); }
-.km-plus-pop > button { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px; border: none; border-radius: 10px; background: transparent; text-align: left; transition: background .12s; }
-.km-plus-pop > button:hover { background: #f1f7ff; }
-.km-plus-pop > button > span { width: 28px; flex-shrink: 0; text-align: center; font-size: 19px; }
-.km-plus-pop > button > div { min-width: 0; display: flex; flex-direction: column; gap: 1px; }
-.km-plus-pop b { font-size: 12.5px; font-weight: 600; color: #293d5d; }
-.km-plus-pop small { font-size: 10.5px; color: #93a4be; line-height: 1.45; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.km-plus-pop { left: 0; width: min(210px, 100%); padding: 6px; max-height: 45vh; overflow-y: auto; }
+.km-plus-pop > button { display: flex; align-items: center; gap: 10px; width: 100%; padding: 10px; border: none; border-radius: 10px; background: transparent; color:#34425a; text-align: left; font-size:13px; transition: background .12s; }
+.km-plus-pop > button:hover:not(:disabled) { background: #f1f7ff; }
+.km-plus-pop > button:disabled, .km-tool-btn:disabled, .km-tool-icon:disabled { opacity:.55; cursor:not-allowed; }
+.km-composer .km-tool-icon, .km-composer .km-plus-btn { color:#222e40; border-radius:50%; }
+.km-composer .km-send-btn.voice { background:#111; color:white; box-shadow:none; }
+.km-composer .km-send-btn.voice:disabled { cursor:not-allowed; opacity:.8; }
 .km-model-pop { right: 0; width: min(588px, 100%); padding: 0; overflow: hidden; border-radius: 18px; border-color: #e2eaf6; box-shadow: 0 18px 48px rgba(36, 61, 115, .2); }
 .km-model-columns { display: grid; grid-template-columns: minmax(0, 1.14fr) minmax(196px, .86fr); }
 .km-model-list-col { min-width: 0; display: flex; flex-direction: column; border-right: 1px solid #e9eff8; background: linear-gradient(180deg, #fcfdff 0%, #f8faff 100%); }
@@ -602,6 +603,10 @@ body { background: #f5f8ff; }
 html[data-brand-accent="true"] .km-brand-name { background:none;color:var(--brand-accent); }
 html[data-brand-accent="true"] .km-side-new,html[data-brand-accent="true"] .km-side-link.active { background:color-mix(in srgb,var(--brand-accent) 12%,white);color:var(--brand-accent);border-color:color-mix(in srgb,var(--brand-accent) 25%,white); }
 html[data-brand-accent="true"] .km-side-link.active .icon { color:var(--brand-accent); }
-html[data-brand-accent="true"] .km-send-btn:not(.stop):not(:disabled) { background:var(--brand-accent);color:var(--brand-accent-text); }
+html[data-brand-accent="true"] .km-send-btn:not(.voice):not(.stop):not(:disabled) { background:var(--brand-accent);color:var(--brand-accent-text); }
 html[data-brand-accent="true"] .km-btn.primary:not(:disabled) { background:var(--brand-accent);color:var(--brand-accent-text); }
 html:not([data-brand="kaka"]) .km-brand-name { font-size:22px;white-space:normal;overflow-wrap:anywhere; }
+
+.km-audio-options { display:flex; gap:12px; margin:12px 0; flex-wrap:wrap; }
+.km-audio-options label { flex:1; display:flex; flex-direction:column; gap:6px; color:#536580; font-size:12px; min-width:112px; }
+.km-audio-options select { font:inherit; color:#334565; background:#fff; border:1px solid #d9e4f6; border-radius:9px; padding:8px; }

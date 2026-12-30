@@ -8,7 +8,7 @@ import {retireGuardianLegacy} from './retire-guardian-legacy.js';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const DATA_DIR = process.env.KAKA_DATA_DIR || path.resolve(__dirname, '..', 'data');
 export const CLOUD_DIR = path.join(DATA_DIR, 'cloud');
-export const CURRENT_SCHEMA_VERSION = 32;
+export const CURRENT_SCHEMA_VERSION = 33;
 
 export function openDb(dbPath = process.env.KAKA_DB || path.join(DATA_DIR, 'kaka.sqlite')) {
   fs.mkdirSync(path.dirname(dbPath), { recursive: true });
@@ -419,7 +419,20 @@ function migrateRbac(db) {
       db.exec('PRAGMA user_version = 31');
     }
     retireGuardianLegacy(db,version);
-    if(version<32)db.exec('PRAGMA user_version = 32');
+    if (version < 33) {
+      for (const [table, name, type] of [
+        ['ai_providers','label','TEXT'], ['ai_providers','protocol','TEXT'],
+        ['ai_models','options_json',"TEXT NOT NULL DEFAULT '{}'"],
+      ]) {
+        const columns = db.prepare('PRAGMA table_info('+table+')').all();
+        if (!columns.some(c => c.name === name)) db.exec('ALTER TABLE '+table+' ADD COLUMN '+name+' '+type);
+      }
+      db.exec(`CREATE TRIGGER IF NOT EXISTS student_media_options_policy_retire AFTER UPDATE OF options_json ON ai_models
+        WHEN NEW.options_json IS NOT OLD.options_json
+        BEGIN UPDATE student_media_policies SET enabled=0,binding_version=NULL,updated_ms=CAST(strftime('%s','now') AS INTEGER)*1000
+        WHERE (kind='image' AND NEW.name='kaka-image') OR (kind='audio' AND NEW.name='kaka-voice'); END;`);
+      db.exec('PRAGMA user_version = 33');
+    }
     db.exec('COMMIT');
   } catch (err) {
     db.exec('ROLLBACK');

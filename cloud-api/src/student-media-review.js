@@ -181,7 +181,9 @@ function binding(db,kind){
  try{
   const rt=getMediaRuntime(db,model),provider=row(db,'SELECT api_key_enc FROM ai_providers WHERE provider=?',[rt.provider]);
   if(!provider?.api_key_enc)return null;
-  const version=hash(JSON.stringify([kind,model.id,model.name,rt.provider,rt.upstreamModel,rt.baseUrl,provider.api_key_enc,model.price_per_call,target.format]));
+  const parts=[kind,model.id,model.name,rt.provider,rt.upstreamModel,rt.baseUrl,provider.api_key_enc,model.price_per_call,target.format];
+  if(model.options_json && model.options_json!=='{}')parts.push(model.options_json);
+  const version=hash(JSON.stringify(parts));
   return {model:target.model,format:target.format,provider:rt.provider,upstream_model:rt.upstreamModel,binding_version:version,model_id:model.id};
  }catch{return null;}
 }

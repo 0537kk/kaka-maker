@@ -495,7 +495,7 @@ export function SuperRateLimits() {
         ]}/>
       </div></LoadingBlock>
     </div>
-    <div className="notice info mt16"><Info size={15}/><span>平台默认值可在「计费与模型 → 平台运营设置」调整。这里仅展示真实保存的规则及服务端计算的有效上限，不据阈值推算异常请求。</span></div>
+    <div className="notice info mt16"><Info size={15}/><span>平台默认值可在「平台运营设置」调整。这里仅展示真实保存的规则及服务端计算的有效上限，不据阈值推算异常请求。</span></div>
     <Modal open={!!editing} title={editing?.id?'编辑限流规则':'新增限流规则'} onClose={()=>{if(!busy)setEditing(null);}} width={500}
       footer={<><Button variant="outline" disabled={busy} onClick={()=>setEditing(null)}>取消</Button><Button icon={Save} loading={busy} onClick={save}>{editing?.id?'保存修改':'新增规则'}</Button></>}>
       <div className="stack" style={{gap:12}}>

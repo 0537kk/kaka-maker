@@ -26,11 +26,13 @@ test('真实主进程VM：非学生套餐动态撤销阻止指定付费，不切
  const p=await call('projects:create',{title:'fixture'}),id=p.meta.id;await call('projects:write',{id,path:'index.html',content:'local'});
  assert.equal((await call('engine:start',{projectId:id,instruction:'paid'})).ok,true);assert.equal(submits.at(-1).id,'kaka-chat');
  const before=submits.length;policy=restricted;let denied=await call('engine:start',{projectId:id,instruction:'must not send'});assert.equal(denied.code,'package_model_not_allowed');assert.equal(submits.length,before);
- let st=await call('engine:status');assert.equal(st.model,'kaka-chat');assert.equal(st.modelUnavailable,true);assert.equal(st.demo,false);assert.ok(st.models.some(m=>m.id==='kaka-alt'));assert.ok(st.models.some(m=>m.id==='kaka-local'));
- assert.equal((await call('engine:set-model',{modelId:'kaka-alt'})).ok,true);assert.equal((await call('engine:start',{projectId:id,instruction:'selected explicitly'})).ok,true);
+ let st=await call('engine:status');assert.equal(st.model,'kaka-chat');assert.equal(st.modelUnavailable,true);assert.equal(st.demo,false);assert.ok(!st.models.some(m=>m.id==='kaka-alt'));assert.ok(st.models.some(m=>m.id==='kaka-local'));
+ assert.equal((await call('engine:set-model',{modelId:'kaka-alt'})).ok,false);
+ policy=shared;assert.equal((await call('engine:refresh-models')).status.modelUnavailable,true);
+ assert.equal((await call('engine:set-model',{modelId:'kaka-chat'})).ok,true);assert.equal((await call('engine:start',{projectId:id,instruction:'selected explicitly'})).ok,true);
  policy=expired;const mediaBefore=requests.filter(r=>r.p==='/api/org/ai/image-generate').length;denied=await call('cloud:request',{method:'POST',path:'/api/org/ai/image-generate',projectId:id,expectedEpoch:a.session_epoch,body:{prompt:'no paid',model:'kaka-image'}});
  assert.equal(denied.error.code,'package_expired');assert.equal(requests.filter(r=>r.p==='/api/org/ai/image-generate').length,mediaBefore);
- denied=await call('engine:start',{projectId:id,instruction:'expired'});assert.equal(denied.code,'package_expired');assert.equal((await call('engine:status')).model,'kaka-alt');assert.equal(events.filter(e=>e.n==='auth:invalidated').length,0);
+ denied=await call('engine:start',{projectId:id,instruction:'expired'});assert.equal(denied.code,'package_expired');assert.equal((await call('engine:status')).model,'kaka-chat');assert.equal(events.filter(e=>e.n==='auth:invalidated').length,0);
  assert.equal((await call('projects:get',{id})).meta.id,id);
  assert.equal((await call('engine:set-model',{modelId:'kaka-local'})).ok,true);assert.equal((await call('engine:start',{projectId:id,instruction:'offline explicit'})).ok,true);assert.equal(submits.at(-1).id,'kaka-local');
  policy=shared;assert.equal((await call('engine:refresh-models')).ok,true);assert.equal((await call('engine:status')).model,'kaka-local');

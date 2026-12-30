@@ -1,5 +1,6 @@
 // Strict fixed student media-review protocol. No renderer URL or token.
 const crypto=require('node:crypto');
+const {isCustomProvider}=require('./named-model.cjs');
 const ROOT='/api/org/media-reviews',HASH=/^[a-f0-9]{64}$/,RID=/^[A-Za-z0-9_-]{16,128}$/;
 const OPS={vision_input:'png',asr_input:'wav',image_output:'png',audio_output:'wav'};
 const STATES=['generating','pending','approved','rejected','consumed','expired','retired','failed'];
@@ -24,7 +25,7 @@ function normalizePolicy(v){
  for(const kind of ['image','audio','video']){
   const p=v[kind],format=kind==='image'?'png':kind==='audio'?'wav':null;
   if(!p||p.model!==modelNames[kind]||p.format!==format||typeof p.ready!=='boolean'||typeof p.enabled!=='boolean'||kind==='video'&&(p.ready||p.enabled)||
-   p.ready&&(!p.enabled||!['doubao'].includes(p.provider)||typeof p.upstream_model!=='string'||! /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/.test(p.upstream_model)||typeof p.binding_version!=='string'||!HASH.test(p.binding_version)))throw err('学生媒体审核配置未核实。');
+   p.ready&&(!p.enabled||!(p.provider==='doubao'||isCustomProvider(p.provider))||typeof p.upstream_model!=='string'||! /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/.test(p.upstream_model)||typeof p.binding_version!=='string'||!HASH.test(p.binding_version)))throw err('学生媒体审核配置未核实。');
   out[kind]={ready:p.ready,enabled:p.enabled,model:p.model,format,provider:p.ready?p.provider:null,upstream_model:p.ready?p.upstream_model:null,binding_version:p.ready?p.binding_version:null};
  }
  return out;

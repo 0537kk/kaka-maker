@@ -23,7 +23,7 @@ export function validateAsrBase(input,config){
  if(!production&&!fixture)throw Error('ASR 地址须使用部署允许的 HTTPS 主机及默认443端口。请联系部署人员配置允许主机。');
  return url.origin+url.pathname.replace(/\/+$/,'');
 }
-export function initialAsrForm(config){return {provider_label:config.provider_label,base_url:config.base_url,upstream_model:config.upstream_model,price_per_minute:String(config.price_per_minute||''),enabled:config.enabled,api_key:'',clearKey:false,confirmCompatible:false};}
+export function initialAsrForm(config){return {provider_label:config.provider_label,base_url:config.base_url,upstream_model:config.upstream_model,enabled:config.enabled,api_key:'',clearKey:false,confirmCompatible:false};}
 export function changeAsrField(form,field,value){
  if(form[field]===value)return form;
  const next={...form,[field]:value};
@@ -34,18 +34,18 @@ export function changeAsrField(form,field,value){
 export function buildAsrConfig(config,form,{forceConfirmation=false}={}){
  const label=asText(form.provider_label).trim(),model=asText(form.upstream_model).trim(),key=asText(form.api_key).trim(),rawBase=cleanBase(form.base_url),baseChanged=rawBase!==cleanBase(config.base_url),bindingChanged=baseChanged||label!==config.provider_label||model!==config.upstream_model;
  const enabled=form.enabled===true;
- if(form.clearKey){if(enabled||key||bindingChanged||Number(form.price_per_minute||0)!==config.price_per_minute)throw Error('清除凭据时必须停用且保持原绑定和单价；新地址须重新填写 Key。');return {revision:config.revision,enabled:false,clear_api_key:true};}
- if(!enabled&&!bindingChanged&&!label&&!model&&!rawBase&&!key&&!form.price_per_minute)return {revision:config.revision,enabled:false};
+ if(form.clearKey){if(enabled||key||bindingChanged)throw Error('清除凭据时必须停用且保持原绑定和单价；新地址须重新填写 Key。');return {revision:config.revision,enabled:false,clear_api_key:true};}
+ if(!enabled&&!bindingChanged&&!label&&!model&&!rawBase&&!key)return {revision:config.revision,enabled:false};
  if(!LABEL.test(label))throw Error('请输入 1–80 字的独立供应商名称。');
  if(!MODEL.test(model))throw Error('请输入实际转录 Model ID（1–80 个字母、数字及 . _ : -）。');
- const base=validateAsrBase(form.base_url,config),price=Number(form.price_per_minute);
- if(!String(form.price_per_minute).trim()||!numberIn(price,1,1000000))throw Error('每分钟积分必须为 1–1,000,000 的整数。');
+ const base=validateAsrBase(form.base_url,config);
+ if(enabled&&!numberIn(config.price_per_minute,1,1000000))throw Error('启用语音听写前请先在「积分计费」设置每分钟积分。');
  if(key&&!KEY.test(key))throw Error('API Key 须为 8–256 个可见 ASCII 字符，不含空格。');
  if(baseChanged&&!key)throw Error('修改 ASR 地址后必须重新填写 API Key，不会把旧 Key 发送给新主机。');
  if(!config.key_configured&&!key)throw Error('请填写该独立服务实际开通的 API Key。');
  const confirmationNeeded=bindingChanged||Boolean(key)||!config.compatible_confirmed||forceConfirmation;
  if(confirmationNeeded&&!form.confirmCompatible)throw Error('请明确确认所填实际模型支持 OpenAI-compatible multipart audio/transcriptions 协议。');
- return {revision:config.revision,enabled,provider_label:label,base_url:base,upstream_model:model,price_per_minute:price,...(key?{api_key:key}:{}),...(form.confirmCompatible?{confirm_asr_compatible:true}:{})};
+ return {revision:config.revision,enabled,provider_label:label,base_url:base,upstream_model:model,...(key?{api_key:key}:{}),...(form.confirmCompatible?{confirm_asr_compatible:true}:{})};
 }
 export function asrStatus(config){
  if(!config)return {label:'未确认配置状态',tone:'amber'};

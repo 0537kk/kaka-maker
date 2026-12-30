@@ -35,7 +35,7 @@ import OrgAssignmentOverview from './pages/OrgAssignmentOverview.jsx';
 import { OrgTeachingTools } from './pages/PlatformCourses.jsx';
 import {
   SuperDashboard, SuperOrgs, SuperOrgDetail, SuperUsers, SuperCourses, SuperCourseDetail, SuperPlaza,
-  SuperTrainings, SuperTrainingDetail, SuperBilling, SuperUsage, SuperRecharge, SuperWorks, SuperHackathon,
+  SuperTrainings, SuperTrainingDetail, SuperBilling, SuperSettings, SuperStudentMediaPolicy, SuperUsage, SuperRecharge, SuperWorks, SuperHackathon,
   SuperInbox, SuperLoginLogs, SuperRisk, SuperRateLimits, SuperRegionWatch, SuperAdmins, SuperOrgRegionAccounts,
   SuperSharedIp, SuperConnectors, SuperAccessAnomalies,
 } from './pages/PlatformPages.jsx';
@@ -112,6 +112,7 @@ const NAV_ADMIN = [
   {
     title: '作品与运营',
     items: [
+      { to: '/admin/settings', label: '平台运营设置', icon: Settings2 },
       { to: '/admin/works', label: '作品库', icon: FolderKanban },
       { to: '/admin/public-shares', label: '公开分享监督', icon: Share2 },
       { to: '/admin/hackathon', label: '黑客松审核', icon: Trophy },
@@ -131,6 +132,7 @@ const NAV_ADMIN = [
   {
     title: '安全与访问',
     items: [
+      { to: '/admin/student-media-policy', label: '学生媒体审核', icon: ClipboardCheck },
       { to: '/admin/login-logs', label: '登录日志', icon: ScrollText },
       { to: '/admin/permission-audit-logs', label: '权限审计日志', icon: ShieldCheck },
       { to: '/admin/safety-reports', label: '安全反馈全局统计', icon: ShieldCheck },
@@ -367,6 +369,8 @@ export default function App() {
               <Route path="invoices" element={<AdminInvoices />} />
               <Route path="contracts" element={<AdminContracts />} />
               <Route path="billing" element={<SuperBilling />} />
+              <Route path="settings" element={<SuperSettings />} />
+              <Route path="student-media-policy" element={<SuperStudentMediaPolicy />} />
               <Route path="login-logs" element={<SuperLoginLogs />} />
               <Route path="permission-audit-logs" element={<PermissionAuditPage scope="admin" />} />
               <Route path="region-watch" element={<SuperRegionWatch />} />

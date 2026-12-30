@@ -14,6 +14,7 @@ import {
 import { generateImage, submitVideo, pollVideo, generateAudio } from '../ai-media.js';
 import {REFERENCE_ROOT,referenceModels,assertReferenceAdult,prepareReference,executeReference} from '../reference-media.js';
 import {validateInputReview,assertStudentMediaPolicy,generationReceipt} from '../student-media-review.js';
+import {registerVoiceDialogue,voiceDialogueModelForClient} from '../voice-dialogue.js';
 import { validateVisionImage } from '../vision-input.js';
 import {assertStudentAiRequest,studentConsentGranted} from '../student-protection.js';
 import {assertStudentContentSafe} from '../student-content-safety.js';
@@ -76,7 +77,7 @@ export default async function aiRoutes(app, { db }) {
       if (m.modality !== modality) throw new HttpError(400, `模型 ${name} 不支持${modality === 'image' ? '图片' : modality === 'video' ? '视频' : '音频'}生成`, 'invalid_model_modality');
       return m;
     }
-    const m = row(db, "SELECT * FROM ai_models WHERE modality = ? AND enabled = 1 AND name <> 'kaka-asr' ORDER BY is_default DESC, id LIMIT 1", [modality]);
+    const m = row(db, "SELECT * FROM ai_models WHERE modality = ? AND enabled = 1 AND name NOT IN ('kaka-asr','kaka-podcast','kaka-realtime') ORDER BY is_default DESC, id LIMIT 1", [modality]);
     if (!m) throw new HttpError(503, '平台未启用该类型模型', 'no_model');
     return m;
   };
@@ -172,21 +173,22 @@ export default async function aiRoutes(app, { db }) {
     if((active?.id??null)!==(meeting?.id??null))throw new HttpError(409,'当前课堂已变更，结果不再展示','meeting_changed');
   };
   const fixedStudentProviderError=()=> '外部模型服务请求未成功，请稍后重试或联系机构管理员。';
+  registerVoiceDialogue(app,{db,orgAny,orgOf,contextMeeting,withBudget});
   app.get('/api/org/ai/models', { preHandler: orgAny }, async (req) => {
     orgOf(req);
     const list = rows(db, 'SELECT name, provider, modality, upstream_model, input_price, output_price, price_per_call, currency, enabled, is_default FROM ai_models WHERE enabled = 1 ORDER BY id');
     const access=getPackageEntitlement(db,req.user.id);
     const cfg=entitledCatalog(runtimeConfigForClient(db),access,asrModelForClient(db));
-    return {data:list.filter(m=>!packageModelError(access,m.name)&&(m.name==='kaka-asr'?false:m.name==='kaka-code'?cfg.named_models.some(x=>x.id===m.name):m.name==='kaka-vision'?Boolean(cfg.vision_model):true)),
+    return {data:list.filter(m=>!packageModelError(access,m.name)&&(['kaka-asr','kaka-realtime'].includes(m.name)?false:m.name==='kaka-code'?cfg.named_models.some(x=>x.id===m.name):m.name==='kaka-vision'?Boolean(cfg.vision_model):true)),
       mode:cfg.mode,default_model:cfg.default_model,configured_default_model:cfg.configured_default_model,models:cfg.models,named_models:cfg.named_models,vision_model:cfg.vision_model,
-      asr_model:cfg.asr_model,knowledge_models:cfg.knowledge_models,package_entitlement:access};
+      voice_dialogue_model:voiceDialogueModelForClient(db,req,access),asr_model:cfg.asr_model,knowledge_models:cfg.knowledge_models,package_entitlement:access};
   });
 
   // 桌面端拿到的是“能用哪些模型”和本地代理路径，得到的不是 API Key，也不暴露上游 Base URL。
   app.get('/api/org/ai/runtime-config', { preHandler: orgAny }, async (req) => {
     orgOf(req);
     const access=getPackageEntitlement(db,req.user.id);
-    return {data:{...entitledCatalog(runtimeConfigForClient(db),access,asrModelForClient(db)),reference_media_models:referenceModels(db,req,access)}};
+    return {data:{...entitledCatalog(runtimeConfigForClient(db),access,asrModelForClient(db)),voice_dialogue_model:voiceDialogueModelForClient(db,req,access),reference_media_models:referenceModels(db,req,access)}};
   });
 
   const codeGateway='/api/org/ai/hermes/models/kaka-code';
@@ -206,7 +208,7 @@ export default async function aiRoutes(app, { db }) {
 
   app.post('/api/org/ai/chat', { preHandler: orgAny }, async (req) => {
     const orgId = orgOf(req); const b = req.body || {};
-    if(['kaka-code','kaka-vision','kaka-asr'].includes(b.model))throw new HttpError(400,'此模型必须使用独立入口','named_gateway_required');
+    if(['kaka-code','kaka-vision','kaka-asr','kaka-podcast','kaka-realtime'].includes(b.model))throw new HttpError(400,'此模型必须使用独立入口','named_gateway_required');
     const messages = Array.isArray(b.messages) ? b.messages.filter(m => m && typeof m.content === 'string') : [];
     if (!messages.length) throw new HttpError(400, 'messages 不能为空', 'invalid_messages');
     if (messages.length > 60) throw new HttpError(400, '对话消息过多', 'too_many_messages');
@@ -218,7 +220,7 @@ export default async function aiRoutes(app, { db }) {
     // A local template returned by this *server* is still metered. The free
     // desktop local rule engine is a distinct method, never this endpoint.
     if(requested===LOCAL_MODEL_ID)assertPackageModel(db,req.user.id,LOCAL_MODEL_ID);
-    const realMode = cfg.mode === 'deepseek' || cfg.mode === 'doubao';
+    const realMode = cfg.mode !== 'demo';
     const baseRt=realMode&&requested!==LOCAL_MODEL_ID?getActiveRuntime(db):null;
     const binding=baseRt?.active?resolveChatBinding(baseRt,cfg.models,requested,{defaulted:!b.model}):null;
     const useReal=Boolean(binding);
@@ -251,7 +253,7 @@ export default async function aiRoutes(app, { db }) {
       try {
         resp = await fetch(upstreamUrl(rt.baseUrl), {
           method: 'POST', redirect: 'error', headers: { Authorization: `Bearer ${rt.apiKey}`, 'Content-Type': 'application/json', Accept: 'application/json' },
-          body: JSON.stringify({ model: rt.upstreamModel, messages: outboundMessages, stream: false, max_tokens: maxOut }),
+          body: JSON.stringify(normalizeThinkingOptions({messages:outboundMessages,stream:false,max_tokens:maxOut,reasoning_effort:parseJson(modelRow.options_json,{})?.reasoning_effort},rt.upstreamModel,rt.provider)),
           signal: AbortSignal.timeout(120000),
         });
       } catch { throw new HttpError(502, `无法连接 ${rt.label} 上游，请检查服务器网络和 Base URL`, 'upstream_unreachable'); }
@@ -323,7 +325,7 @@ export default async function aiRoutes(app, { db }) {
     const body=classroomRouteBody(req,(req.body&&typeof req.body==='object')?req.body:{});
     // 在查供应商或请求上游之前就确认严格课堂；旧接口保持兼容。
     const boundMeeting=req.params?.meetingId!==undefined?contextMeeting(req,body):null;
-    if(!named&&['kaka-code','kaka-vision','kaka-asr'].includes(body.model))throw new HttpError(400,'此模型必须使用独立入口','named_gateway_required');
+    if(!named&&['kaka-code','kaka-vision','kaka-asr','kaka-podcast','kaka-realtime'].includes(body.model))throw new HttpError(400,'此模型必须使用独立入口','named_gateway_required');
     if(named)assertPackageModel(db,req.user.id,'kaka-code');
     else assertPackageState(db,req.user.id);
     const baseRt=named?getNamedRuntime(db,'kaka-code'):getActiveRuntime(db);
@@ -348,7 +350,7 @@ export default async function aiRoutes(app, { db }) {
     try {
 
     const controller = new AbortController();
-    const upstreamBody = normalizeThinkingOptions(body, rt.upstreamModel, rt.provider);
+    const upstreamBody = normalizeThinkingOptions({reasoning_effort:parseJson(modelRow.options_json,{})?.reasoning_effort,...body}, rt.upstreamModel, rt.provider);
     delete upstreamBody.meeting_id;
     delete upstreamBody.max_completion_tokens;
     upstreamBody.max_tokens=maxOut;
@@ -478,8 +480,8 @@ export default async function aiRoutes(app, { db }) {
       throw new HttpError(400,'请重新获取并确认当前视觉模型','invalid_vision_binding');
     const scoped=classroomRouteBody(req,b);
     const meeting=contextMeeting(req,scoped);
-    assertPackageModel(db,req.user.id,'kaka-vision');
     const rt=getVisionRuntime(db);
+    assertPackageModel(db,req.user.id,rt.modelRow?.name||'kaka-vision');
     if(!rt.active)throw new HttpError(503,'图像理解入口尚未配置或已停用，请联系平台管理员','model_not_configured');
     if(b.expected_provider!==rt.provider||b.expected_upstream_model!==rt.upstreamModel||b.expected_binding_version!==rt.bindingVersion)
       throw new HttpError(409,'视觉模型或共享连接已变更，请重新确认后再发送图片','vision_model_changed');
@@ -523,7 +525,7 @@ export default async function aiRoutes(app, { db }) {
       if(!validAnswer)rejectStudentOutput(db,req,'invalid_output',{usageId:billed.usage_id,modality:'vision'});
       enforceStudentOutput(db,req,answer,{usageId:billed.usage_id,secret:rt.apiKey,modality:'vision'});
       studentDelivery(req,classroomRouteBody(req,b),meeting,{media:true});
-      return {data:{text:answer,model:'kaka-vision',upstream_model:rt.upstreamModel,provider:rt.provider,provider_label:rt.label,
+      return {data:{text:answer,model:rt.modelRow.name,upstream_model:rt.upstreamModel,provider:rt.provider,provider_label:rt.label,
         usage:{input_tokens:inputTokens,output_tokens:outputTokens,points:billed.points},balance_points:billed.balance_points,
         meeting:meeting?{id:meeting.id,cap_per_student:meeting.cap_per_student}:null}};
     }finally{release();}
@@ -706,7 +708,7 @@ export default async function aiRoutes(app, { db }) {
   app.post('/api/org/ai/audio-generate', { preHandler: orgAny }, async (req) => {
     const orgId = orgOf(req); const b = req.body || {};
     const prompt = String(b.prompt || '').trim();
-    if (!prompt) throw new HttpError(400, '请填写配音内容', 'invalid_prompt');
+    if (!prompt) throw new HttpError(400, b.model==='kaka-podcast'?'请填写播客主题或文稿':'请填写配音内容', 'invalid_prompt');
     const model = resolveModel(b.model, 'audio');
     const meeting = contextMeeting(req,b);
     assertStudentAiRequest(db,req,{text:prompt});

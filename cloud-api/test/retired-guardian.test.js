@@ -50,7 +50,7 @@ function legacyV31(file){
 }
 test('actual v31 legacy active/pending credentials, notices, independent academic approvals retire atomically; all history and student safeguards preserved',async t=>{
  const fixture=legacyV31(path.join(root,'old31.sqlite')),db=openDb(fixture.file);t.after(()=>db.close());
- assert.equal(CURRENT_SCHEMA_VERSION,32);assert.equal(row(db,'PRAGMA user_version').user_version,32);
+ assert.equal(CURRENT_SCHEMA_VERSION,33);assert.equal(row(db,'PRAGMA user_version').user_version,33);
  const {before,live,pending,old,liveA,oldA,session,priorSession,unread,read,cancelled}=fixture;
  for(const table of historicalTables)assert.equal(all(db,table).length,before[table].length+(table==='guardian_academic_events'?1:0),table);
  for(const id of [live,pending]){const l=row(db,'SELECT * FROM guardian_links WHERE id=?',[id]);assert.equal(l.status,'revoked');assert.equal(l.invite_digest,null);assert.ok(l.revoked_ms>=at);}

@@ -115,7 +115,7 @@ export async function generateImage(db, { req, orgId, userId, prompt, model, mee
   const claim=assertStudentMediaPolicy(db,req,'image',model,prompt,meetingId,{claim:true});
   if(claim?.replay)return generationReceipt(claim.record,model,rt);
   try{
-  const payload = await upstreamFetch(rt, '/images/generations', {student:req.user?.role==='student', body: { model: rt.upstreamModel, prompt, response_format: 'b64_json', sequential_image_generation: 'disabled', watermark: false } });
+  const payload = await upstreamFetch(rt, '/images/generations', {student:req.user?.role==='student', body: { model: rt.upstreamModel, prompt, size:parseJson(model.options_json,{}).size, response_format: 'b64_json', sequential_image_generation: 'disabled', watermark: false } });
   const url = findMediaUrl(payload, 'image');
   if (!url) throw new HttpError(502, `${rt.label} 未返回图片数据，请检查 ${model.name} 绑定的模型是否支持图片生成；本次未扣积分`, 'upstream_bad_response');
   const bytes=claim?inlineGeneratedBytes('image',url):null;
@@ -131,7 +131,7 @@ export async function submitVideo(db, { req, orgId, userId, prompt, model, meeti
   const before = row(db, 'SELECT balance_points FROM orgs WHERE id = ?', [orgId]);
   if (!before || Number(before.balance_points || 0) < points) throw new HttpError(402, '机构积分余额不足，请联系机构管理员充值后再试', 'insufficient_points');
   assertStudentAiRequest(db,req,{text:prompt});
-  const payload = await upstreamFetch(rt, '/contents/generations/tasks', {student:req.user?.role==='student', body: { model: rt.upstreamModel, content: [{ type: 'text', text: prompt }] }, timeout: 45000 });
+  const payload = await upstreamFetch(rt, '/contents/generations/tasks', {student:req.user?.role==='student', body: { model: rt.upstreamModel, duration:parseJson(model.options_json,{}).duration, content: [{ type: 'text', text: prompt }] }, timeout: 45000 });
   const upstreamTaskId = typeof payload?.id === 'string' ? payload.id.slice(0, 256) : '';
   if (!upstreamTaskId || !/^[A-Za-z0-9_.:-]+$/.test(upstreamTaskId)) throw new HttpError(502, `${rt.label} 未返回视频任务编号，本次未扣积分`, 'upstream_bad_response');
   const stamp = now();
@@ -249,12 +249,18 @@ export async function generateAudio(db, { req, orgId, userId, prompt, model, mee
   const claim=assertStudentMediaPolicy(db,req,'audio',model,prompt,meetingId,{claim:true});
   if(claim?.replay)return generationReceipt(claim.record,model,rt);
   try{
-  const payload = await upstreamFetch(rt, '/contents/generations', {student:req.user?.role==='student', body: { model: rt.upstreamModel, content: [{ type: 'text', text: prompt }] }, timeout: 240000 });
+  const options=parseJson(model.options_json,{});
+  const podcast=model.name==='kaka-podcast';
+  const instruction=podcast
+    ? ['生成一集完整的中文播客节目，包含开场、正文和收尾。',options.speakers===2?'双人对谈。':options.speakers===1?'单人讲述。':'',options.duration?'目标时长约'+options.duration+'分钟。':''].join('')
+    : [options.voice?'音色：'+options.voice+'。':'',options.speed?'语速：'+options.speed+'倍。':''].join('');
+  const script=instruction ? instruction+'\n'+prompt : prompt;
+  const payload = await upstreamFetch(rt, '/contents/generations', {student:req.user?.role==='student', body: { model: rt.upstreamModel, content: [{ type: 'text', text: script }] }, timeout: 240000 });
   const url = findMediaUrl(payload, 'audio');
   if (!url) throw new HttpError(502, `${rt.label} 未返回音频数据，请确认 ${model.name} 选择的是支持文生音频的 SeedAudio 模型；本次未扣积分`, 'upstream_bad_response');
   const bytes=claim?inlineGeneratedBytes('audio',url):null;
   if(claim){return tx(db,()=>{const billed=settleMedia(db,{model,rt,orgId,userId,meetingId,prompt,points,modality:'audio',detail:{mode:'student-media-reviewed',upstream_usage:safeStudentUsage(payload.usage)}});const record=completeStudentGeneration(db,req,claim.record,bytes,billed);return generationReceipt(record,model,rt);});}
-  const billed = tx(db, () => settleMedia(db, { model, rt, orgId, userId, meetingId, prompt, points, modality: 'audio', detail: { upstream_usage: safeStudentUsage(payload.usage) } }));
+  const billed = tx(db, () => settleMedia(db, { model, rt, orgId, userId, meetingId, prompt, points, modality: podcast ? 'podcast' : 'audio', detail: { upstream_usage: safeStudentUsage(payload.usage) } }));
   return { url, prompt, model: model.name, upstream_model: rt.upstreamModel, provider: rt.provider, provider_label: rt.label, ...billed, demo_notice: null };
   }catch(e){failStudentGeneration(db,claim?.record);throw e;}
 }

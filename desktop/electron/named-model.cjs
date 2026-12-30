@@ -20,4 +20,5 @@ function validNamedGateway(url){
       /^\/api\/org\/ai\/hermes\/models\/kaka-code(?:\/meetings\/[1-9][0-9]*)?\/v1$/.test(u.pathname);
   }catch{return false;}
 }
-module.exports={CODE_MODEL_ID,CODE_GATEWAY,CODE_MEETING_TEMPLATE,validUpstreamModelId,namedGatewayPath,validNamedGateway};
+const isCustomProvider=value=>typeof value==='string'&&/^custom-[a-z0-9][a-z0-9-]{0,31}$/.test(value);
+module.exports={isCustomProvider,CODE_MODEL_ID,CODE_GATEWAY,CODE_MEETING_TEMPLATE,validUpstreamModelId,namedGatewayPath,validNamedGateway};

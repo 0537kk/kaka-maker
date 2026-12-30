@@ -58,7 +58,7 @@ test('真实主进程IPC：课堂 create / metadata、严格 Hermes 路由、个
       if(p==='/api/org/student-protection/me')return Response.json({data:syntheticGrant(deniedScopes)});
       if(p==='/api/auth/me')return Response.json({user,org,capabilities:user.capabilities});
       if(p==='/api/auth/logout')return Response.json({ok:true});
-      if(p==='/api/org/ai/runtime-config')return Response.json({data:{mode:'deepseek',default_model:'fixture-chat',models:[{id:'fixture-chat',provider:'deepseek',upstream_model:'deepseek-chat',label:'fixture'}],gateway_path:'/api/org/ai/hermes/v1',allow_demo_fallback:false,package_entitlement:syntheticSharedPackage()}});
+      if(p==='/api/org/ai/runtime-config')return Response.json({data:{mode:'deepseek',default_model:'kaka-chat',models:[{id:'kaka-chat',provider:'deepseek',upstream_model:'deepseek-chat',label:'fixture'}],gateway_path:'/api/org/ai/hermes/v1',allow_demo_fallback:false,package_entitlement:syntheticSharedPackage()}});
       if(p==='/api/org/meetings/current'){
         if(defer){const d=defer;defer=null;d.enter();await d.ready;return Response.json({data:current});}
         return Response.json({data:current});
@@ -70,7 +70,7 @@ test('真实主进程IPC：课堂 create / metadata、严格 Hermes 路由、个
   vm.runInContext(fs.readFileSync(mainPath,'utf8')+'\nuserData='+JSON.stringify(dir)+';registerIpc();',ctx,{filename:mainPath});
   const call=(n,p)=>Promise.resolve().then(()=>handlers.get(n)(null,p));
   const login=await call('auth:login',{account:'x',password:'y'});assert.equal(login.ok,true);
-  assert.equal((await call('engine:set-model',{modelId:'fixture-chat'})).ok,true);
+  assert.equal((await call('engine:set-model',{modelId:'kaka-chat'})).ok,true);
   const old=await call('projects:create',{title:'个人'});
   const n=await call('projects:create',{title:'课堂作品',meetingId:33,classId:999,classroom:{meetingId:999}});
   const id=n.meta.id;
@@ -90,7 +90,7 @@ test('真实主进程IPC：课堂 create / metadata、严格 Hermes 路由、个
 
   assert.equal(requests.filter(x=>x.p==='/api/org/ai/image-generate').at(-1).body.meeting_id,33);
   const mediaCalls=requests.filter(x=>x.p==='/api/org/ai/image-generate').length;
-  deniedScopes=['external_ai'];assert.equal((await call('cloud:request',{method:'POST',path:'/api/org/ai/image-generate',projectId:id,body:{prompt:'不可外发'}})).error.code,'student_consent_required');assert.equal(requests.filter(x=>x.p==='/api/org/ai/image-generate').length,mediaCalls);deniedScopes=[];assert.equal((await call('engine:set-model',{modelId:'fixture-chat'})).ok,true);
+  deniedScopes=['external_ai'];assert.equal((await call('cloud:request',{method:'POST',path:'/api/org/ai/image-generate',projectId:id,body:{prompt:'不可外发'}})).error.code,'student_consent_required');assert.equal(requests.filter(x=>x.p==='/api/org/ai/image-generate').length,mediaCalls);deniedScopes=[];assert.equal((await call('engine:set-model',{modelId:'kaka-chat'})).ok,true);
   assert.equal((await call('cloud:request',{method:'POST',path:'/api/org/ai/image-generate',body:{prompt:'missing project'}})).status,400);
   assert.equal(requests.filter(x=>x.p==='/api/org/ai/image-generate').length,mediaCalls);
   assert.equal((await call('cloud:request',{method:'POST',path:'/api/org/ai/image-generate',projectId:'not-found',body:{prompt:'unknown project'}})).ok,false);

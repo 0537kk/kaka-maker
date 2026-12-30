@@ -1,3 +1,4 @@
+import {isCustomProvider} from './model-provider.mjs';
 const ROLES=new Set(['student','teacher','org_admin']);
 const PROVIDERS={deepseek:'DeepSeek',doubao:'豆包'};
 const PREFIX='/api/org/knowledge/answer';
@@ -13,11 +14,11 @@ export function knowledgeAccess(session){
  return Boolean(ROLES.has(u?.role)&&u.status==='active'&&o?.status==='active'&&positive(Number(u.id))&&positive(Number(o.id))&&Number(o.id)===Number(u.org_id)&&caps.has('knowledge.search'));
 }
 export function knowledgeModelFor(engine,activeModelId,activeModel){
- if(engine?.modelUnavailable||engine?.demo===true||activeModel?.demo===true||!['kaka-chat','kaka-code'].includes(activeModelId))return null;
+ if(engine?.modelUnavailable||engine?.demo===true||activeModel?.demo===true||activeModelId!=='kaka-chat')return null;
  const provider=engine?.provider||activeModel?.provider,um=engine?.upstreamModel||activeModel?.upstream_model;
  const r=Array.isArray(engine?.knowledgeModels)?engine.knowledgeModels.find(m=>m.id===activeModelId):null;
- if(!r||r.provider!==provider||r.upstream_model!==um||!Object.hasOwn(PROVIDERS,r.provider)||!upstream(r.upstream_model)||!hash(r.binding_version)||r.answer_path!==PREFIX||r.meeting_answer_path!==PREFIX+'/meetings/:meetingId')return null;
- return {id:r.id,provider:r.provider,upstream_model:r.upstream_model,binding_version:r.binding_version,providerLabel:PROVIDERS[r.provider]};
+ if(!r||r.provider!==provider||r.upstream_model!==um||!(Object.hasOwn(PROVIDERS,r.provider)||isCustomProvider(r.provider))||!upstream(r.upstream_model)||!hash(r.binding_version)||r.answer_path!==PREFIX||r.meeting_answer_path!==PREFIX+'/meetings/:meetingId')return null;
+ return {id:r.id,provider:r.provider,upstream_model:r.upstream_model,binding_version:r.binding_version,providerLabel:PROVIDERS[r.provider]||r.provider};
 }
 export function normalizeLibraries(reply,session){
  if(!Array.isArray(reply?.data))throw Error('知识库列表格式不正确。');

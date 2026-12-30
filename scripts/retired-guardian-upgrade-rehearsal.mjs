@@ -52,8 +52,8 @@ try{
  fs.mkdirSync(copy);const original=sha(file);fs.copyFileSync(file,copyFile);
  assert.equal(sha(copyFile),original);
  const currentDb=await imported(repo,'db'),currentApp=await imported(repo,'app'),currentAuth=await imported(repo,'auth');
- assert.equal(currentDb.CURRENT_SCHEMA_VERSION,32);
- db=currentDb.openDb(copyFile);assert.equal(currentDb.row(db,'PRAGMA user_version').user_version,32);
+ assert.equal(currentDb.CURRENT_SCHEMA_VERSION,33);
+ db=currentDb.openDb(copyFile);assert.equal(currentDb.row(db,'PRAGMA user_version').user_version,33);
  assert.equal(sha(file),original);
  const one=(sql)=>currentDb.row(db,sql).n;
  assert.equal(one("SELECT COUNT(*) n FROM guardian_links WHERE status='revoked' AND invite_digest IS NULL"),2);
@@ -72,5 +72,5 @@ try{
  assert.equal((await request('GET','/api/org/student-protection/me',currentStudent)).scopes.external_ai.granted,true);
  const channels=await request('GET','/api/admin/commercial/channels/status',currentPlatform);
  assert.deepEqual(Object.keys(channels).sort(),['external_verification','payment','sms']);
- console.log(JSON.stringify({ok:true,legacy_schema:31,current_schema:32,actual_old_api_fixture:true,source_unchanged:true,old_token_denied:true,permissions_preserved:true,real_external_requests:0}));
+ console.log(JSON.stringify({ok:true,legacy_schema:31,current_schema:currentDb.CURRENT_SCHEMA_VERSION,actual_old_api_fixture:true,source_unchanged:true,old_token_denied:true,permissions_preserved:true,real_external_requests:0}));
 }finally{globalThis.fetch=originalFetch;try{await app?.close();}finally{db?.close();fs.rmSync(root,{recursive:true,force:true});}}

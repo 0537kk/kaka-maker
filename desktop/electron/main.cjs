@@ -18,8 +18,9 @@ const studentMediaReview=require('./media-review-policy.cjs');
 const { capabilitiesFromMe, identityValid, desktopAllowed, sessionFailure } = require('./session-policy.cjs');
 const {accountStorage,serverIdentity,safeAccountPath,assertCleanTree,anonymousRuntime,legacyProjectsPresent}=require('./account-storage.cjs');
 const {classroomSource,classroomFromContext,checkClassroomContext,meetingGatewayPath}=require('./classroom-project.cjs');
-const {CODE_MODEL_ID,CODE_GATEWAY,CODE_MEETING_TEMPLATE,validUpstreamModelId,namedGatewayPath}=require('./named-model.cjs');
+const {isCustomProvider,validUpstreamModelId}=require('./named-model.cjs');
 const {VISION_PATH,normalizeVisionBinding,validateVisionPayload,matchesVisionBinding,visionMeetingPath}=require('./vision-policy.cjs');
+const {createVoiceDialogue,normalizeBinding:normalizeVoiceBinding,PATH:VOICE_DIALOGUE_PATH}=require('./voice-dialogue.cjs');
 const {ASR_PATH,normalizeAsrBinding,validateAsrRequest,asrPoints,matchesAsrBinding,asrMeetingPath,assertAsrResult}=require('./asr-policy.cjs');
 const {ROOT:KNOWLEDGE_ROOT,ANSWER_PATH:KNOWLEDGE_ANSWER,normalizeKnowledgeModels,validateKnowledgeSend,assertResolvedReferences,assertKnowledgeAnswer,samePin,knowledgeAnswerPath}=require('./knowledge-policy.cjs');
 const {ROOT:TEACHING_ROOT,MCP_PATH,PROTOCOL:MCP_PROTOCOL,SKILLS:TEACHING_SKILLS,normalizeCatalog:normalizeTeachingCatalog,intersectMcpTools,prepareToolArguments,normalizeToolResult,normalizeSkill}=require('./teaching-policy.cjs');
@@ -71,7 +72,6 @@ let pipelineGeneration = 0;
 let cloudModelCatalog = { mode: 'demo', source: 'local', default_model: 'kaka-local', models: [], allow_demo_fallback: true, provider_configured: false, upstream_model: null, error: null };
 let preferredModelId = null;
 let sessionDefaultModel=null,packageSelectionRequired=null;
-let namedSelectionRequired=false; // 已选编程模型失效后，恢复也须由本人重新选择。
 let modelSelectionOperation=null;
 let catalogRefreshSequence=0;
 let reasoningPreferences = {};
@@ -123,7 +123,16 @@ const micPermit=createMicPermission({owner:()=>mainWindow?.webContents,trustedUr
   isCurrent:c=>Boolean(c&&sameRunProject(c.projectId,c.expectedEpoch,c.expectedGeneration)&&c.expectedEpoch===sessionEpoch&&signedIn('ai.use')&&signedIn('work.manage')&&signedIn('work.read')),
   onStop:id=>{try{mainWindow?.webContents.send('mic:stopped',{recordId:id});}catch{}}
 });
-function retireLocalMultimodal(){micPermit.revoke();referenceReceipt=null;}
+const voiceDialogue=createVoiceDialogue({
+  checkProject:({projectId,expectedEpoch,expectedGeneration})=>{
+    const meta=asrProject(projectId,expectedEpoch,expectedGeneration);
+    if(!['teacher','org_admin'].includes(session.user?.role))throw asrError('语音对话尚不支持学生逐轮媒体审核。','student_media_review_unsupported',403);
+    if(!recovery.transport(API_BASE,app.isPackaged,process.env.NODE_ENV).safe)throw asrError('语音对话需要安全云端连接。','voice_https_required',403);
+    return classroomSource(meta);
+  },
+  checkClassroom:validateProjectClassroom,idle:chatIdle,cloudFetch
+});
+function retireLocalMultimodal(){micPermit.revoke();referenceReceipt=null;voiceDialogue.retire();}
 // ---------------------------------------------------------------------------
 // 安全路径工具
 // ---------------------------------------------------------------------------
@@ -431,7 +440,7 @@ function clearSession() {
   checkpointOperation=null;syncLeases.clear();projectGenerations.clear();deferredRuntime=false;deferredRuntimeStage='下次创作将启动新会话';engineTaskBindings.clear();
   session = { token: null, user: null, org: null };
   cloudModelCatalog = localModelCatalog('signed-out');
-  preferredModelId = null;sessionDefaultModel=null;packageSelectionRequired=null;namedSelectionRequired=false;modelSelectionOperation=null;refreshingModels=false;catalogRefreshSequence++;
+  preferredModelId = null;sessionDefaultModel=null;packageSelectionRequired=null;modelSelectionOperation=null;refreshingModels=false;catalogRefreshSequence++;
   reasoningPreferences = {};
   try { fs.rmSync(sessionFile(), { force: true }); } catch { /* ignore */ }
 }
@@ -475,7 +484,7 @@ function requireFileGeneration(id,expected){
 }
 function checkpointIdle({allowOwn=null}={}){
   return (!checkpointOperation||checkpointOperation===allowOwn)&&!activationPending&&!projectRuns.size&&!engineStartOperation&&!hermesRuntime?.active&&
-    !modelSelectionOperation&&!refreshingModels&&!visionOperation&&!asrOperation&&!referenceOperation&&!micPermit.busy()&&!pendingProjectWrites.size&&!syncLeases.size;
+    !modelSelectionOperation&&!refreshingModels&&!visionOperation&&!asrOperation&&!voiceDialogue.busy()&&!referenceOperation&&!micPermit.busy()&&!pendingProjectWrites.size&&!syncLeases.size;
 }
 function requireCheckpointIdle(options){
   if(!checkpointIdle(options))throw checkpointError('请先停止运行/创作，完成文件保存、媒体生成或云同步，再进行检查点操作。');
@@ -714,7 +723,7 @@ function applyVerifiedMe(me) {
 // ---------------------------------------------------------------------------
 // 云端代理（渲染层永远拿不到 token；所有请求经主进程带鉴权头）
 // ---------------------------------------------------------------------------
-async function cloudFetch(method, apiPath, body, timeoutMs = 20000, authToken = undefined, {noRedirect=false,includeRetryAfter=false,maxResponseBytes=0,noStore=false}={}) {
+async function cloudFetch(method, apiPath, body, timeoutMs = 20000, authToken = undefined, {noRedirect=false,includeRetryAfter=false,maxResponseBytes=0,noStore=false,signal}={}) {
   const requestEpoch=sessionEpoch;
   const m = String(method || 'GET').toUpperCase();
   if (!['GET', 'POST', 'PUT', 'DELETE'].includes(m)) throw new Error('不支持的请求方法');
@@ -727,7 +736,7 @@ async function cloudFetch(method, apiPath, body, timeoutMs = 20000, authToken = 
   if (body !== undefined && m !== 'GET' && m !== 'HEAD') { headers['Content-Type'] = 'application/json'; payload = JSON.stringify(body); }
   let res;
   try {
-    res = await fetch(`${API_BASE}${p}`, { method: m, headers, body: payload, signal: AbortSignal.timeout(timeoutMs), ...(noRedirect?{redirect:'error'}:{}),...(noStore?{cache:'no-store',credentials:'omit'}:{}) });
+    res = await fetch(`${API_BASE}${p}`, { method: m, headers, body: payload, signal: signal?AbortSignal.any([signal,AbortSignal.timeout(timeoutMs)]):AbortSignal.timeout(timeoutMs), ...(noRedirect?{redirect:'error'}:{}),...(noStore?{cache:'no-store',credentials:'omit'}:{}) });
   } catch (e) {
     if(requestEpoch!==sessionEpoch)return changedSession();
     return { ok: false, status: 0, error: { message: `连接不上云端服务（${API_BASE}）。请确认云服务已启动，或检查网络后重试。`, code: 'network_error' } };
@@ -1343,8 +1352,8 @@ const MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$/;
 const REASONING_EFFORTS = ['minimal', 'low', 'medium', 'high', 'xhigh'];
 const DEFAULT_REASONING = Object.freeze({ thinking: true, effort: 'low' });
 const REAL_PROVIDER_LABELS = Object.freeze({ deepseek: 'DeepSeek', doubao: '豆包' });
-const isRealProviderMode = (mode) => typeof mode === 'string' && Object.prototype.hasOwnProperty.call(REAL_PROVIDER_LABELS, mode);
-const realModelLabel = (cfg) => cfg?.unavailable?cfg.label:isRealProviderMode(cfg?.mode) ? `${REAL_PROVIDER_LABELS[cfg.mode]} · ${cfg.upstreamModel || cfg.id}` : 'kaka-local 本地演示模型';
+const isRealProviderMode = (mode) => typeof mode === 'string' && (Object.hasOwn(REAL_PROVIDER_LABELS,mode)||isCustomProvider(mode));
+const realModelLabel = (cfg) => cfg?.unavailable?cfg.label:isRealProviderMode(cfg?.mode) ? `${REAL_PROVIDER_LABELS[cfg.mode]||cfg.mode} · ${cfg.upstreamModel || cfg.id}` : 'kaka-local 本地演示模型';
 const LOCAL_MODEL_OPTION = Object.freeze({
   id: 'kaka-local', label: 'kaka-local · 本地离线演示', provider: 'local', demo: true,
   supportsReasoning: false, reasoningEfforts: [],
@@ -1355,7 +1364,7 @@ function localModelCatalog(source = 'local', error = null) {
   return {
     mode: 'demo', source, default_model: LOCAL_MODEL_OPTION.id, provider_configured: false,
     upstream_model: null, gateway_path: '/api/org/ai/hermes/v1', allow_demo_fallback: true,
-    models: [{ ...LOCAL_MODEL_OPTION }],vision_model:null,asr_model:null,knowledge_models:[],configured_default_model:'kaka-local',package_entitlement:normalizePackageEntitlement(null),error,
+    models: [{ ...LOCAL_MODEL_OPTION }],vision_model:null,asr_model:null,voice_dialogue_model:null,knowledge_models:[],configured_default_model:'kaka-local',package_entitlement:normalizePackageEntitlement(null),error,
   };
 }
 
@@ -1364,36 +1373,23 @@ function cleanModelText(value, fallback, max = 100) {
   return text || fallback;
 }
 
-function normalizeNamedModels(raw){
-  if(!Array.isArray(raw?.named_models))return [];
-  const item=raw.named_models.find(m=>m&&m.id===CODE_MODEL_ID);
-  if(!item||item.modality!=='code'||item.demo!==false||!isRealProviderMode(item.provider)||!validUpstreamModelId(item.upstream_model)||item.gateway_path!==CODE_GATEWAY||item.meeting_gateway_path!==CODE_MEETING_TEMPLATE)return [];
-  const providerLabel=REAL_PROVIDER_LABELS[item.provider];
-  const supportsReasoning=item.provider==='deepseek'&&item.supports_thinking===true;
-  const offered=Array.isArray(item.reasoning_efforts)?item.reasoning_efforts.filter(x=>REASONING_EFFORTS.includes(x)):[];
-  return [{id:CODE_MODEL_ID,modality:'code',named:true,provider:item.provider,demo:false,upstream_model:item.upstream_model,
-    gateway_path:item.gateway_path,meeting_gateway_path:item.meeting_gateway_path,
-    label:cleanModelText(item.label,`kaka-code · ${providerLabel} ${item.upstream_model}`,100),
-    description:cleanModelText(item.description,'独立编程模型 · 云端代理按用量计费',160),supportsReasoning,
-    reasoningEfforts:supportsReasoning?(offered.length?[...new Set(offered)]:[...REASONING_EFFORTS]):[]}];
-}
 function normalizeCloudModelCatalog(raw, source = 'cloud') {
   if(!raw||typeof raw!=='object')return localModelCatalog(source);
   const entitlement=normalizePackageEntitlement(raw.package_entitlement);
   const allowed=id=>!packageModelProblem(entitlement,id);
-  const named=(raw.mode==='demo'||isRealProviderMode(raw.mode))?normalizeNamedModels(raw).filter(m=>allowed(m.id)):[];
-  const vision=allowed('kaka-vision')?normalizeVisionBinding(raw.vision_model):null;
+  const vision=allowed(raw.vision_model?.id)?normalizeVisionBinding(raw.vision_model):null;
+  const voice=allowed('kaka-realtime')?normalizeVoiceBinding(raw.voice_dialogue_model):null;
   const asr=allowed('kaka-asr')?normalizeAsrBinding(raw.asr_model):null;
   const knowledge=normalizeKnowledgeModels(raw).filter(m=>allowed(m.id));
   const configured=typeof raw.configured_default_model==='string'&&MODEL_ID_RE.test(raw.configured_default_model)?raw.configured_default_model:typeof raw.default_model==='string'&&MODEL_ID_RE.test(raw.default_model)?raw.default_model:(isRealProviderMode(raw.mode)?'kaka-chat':'kaka-local');
-  const local=()=>({...localModelCatalog(source),configured_default_model:configured,default_model:raw.default_model===null?null:configured,package_entitlement:entitlement,models:[{...LOCAL_MODEL_OPTION},...named],vision_model:vision,asr_model:asr,knowledge_models:knowledge});
+  const local=()=>({...localModelCatalog(source),configured_default_model:configured,default_model:raw.default_model===null?null:configured,package_entitlement:entitlement,models:[{...LOCAL_MODEL_OPTION}],vision_model:vision,asr_model:asr,voice_dialogue_model:voice,knowledge_models:knowledge});
   if(!isRealProviderMode(raw.mode))return local();
-  const provider=raw.mode,providerLabel=REAL_PROVIDER_LABELS[provider];
+  const provider=raw.mode,providerLabel=REAL_PROVIDER_LABELS[provider]||provider;
   const rawModels=Array.isArray(raw.models)?raw.models.slice(0,16):[],real=[];
   for(const item of rawModels){
     if(!item||typeof item!=='object'||item.demo===true||item.provider!==provider)continue;
     const id=String(item.id||'');
-    if(!MODEL_ID_RE.test(id)||id===CODE_MODEL_ID||!allowed(id)||real.some(m=>m.id===id))continue;
+    if(id!=='kaka-chat'||!allowed(id)||real.some(m=>m.id===id))continue;
     // Logical model identity and upstream binding must be supplied together;
     // a missing or malformed binding is not authority to guess another model.
     const upstream=validUpstreamModelId(item.upstream_model)?item.upstream_model:'';
@@ -1404,21 +1400,19 @@ function normalizeCloudModelCatalog(raw, source = 'cloud') {
     const reasoningEfforts=supportsReasoning?(offeredEfforts.length?[...new Set(offeredEfforts)]:[...REASONING_EFFORTS]):[];
     real.push({id,label,provider,demo:false,upstream_model:upstream,supportsReasoning,reasoningEfforts,description:cleanModelText(item.description,`${providerLabel} 真实模型（${upstream}）· 云端代理转发 · 按指令用量结算机构积分`)});
   }
-  const models=[...real,{...LOCAL_MODEL_OPTION},...named];
+  const models=[...real,{...LOCAL_MODEL_OPTION}];
   const defaultModel=raw.default_model!==null&&real.some(m=>m.id===configured)?configured:null;
-  const gatewayPath=typeof raw.gateway_path==='string'&&/^\/api\/[A-Za-z0-9_\-/]{1,120}$/.test(raw.gateway_path)&&!raw.gateway_path.includes('..')?raw.gateway_path:'/api/org/ai/hermes/v1';
+  const gatewayPath='/api/org/ai/hermes/v1';
   return {mode:provider,source,default_model:defaultModel,configured_default_model:configured,upstream_model:real.find(m=>m.id===defaultModel)?.upstream_model||null,
-    gateway_path:gatewayPath,allow_demo_fallback:raw.allow_demo_fallback===true,provider_configured:true,models,vision_model:vision,asr_model:asr,knowledge_models:knowledge,package_entitlement:entitlement,error:null};
+    gateway_path:gatewayPath,allow_demo_fallback:raw.allow_demo_fallback===true,provider_configured:true,models,vision_model:vision,asr_model:asr,voice_dialogue_model:voice,knowledge_models:knowledge,package_entitlement:entitlement,error:null};
 }
 
 function modelPreferenceFile(){if(!activeAccount)throw new Error('无当前账号目录');return projectPath(path.join(activeAccount.root,'model-preference.json'));}
 function loadPreferredModel() {
-  namedSelectionRequired=false;
   try {
     const obj = JSON.parse(fs.readFileSync(modelPreferenceFile(), 'utf8'));
     const key=session.user?String(session.user.id):null;
     const id=key?obj?.byUser?.[key]:null;
-    namedSelectionRequired=id===CODE_MODEL_ID&&obj?.codeSelectionRequired?.[key]===true;
     return typeof id === 'string' && MODEL_ID_RE.test(id) ? id : null;
   } catch { return null; }
 }
@@ -1429,9 +1423,7 @@ function savePreferredModel(id) {
     try { obj = JSON.parse(fs.readFileSync(modelPreferenceFile(), 'utf8')) || {}; } catch { /* first write */ }
     const byUser = obj.byUser && typeof obj.byUser === 'object' ? { ...obj.byUser } : {};
     const key=String(session.user.id);byUser[key]=id;
-    const codeSelectionRequired=obj.codeSelectionRequired&&typeof obj.codeSelectionRequired==='object'?{...obj.codeSelectionRequired}:{};
-    codeSelectionRequired[key]=id===CODE_MODEL_ID&&namedSelectionRequired;
-    atomicWrite(modelPreferenceFile(), JSON.stringify({ byUser,codeSelectionRequired }, null, 2));
+    atomicWrite(modelPreferenceFile(), JSON.stringify({ ...obj,byUser }, null, 2));
   } catch { /* 偏好保存失败不影响当前选择 */ }
 }
 
@@ -1477,15 +1469,6 @@ function demoModelConfig() {
   };
 }
 
-function unavailableCodeConfig(){
-  const item=cloudModelCatalog.models.find(x=>x.named&&x.id===CODE_MODEL_ID);
-  const error=cloudModelCatalog.error?'无法确认编程模型 kaka-code 的最新配置，请刷新并主动选择模型。':item?'编程模型 kaka-code 已恢复可选，请主动重新选择后使用。':'编程模型 kaka-code 未配置或已停用，请主动选择其他模型。';
-  return {mode:'model-unavailable',provider:item?.provider||null,id:CODE_MODEL_ID,label:'kaka-code · 编程模型（不可用）',upstreamModel:item?.upstream_model||null,supportsReasoning:false,reasoning:null,gatewayBaseUrl:null,token:null,named:true,unavailable:true,error};
-}
-function markCodeSelectionRequired(){
-  if(preferredModelId!==CODE_MODEL_ID||namedSelectionRequired)return;
-  namedSelectionRequired=true;savePreferredModel(CODE_MODEL_ID);
-}
 function unavailableStudentConfig(id){
   const item=cloudModelCatalog.models.find(m=>m.id===id);
   const error=!protection.studentScopeGranted(studentProtection,'external_ai')?protection.CONSENT_MESSAGE:
@@ -1509,21 +1492,14 @@ function effectiveModelConfig() {
   if(packageSelectionRequired===wanted)return unavailablePaidConfig(wanted);
   if(student&&(!studentRealSelected||!protection.studentScopeGranted(studentProtection,'external_ai')||
      cloudModelCatalog.source!=='cloud'||cloudModelCatalog.error||!cloudModelCatalog.models.some(m=>m.id===wanted&&!m.demo)))return unavailableStudentConfig(wanted);
-  let opt;
-  if(wanted===CODE_MODEL_ID){
-    opt=cloudModelCatalog.models.find(m=>m.named&&m.id===CODE_MODEL_ID);
-    if(!opt||namedSelectionRequired||cloudModelCatalog.source!=='cloud'||cloudModelCatalog.error)return unavailableCodeConfig();
-  }else{
-    if(!isRealProviderMode(cloudModelCatalog.mode)||cloudModelCatalog.source!=='cloud'||cloudModelCatalog.error)return unavailablePaidConfig(wanted);
-    opt=cloudModelCatalog.models.find(m=>!m.named&&!m.demo&&m.id===wanted);
-    if(!opt)return unavailablePaidConfig(wanted);
-  }
-  const provider=opt.named?opt.provider:cloudModelCatalog.mode,upstreamModel=opt.upstream_model||cloudModelCatalog.upstream_model;
-  if(!validUpstreamModelId(upstreamModel))return opt.named?unavailableCodeConfig():unavailablePaidConfig(wanted);
+  if(wanted!=='kaka-chat'||!isRealProviderMode(cloudModelCatalog.mode)||cloudModelCatalog.source!=='cloud'||cloudModelCatalog.error)return unavailablePaidConfig(wanted);
+  const opt=cloudModelCatalog.models.find(m=>!m.demo&&m.id===wanted);
+  if(!opt)return unavailablePaidConfig(wanted);
+  const provider=cloudModelCatalog.mode,upstreamModel=opt.upstream_model;
+  if(!validUpstreamModelId(upstreamModel))return unavailablePaidConfig(wanted);
   const supportsReasoning=provider==='deepseek'&&opt.supportsReasoning===true;
-  const gateway=opt.named?(runtimeMeetingId===null?opt.gateway_path:namedGatewayPath(opt.id,runtimeMeetingId)):
-    (runtimeMeetingId===null?(cloudModelCatalog.gateway_path||'/api/org/ai/hermes/v1'):meetingGatewayPath(runtimeMeetingId));
-  return {mode:provider,provider,id:opt.id,label:opt.label,upstreamModel,named:opt.named===true,supportsReasoning,
+  const gateway=runtimeMeetingId===null?'/api/org/ai/hermes/v1':meetingGatewayPath(runtimeMeetingId);
+  return {mode:provider,provider,id:opt.id,label:opt.label,upstreamModel,supportsReasoning,
     reasoning:supportsReasoning?activeReasoningPreference(upstreamModel):null,gatewayBaseUrl:API_BASE+gateway,token:session.token};
 }
 
@@ -1531,7 +1507,7 @@ function modelDisplayMeta(cfg) {
   if(cfg.unavailable)return {model:cfg.id,modelLabel:cfg.label,upstreamModel:cfg.upstreamModel,mode:cfg.mode,modeLabel:cfg.packageError?'套餐权益限制':cfg.protectionRequired?'真实模型需本人重新选择':'所选模型暂不可用',provider:cfg.provider,demo:false,routing:'unavailable',modelUnavailable:true,modelError:cfg.error,packageError:cfg.packageError||null,supportsReasoning:false,reasoning:null};
   if (isRealProviderMode(cfg.mode)) {
     const supportsReasoning = cfg.mode === 'deepseek' && cfg.supportsReasoning === true;
-    const providerLabel = REAL_PROVIDER_LABELS[cfg.mode];
+    const providerLabel = REAL_PROVIDER_LABELS[cfg.mode]||cfg.mode;
     return {
       model: cfg.id, modelLabel: `${providerLabel} · ${cfg.upstreamModel}`, upstreamModel: cfg.upstreamModel, mode: cfg.mode,
       modeLabel: `Hermes Agent · ${providerLabel} ${cfg.upstreamModel}`, provider: cfg.mode, demo: false, routing: 'cloud-proxy',modelUnavailable:false,modelError:null,
@@ -1549,13 +1525,13 @@ function publicModelCatalog() {
   const c = cloudModelCatalog;
   const studentModels=isStudent()&&!c.models.some(m=>m.id===LOCAL_MODEL_OPTION.id)?[...c.models,{...LOCAL_MODEL_OPTION}]:c.models;
   return {
-    models: studentModels.filter(m=>!m.named||!c.error).map(m => ({
+    models: studentModels.map(m => ({
       id: m.id, label: m.label, provider: m.provider, demo: !!m.demo, upstream_model: m.upstream_model || null,named:m.named===true,modality:m.modality||'chat',
       supportsReasoning: m.supportsReasoning === true, reasoningEfforts: m.supportsReasoning ? [...(m.reasoningEfforts || [])] : [],
       description: m.description,
     })),
     modelCatalogMode: c.mode, modelCatalogSource: c.source, modelCatalogError: c.error || null,
-    visionModel:c.error?null:c.vision_model||null,asrModel:c.error?null:c.asr_model||null,knowledgeModels:c.error?[]:c.knowledge_models||[],
+    visionModel:c.error?null:c.vision_model||null,asrModel:c.error?null:c.asr_model||null,voiceDialogueModel:c.error||isStudent()?null:c.voice_dialogue_model||null,knowledgeModels:c.error?[]:c.knowledge_models||[],
     allowDemoFallback:true,packageEntitlement:c.package_entitlement||normalizePackageEntitlement(null),
     providerConfigured: !!c.provider_configured,
   };
@@ -1589,7 +1565,6 @@ async function refreshCloudModelCatalog() {
   const selected=selectedModelId();
   if(selected!==LOCAL_MODEL_OPTION.id&&packageModelProblem(cloudModelCatalog.package_entitlement,selected))packageSelectionRequired=selected;
   if(isStudent()&&preferredModelId&&preferredModelId!==LOCAL_MODEL_OPTION.id&&(cloudModelCatalog.error||cloudModelCatalog.source!=='cloud'||!cloudModelCatalog.models.some(m=>m.id===preferredModelId&&!m.demo)))studentRealSelected=false;
-  if(preferredModelId===CODE_MODEL_ID&&(cloudModelCatalog.error||!cloudModelCatalog.models.some(m=>m.named&&m.id===CODE_MODEL_ID)))markCodeSelectionRequired();
   return cloudModelCatalog;
 }
 
@@ -1826,7 +1801,7 @@ function materialProject(req,op){
  if(!sameRunProject(req.projectId,req.expectedEpoch,req.expectedGeneration))throw courseAssets.fail('activation_changed','当前作品已切换，请重新打开素材库。',409);
  projectWriter(req.projectId,req.expectedEpoch,req.expectedGeneration,{allowCreativeImport:op});
  const meta=requireExistingProject(req.projectId);
- if(!sameRunProject(req.projectId,req.expectedEpoch,req.expectedGeneration)||engineStartOperation||hermesRuntime?.active||projectRuns.size||syncLeases.size||visionOperation||asrOperation||teachingOperation||sharingOperation||modelSelectionOperation)throw courseAssets.fail('material_import_busy','请先完成当前创作、运行或同步，再明确导入素材。',409);
+ if(!sameRunProject(req.projectId,req.expectedEpoch,req.expectedGeneration)||engineStartOperation||hermesRuntime?.active||projectRuns.size||syncLeases.size||visionOperation||asrOperation||voiceDialogue.busy()||teachingOperation||sharingOperation||modelSelectionOperation)throw courseAssets.fail('material_import_busy','请先完成当前创作、运行或同步，再明确导入素材。',409);
  return meta;
 }
 async function materialTransfer(action,input){
@@ -2130,6 +2105,7 @@ function registerIpc() {
     // RAG answers must use the project/session-bound agent bridge, not a
     // generic cloud request that could bypass the explicit model/refs consent.
     if(endpoint===referenceMedia.ROOT||endpoint.startsWith(referenceMedia.ROOT+'/'))return {ok:false,status:403,error:{code:'reference_ipc_required',message:'参考生成必须经当前作品专用确认入口。'}};
+    if(endpoint===VOICE_DIALOGUE_PATH||endpoint.startsWith(VOICE_DIALOGUE_PATH+'/'))return {ok:false,status:403,error:{code:'voice_ipc_required',message:'请在当前作品的语音对话中确认录音。'}};
     if(endpoint===ASR_PATH||endpoint.startsWith(ASR_PATH+'/'))return {ok:false,status:403,error:{code:'asr_ipc_required',message:'语音转写必须使用当前作品专用的音频确认操作。'}};
     if(endpoint===studentMediaReview.ROOT||endpoint.startsWith(studentMediaReview.ROOT+'/'))return {ok:false,status:403,error:{code:'media_review_ipc_required',message:'学生媒体审核须使用本人当前作品专用入口。'}};
     if(endpoint===SHARE_ROOT||endpoint.startsWith(SHARE_ROOT+'/'))return {ok:false,status:403,error:{code:'share_ipc_required',message:'公开分享必须从已验证的本人作品操作。'}};
@@ -2142,7 +2118,7 @@ function registerIpc() {
       if(String(method).toUpperCase()!=='POST'||!Number.isSafeInteger(expectedEpoch))return {ok:false,status:400,error:{code:'invalid_vision_request',message:'图片理解必须使用当前登录会话确认。'}};
       if(typeof projectId!=='string'||!/^[a-z0-9][a-z0-9-]{0,63}$/.test(projectId))return {ok:false,status:400,error:{code:'project_required',message:'请先打开本人作品，再使用图片理解。'}};
       if(checkpointOperation||projectRuns.size)return checkpointFailure(checkpointError('检查点恢复或 Python 运行正在进行，暂不可调用图片理解。'));
-      if(asrOperation||referenceOperation||micPermit.busy())return asrFailure(asrError('语音转写正在进行，请稍候。','asr_busy'));
+      if(asrOperation||voiceDialogue.busy()||referenceOperation||micPermit.busy())return asrFailure(asrError('语音转写正在进行，请稍候。','asr_busy'));
       if(visionOperation)return {ok:false,status:409,error:{code:'vision_busy',message:'上一张图片仍在分析，请勿重复提交。'}};
       const epoch=sessionEpoch,op={epoch,projectId};visionOperation=op;
       try{
@@ -2159,7 +2135,7 @@ function registerIpc() {
         ensureSameSession(epoch,'ai.use','work.manage');
         const r=await cloudFetch('GET','/api/org/ai/runtime-config',undefined,3500);
         ensureSameSession(epoch,'ai.use','work.manage');
-        if(r.ok)assertPackagePaid(normalizePackageEntitlement(r.data?.data?.package_entitlement),'kaka-vision');
+        if(r.ok)assertPackagePaid(normalizePackageEntitlement(r.data?.data?.package_entitlement),r.data?.data?.vision_model?.id);
         const binding=r.ok?normalizeVisionBinding(r.data?.data?.vision_model):null;
         if(!binding)throw Object.assign(new Error('无法确认图片理解模型的最新配置，请刷新并重新确认。'),{status:503,code:'model_not_configured'});
         if(!matchesVisionBinding(clean,binding))throw Object.assign(new Error('图片理解服务配置已变化，请刷新并重新确认服务商。'),{status:409,code:'vision_model_changed'});
@@ -2183,7 +2159,7 @@ function registerIpc() {
     }
     const mediaCreate=['/api/org/ai/image-generate','/api/org/ai/video-generate','/api/org/ai/audio-generate'].includes(endpoint)&&String(method).toUpperCase()==='POST';
     if(mediaCreate){
-      if(asrOperation||referenceOperation||micPermit.busy())return asrFailure(asrError('语音转写正在进行，请稍候。','asr_busy'));
+      if(asrOperation||voiceDialogue.busy()||referenceOperation||micPermit.busy())return asrFailure(asrError('语音转写正在进行，请稍候。','asr_busy'));
       if(typeof projectId!=='string'||!/^[a-z0-9][a-z0-9-]{0,63}$/.test(projectId))return {ok:false,status:400,error:{code:'project_required',message:'请先打开合法的作品，再生成媒体。'}};
       const epoch=sessionEpoch;let write;
       try{
@@ -2196,6 +2172,9 @@ function registerIpc() {
         const catalog=await cloudFetch('GET','/api/org/ai/runtime-config',undefined,3500);
         ensureSameSession(epoch,'work.manage','ai.use');projectWriter(projectId,epoch,expectedGeneration);
         const modelId=body?.model;
+        const supported=endpoint.endsWith('/audio-generate')?['kaka-voice','kaka-podcast']:endpoint.endsWith('/image-generate')?['kaka-image']:['kaka-video'];
+        if(!supported.includes(modelId))throw studentMediaReview.err('该模型不能用于当前生成任务。','invalid_media_model',400);
+        if(isStudent()&&modelId==='kaka-podcast')throw studentMediaReview.err('播客尚未接入学生媒体审核，未发起生成。','student_media_review_unavailable',403);
         assertPackagePaid(normalizePackageEntitlement(catalog.ok?catalog.data?.data?.package_entitlement:null),modelId);
         if(isStudent()){
           const kind=endpoint.includes('image-generate')?'image':endpoint.includes('audio-generate')?'audio':'video';
@@ -2211,7 +2190,7 @@ function registerIpc() {
         }
         body={...body};delete body.meeting_id;
         if(source)body.meeting_id=source.meetingId;
-        return await cloudFetch(method,apiPath,body);
+        return await cloudFetch(method,endpoint,body,240000,undefined,{noRedirect:true});
       }catch(e){return epoch!==sessionEpoch?changedSession():classroomFailure(e);}
       finally{if(write)pendingProjectWrites.delete(write);}
     }
@@ -2497,6 +2476,7 @@ function registerIpc() {
   ipcMain.handle('reference:poll',(_e,e)=>referenceFollow('poll',e));
   ipcMain.handle('reference:save',(_e,e)=>referenceFollow('save',e));
   ipcMain.handle('reference:discard',(_e,e)=>referenceFollow('discard',e));
+  for(const action of ['config','turn','end'])ipcMain.handle('voice-dialogue:'+action,(_e,envelope)=>voiceDialogue.request(action,envelope));
   ipcMain.handle('asr:config',(_e,envelope)=>asrConfig(envelope));
   ipcMain.handle('asr:transcribe',(_e,envelope)=>asrTranscribe(envelope));
 
@@ -2561,7 +2541,7 @@ function registerIpc() {
     if(!Number.isSafeInteger(expectedEpoch)||expectedEpoch!==sessionEpoch)return {ok:false,code:'session_changed',error:'登录会话已变更，请重新确认引用。'};
     if(!signedIn('knowledge.search')||!signedIn('ai.use')||!signedIn('work.manage'))return {ok:false,code:'forbidden',error:'当前账号未开通知识引用或 AI 创作权限。'};
     if(typeof projectId!=='string'||!/^[a-z0-9][a-z0-9-]{0,63}$/.test(projectId)||typeof requestId!=='string'||!/^[-A-Za-z0-9._:]{1,120}$/.test(requestId))return {ok:false,code:'project_required',error:'请在当前作品中明确选择引用。'};
-    if(checkpointOperation||projectRuns.size||asrOperation||referenceOperation||micPermit.busy()||engineStartOperation||refreshingModels||modelSelectionOperation||hermesRuntime?.active)return {ok:false,code:'engine_busy',error:'请先完成正在进行的创作或模型切换。'};
+    if(checkpointOperation||projectRuns.size||asrOperation||voiceDialogue.busy()||referenceOperation||micPermit.busy()||engineStartOperation||refreshingModels||modelSelectionOperation||hermesRuntime?.active)return {ok:false,code:'engine_busy',error:'请先完成正在进行的创作或模型切换。'};
     try{requireFileGeneration(projectId,expectedGeneration);}catch(e){return {ok:false,code:e.code,error:e.message};}
     const epoch=sessionEpoch,op={epoch,projectId,requestId,cancelled:false,kind:'knowledge'};engineStartOperation=op;
     const current=()=>engineStartOperation===op&&!op.cancelled&&epoch===sessionEpoch&&signedIn('knowledge.search')&&signedIn('ai.use')&&signedIn('work.manage');
@@ -2580,7 +2560,7 @@ function registerIpc() {
       const cfg=effectiveModelConfig(),binding=(cloudModelCatalog.knowledge_models||[]).find(m=>m.id===cfg.id);
       if(cfg.packageError)return {ok:false,code:cfg.packageError,status:403,error:cfg.error,engineStatus:currentEngineStatus()};
       if(cfg.unavailable||!isRealProviderMode(cfg.mode)||!binding||cloudModelCatalog.error||cloudModelCatalog.source!=='cloud'||cfg.provider!==binding.provider||cfg.upstreamModel!==binding.upstream_model)
-        return {ok:false,code:'knowledge_model_required',error:'当前模型不能进行真实引用问答，请主动选择已配置的聊天或编程模型。',engineStatus:currentEngineStatus()};
+        return {ok:false,code:'knowledge_model_required',error:'当前模型不能进行真实引用问答，请主动选择已配置的对话模型。',engineStatus:currentEngineStatus()};
       if(!samePin(input.pin,binding))return {ok:false,code:'knowledge_model_changed',error:'模型绑定已变化，请重新选择引用并确认服务商。',engineStatus:currentEngineStatus()};
       if(source)await validateProjectClassroom(source,epoch,{needsQuota:true});
       if(!current())return stopped();
@@ -2615,7 +2595,7 @@ function registerIpc() {
   ipcMain.handle('engine:start', async (_e, { projectId,instruction,requestId,expectedEpoch,expectedGeneration } = {}) => {
     if(expectedEpoch!=null&&expectedEpoch!==sessionEpoch)return {ok:false,code:'session_changed',error:'登录会话已变更，已停止操作。'};
     if(!signedIn('ai.use')||!signedIn('work.manage'))return aiDenied();
-    if(checkpointOperation||projectRuns.size||asrOperation||referenceOperation||micPermit.busy()||engineStartOperation||refreshingModels||modelSelectionOperation||hermesRuntime?.active)return {ok:false,code:'engine_busy',error:'阿飞正在处理上一个创作任务，请稍等。'};
+    if(checkpointOperation||projectRuns.size||asrOperation||voiceDialogue.busy()||referenceOperation||micPermit.busy()||engineStartOperation||refreshingModels||modelSelectionOperation||hermesRuntime?.active)return {ok:false,code:'engine_busy',error:'阿飞正在处理上一个创作任务，请稍等。'};
     try{projectWriter(projectId,expectedEpoch,expectedGeneration);}catch(e){return {ok:false,code:e.code||'project_unavailable',error:e.message};}
     if(requestId!==undefined&&(typeof requestId!=='string'||!/^[-A-Za-z0-9._:]{1,120}$/.test(requestId)))return {ok:false,code:'request_invalid',error:'创作请求标识不合法。'};
     const op={epoch:sessionEpoch,projectId,generation:generationFor(projectId),requestId:requestId||'request-native-'+crypto.randomBytes(16).toString('hex'),cancelled:false,pipeline:null,terminal:false};
@@ -2728,18 +2708,17 @@ function registerIpc() {
         if(blocked)return {ok:false,code:blocked.code,error:blocked.message,status:currentEngineStatus()};
       }
       const option=modelId===LOCAL_MODEL_OPTION.id?LOCAL_MODEL_OPTION:cloudModelCatalog.models.find(m=>m.id===modelId);
-      if (!option||modelId===CODE_MODEL_ID&&cloudModelCatalog.error) {
-        if(preferredModelId===CODE_MODEL_ID&&effectiveModelConfig().unavailable&&runtimeSignature(effectiveModelConfig())!==appliedModelSignature)await restartRuntimePipeline();
+      if (!option||modelId!==LOCAL_MODEL_OPTION.id&&cloudModelCatalog.error) {
         if(epoch!==sessionEpoch)return changedSession();
         return {ok:false,code:'model_unavailable',error:'这个模型当前不可用，请刷新模型列表或检查管理后台配置。',status:currentEngineStatus()};
       }
-      const previous=preferredModelId,previousRequired=namedSelectionRequired,previousStudentSelected=studentRealSelected,previousPackageRequired=packageSelectionRequired;
+      const previous=preferredModelId,previousStudentSelected=studentRealSelected,previousPackageRequired=packageSelectionRequired;
       if(student)studentRealSelected=!option.demo;
       runtimeMeetingId=null;
-      preferredModelId=modelId;namedSelectionRequired=false;packageSelectionRequired=null;
+      preferredModelId=modelId;packageSelectionRequired=null;
       savePreferredModel(modelId);
       try { await applyModelRouting({ forceRestart: true }); }
-      catch (e) { if(epoch!==sessionEpoch)return changedSession(); preferredModelId=previous;namedSelectionRequired=previousRequired;packageSelectionRequired=previousPackageRequired;studentRealSelected=previousStudentSelected&&protection.studentScopeGranted(studentProtection,'external_ai');savePreferredModel(previous); return { ok: false, error: String(e?.message || e) }; }
+      catch (e) { if(epoch!==sessionEpoch)return changedSession(); preferredModelId=previous;packageSelectionRequired=previousPackageRequired;studentRealSelected=previousStudentSelected&&protection.studentScopeGranted(studentProtection,'external_ai');savePreferredModel(previous); return { ok: false, error: String(e?.message || e) }; }
       if(epoch!==sessionEpoch)return changedSession();
       const cfg = effectiveModelConfig();
       if(cfg.unavailable)return {ok:false,code:'model_unavailable',error:cfg.error,status:currentEngineStatus()};

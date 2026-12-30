@@ -2,6 +2,7 @@ import React,{useEffect,useRef,useState} from 'react';
 import {k} from '../cloud.js';
 import {requestProjectMedia} from '../classroom-work.mjs';
 import {MEDIA_REVIEW_STATE,mediaRequestId,unwrapMediaReply} from './StudentInputMediaReview.jsx';
+import AudioOptions,{mediaInstruction} from './AudioOptions.jsx';
 import {Icon} from '../components/Icons.jsx';
 const kindLabels={image:'图片',audio:'WAV 语音',video:'视频'};
 const opNames={vision_input:'图片理解输入',asr_input:'语音转写输入',image_output:'生成图片',audio_output:'生成音频'};
@@ -9,6 +10,7 @@ export default function StudentGeneratedMedia({tool,session,projectId,generation
  const env={projectId,expectedEpoch:session?.epoch,expectedGeneration:generation},kind=tool.kind;
  const [policy,setPolicy]=useState(null),[rows,setRows]=useState([]),[page,setPage]=useState(1),[total,setTotal]=useState(0),[loading,setLoading]=useState(true);
  const [prompt,setPrompt]=useState(''),[accepted,setAccepted]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState(''),[notice,setNotice]=useState(''),[saved,setSaved]=useState(null);
+ const [options,setOptions]=useState({}),text=mediaInstruction(tool.slot,prompt,options);
  const alive=useRef(true),lock=useRef(false),seq=useRef(0),retry=useRef(null);
  const request=(action,extra={})=>{if(!k.mediaReview?.request)throw Error('当前桌面未安装安全媒体审核入口，请联系管理员更新。');return k.mediaReview.request({action,...env,...extra}).then(unwrapMediaReply);};
  async function refresh(p=page){
@@ -21,8 +23,8 @@ export default function StudentGeneratedMedia({tool,session,projectId,generation
  useEffect(()=>{alive.current=true;void refresh(1);return()=>{alive.current=false;seq.current++;};},[]);
  const ready=kind!=='video'&&policy?.ready===true&&!loading&&policy?.model===tool.slot;
  async function generate(){
-  if(!ready||!accepted||!prompt.trim()||busy||lock.current)return;
-  const text=prompt.trim(),pin=policy.binding_version,signature=JSON.stringify([kind,text,pin]);
+  if(!ready||!accepted||!text||text.length>2000||busy||lock.current)return;
+  const pin=policy.binding_version,signature=JSON.stringify([kind,text,pin]);
   if(!retry.current||retry.current.signature!==signature)retry.current={signature,id:mediaRequestId()};
   const id=retry.current.id;setBusy(true);lock.current=true;setAccepted(false);setError('');setNotice('');
   try{
@@ -54,8 +56,10 @@ export default function StudentGeneratedMedia({tool,session,projectId,generation
  <div className="km-media-model-line"><b>{loading?'正在核对独立交付配置…':ready?policy.provider+' · '+policy.upstream_model:'未开通可验证的学生媒体交付'}</b><button className="km-ghost-btn" disabled={busy||loading} onClick={()=>void refresh(1)}>刷新配置及审核</button></div>
  {!ready&&!loading&&<p className="km-media-notice" role="status">{kind==='video'?'学生视频暂未具备经核实的人工审核交付协议，不会发送新付费请求。':'请平台管理员明确绑定支持'+kindLabels[kind]+'内联原件的真实模型，并启用独立学生人工审核交付；当前不会发送付费生成。'}</p>}
  {kind!=='video'&&<><label className="km-media-label">生成提示词<textarea className="km-media-prompt" aria-label="学生媒体生成提示词" rows={3} maxLength={2000} value={prompt} disabled={busy||!ready} onChange={e=>{setPrompt(e.target.value);setAccepted(false);}}/></label>
- <label className="vision-confirm"><input type="checkbox" aria-label="确认生成结果先交机构人工审核" checked={accepted} disabled={busy||!ready||!prompt.trim()} onChange={e=>setAccepted(e.target.checked)}/><span>我确认向已核对的模型发送这段无私密信息的提示词，并允许本机构有权审核员查看本次生成原件。实际生成按模型扣机构积分，审核通过之前不会显示或保存原始结果。</span></label>
- <button className="km-btn" disabled={!ready||busy||!accepted||!prompt.trim()} onClick={generate}>{busy?'处理中…':'确认生成并送人工审核'}</button></>}
+ {kind==='audio'&&<AudioOptions slot={tool.slot} options={options} disabled={!ready||busy} onChange={next=>{setOptions(next);setAccepted(false);}}/>}
+ {text.length>2000&&<p className="km-media-notice" role="alert">生成内容含声音设置不能超过 2000 字。</p>}
+ <label className="vision-confirm"><input type="checkbox" aria-label="确认生成结果先交机构人工审核" checked={accepted} disabled={busy||!ready||!text||text.length>2000} onChange={e=>setAccepted(e.target.checked)}/><span>我确认向已核对的模型发送这段无私密信息的提示词{kind==='audio'&&'和声音设置'}，并允许本机构有权审核员查看本次生成原件。实际生成按模型扣机构积分，审核通过之前不会显示或保存原始结果。</span></label>
+ <button className="km-btn" disabled={!ready||busy||!accepted||!text||text.length>2000} onClick={generate}>{busy?'处理中…':'确认生成并送人工审核'}</button></>}
  {error&&<p className="km-media-notice is-error" role="alert">{error}</p>}{notice&&<p className="km-media-status" role="status">{notice}</p>}
  <div style={{marginTop:18}}><b>本人当前课堂/个人范围的审核记录</b><p className="km-media-footnote">审核及原件最长保留 24 小时。待审或拒绝的输出不可读取；撤回或过期不自动退还已发生费用。</p>
  {!rows.length&&!loading&&<p>暂无此范围审核记录。</p>}
