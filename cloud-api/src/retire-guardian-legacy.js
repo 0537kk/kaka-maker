@@ -4,7 +4,7 @@
 const TABLES=[
  'guardian_links','guardian_accounts','guardian_sessions','guardian_rate_events',
  'guardian_notice_org_settings','guardian_notice_preferences','guardian_notices',
- 'guardian_academic_permissions','guardian_academic_events','org_notify_settings',
+ 'guardian_academic_permissions','guardian_academic_events','org_notify_settings','mp_visitors',
 ];
 const OPERATIONAL_TRIGGERS=[
  'guardian_link_revoke_sessions','guardian_revoke_on_student_change','guardian_revoke_on_student_delete',

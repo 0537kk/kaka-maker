@@ -75,7 +75,7 @@ export async function buildApp({ db, cloudDir = CLOUD_DIR, logger = false, payme
     try{for(let i=0;i<2;i++){const v=decodeURIComponent(pathname);if(v===pathname)break;pathname=v;}}catch{/* malformed path follows normal routing */}
     const parts=pathname.toLowerCase().split('/').filter(Boolean);
     if(parts[0]==='api')parts.shift();
-    const visitor=name=>name==='guardian'||name?.startsWith('guardian-')||name==='wechat-notify'||name==='wechat-subscription'||name==='notify-settings';
+    const visitor=name=>name==='guardian'||name?.startsWith('guardian-')||name==='wechat-notify'||name==='wechat-subscription'||name==='notify-settings'||['mp-notify','mp-visitors','wechat-mini'].includes(name);
     if(visitor(parts[0])||['org','admin'].includes(parts[0])&&visitor(parts[1]))return reply.header('Cache-Control','private, no-store, max-age=0').code(404).send({error:{code:'not_found',message:'接口不存在'}});
   });
 

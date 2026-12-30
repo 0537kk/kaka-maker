@@ -201,7 +201,6 @@ loop();
     const kb2 = insertRow(db, 'knowledge_bases', { org_id: org1, name: '咔咔创客教师手册', description: '本机构课堂流程、账号与积分说明。', doc_count: 2, status: 'published', created_at: t });
     for (const [title, content] of [['上课流程速查', '① 机构管理员在「班级管理」确认班级与学员；② 老师在「教学首页」选择课时并点击「开启课堂」；③ 学生输入课堂码加入；④ 学生用 AI 对话时每次扣减机构积分并计入次数；⑤ 老师超管可在「积分用量」查看明细。'], ['学员账号与积分规则', '每位学员的套餐开通会按「月积分 × 月数」发放到机构积分池；AI 对话按输入/输出 token 估算扣点。若机构余额不足，AI 调用会提示余额不足，请先在「积分充值」充值。']]) insertRow(db, 'knowledge_docs', { kb_id: kb2, title, content, created_at: t });
     // 访客/接入事件（少量演示数据，不来自原站）
-    for (const [openid, nickname, city] of [['demo_mp_0001', '小树苗', '杭州'], ['demo_mp_0002', '爱画画的豆豆', '宁波'], ['demo_mp_0003', '编程小达人', '温州']]) insertRow(db, 'mp_visitors', { openid, nickname, city, visited_at: t, created_at: t });
 
     out = { org1, org2, adminId, o1admin, teacher1, stu1, stu2, pkg1, pkg2, pkg3, c1, c2, c3, c4, l1, l2, l21, l31, l32, l41, cls1, w1, w2, w3, tr1, tr2, kb1, kb2 };
   });

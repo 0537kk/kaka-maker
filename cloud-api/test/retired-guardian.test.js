@@ -9,7 +9,7 @@ const {openDb,row,rows,insertRow,run,CURRENT_SCHEMA_VERSION}=await import('../sr
 const {buildApp}=await import('../src/app.js');const {signToken}=await import('../src/auth.js');const {capabilitiesFor}=await import('../src/permissions.js');
 const {maintenanceStatus,runMaintenance}=await import('../src/maintenance.js');
 const at=Date.now()-60000,sha=s=>crypto.createHash('sha256').update(s).digest('hex');
-const historicalTables=['guardian_links','guardian_accounts','guardian_sessions','guardian_rate_events','guardian_notice_org_settings','guardian_notice_preferences','guardian_notices','guardian_academic_permissions','guardian_academic_events','org_notify_settings'];
+const historicalTables=['guardian_links','guardian_accounts','guardian_sessions','guardian_rate_events','guardian_notice_org_settings','guardian_notice_preferences','guardian_notices','guardian_academic_permissions','guardian_academic_events','org_notify_settings','mp_visitors'];
 const all=(db,table)=>rows(db,'SELECT * FROM '+table+' ORDER BY rowid');
 function roles(db){
  const org=insertRow(db,'orgs',{name:'Synthetic org',balance_points:85}),other=insertRow(db,'orgs',{name:'Other org'});
@@ -38,6 +38,7 @@ function legacyV31(file){
  const unread=notice('unread','unread'),read=notice('read','read'),cancelled=notice('cancelled','cancelled');
  insertRow(db,'guardian_academic_permissions',{link_id:live,org_id:org,student_id:student,account_id:liveA,org_authorized:1,guardian_authorized:1,revision:2,updated_ms:at+2000});
  for(const [revision,role,actor,action] of [[1,'org_admin',manager,'org_enable'],[2,'guardian',liveA,'guardian_enable']])insertRow(db,'guardian_academic_events',{link_id:live,org_id:org,revision,actor_role:role,actor_id:actor,action,created_ms:at+2000});
+ insertRow(db,'mp_visitors',{openid:'synthetic-legacy-visitor',nickname:'Historical fixture',city:'Synthetic city',visited_at:'2026-01-01'});
  insertRow(db,'org_notify_settings',{org_id:org,master_enabled:1,bound:1,schedule_time:'12:00',updated_at:'2026-01-01'});
  insertRow(db,'inbox_messages',{org_id:org,user_id:manager,title:'Institution message',body:'Fixture'});
  insertRow(db,'student_safety_consents',{org_id:org,student_id:student,scope:'external_ai',status:'granted',revision:1,verified_by:manager,verified_ms:at,expires_ms:at+31536000000,updated_ms:at});
@@ -63,10 +64,13 @@ test('actual v31 legacy active/pending credentials, notices, independent academi
  const p=row(db,'SELECT * FROM guardian_academic_permissions WHERE link_id=?',[live]);assert.deepEqual([p.org_authorized,p.guardian_authorized,p.revision],[0,0,3]);
  assert.equal(row(db,'SELECT action FROM guardian_academic_events WHERE revision=3').action,'link_revoked');
  assert.deepEqual(Object.values(row(db,'SELECT master_enabled,bound FROM org_notify_settings')),[0,0]);
- for(const table of ['guardian_accounts','guardian_rate_events','users','orgs','student_safety_consents','student_safety_consent_events','inbox_messages'])assert.deepEqual(all(db,table),before[table],table);
+ for(const table of ['guardian_accounts','guardian_rate_events','mp_visitors','users','orgs','student_safety_consents','student_safety_consent_events','inbox_messages'])assert.deepEqual(all(db,table),before[table],table);
  assert.throws(()=>run(db,"UPDATE guardian_links SET status='active',revoked_ms=NULL WHERE id=?",[live]));
  assert.throws(()=>run(db,'UPDATE guardian_sessions SET revoked_ms=NULL WHERE id=?',[session]));
  assert.throws(()=>run(db,'DELETE FROM guardian_notices WHERE id=?',[read]));
+ assert.throws(()=>run(db,'UPDATE mp_visitors SET nickname=?',['attempted change']));
+ assert.throws(()=>insertRow(db,'mp_visitors',{openid:'attempted-new-visitor'}));
+ assert.throws(()=>run(db,'DELETE FROM mp_visitors'));
  assert.throws(()=>insertRow(db,'guardian_rate_events',{action:'login',identity_digest:sha('new'),ip_digest:sha('newip'),created_ms:Date.now()}));
  const app=await buildApp({db,cloudDir:root});try{for(const [url,code] of [['/api/guardian/me',404],['/api/guardian/summary',404],['/api/auth/me',401]])assert.equal((await app.inject({url,headers:{authorization:'Guardian '+fixture.token}})).statusCode,code);}finally{await app.close();}
  const snapshot=Object.fromEntries(historicalTables.map(t=>[t,all(db,t)]));const opened=openDb(fixture.file);
@@ -75,9 +79,9 @@ test('actual v31 legacy active/pending credentials, notices, independent academi
 test('fresh DB four roles only; old provider and HTML/API routes absent even with obsolete env/old auth; retained institutional inbox and safeguards',async t=>{
  const db=openDb(':memory:'),ids=roles(db),app=await buildApp({db,cloudDir:root});t.after(async()=>{await app.close();db.close()});
  const call=(actor,method,url,payload)=>app.inject({method,url,headers:actor?{authorization:typeof actor==='string'?actor:'Bearer '+signToken(row(db,'SELECT * FROM users WHERE id=?',[actor]))}:{},...(payload===undefined?{}:{payload})});
- const retired=[['GET','/api/guardian/status'],['POST','/api/guardian/claim'],['POST','/api/guardian/login'],['GET','/api/guardian/me'],['GET','/api/guardian/summary'],['POST','/api/guardian/logout'],['GET','/api/guardian/notices/preferences'],['PUT','/api/guardian/notices/preferences'],['GET','/api/guardian/notices'],['POST','/api/guardian/notices/1/read'],['GET','/api/guardian/wechat/status'],['GET','/api/guardian/academic-permission'],['PUT','/api/guardian/academic-permission'],['GET','/api/guardian/academic-summary'],['GET','/api/guardian/student-protection'],['GET','/api/org/guardian/status'],['GET','/api/org/guardian-links'],['POST','/api/org/guardian-links'],['POST','/api/org/guardian-links/1/revoke'],['GET','/api/org/guardian-notices'],['GET','/api/org/guardian-notices/settings'],['PUT','/api/org/guardian-notices/settings'],['GET','/api/org/guardian-notices/recipients'],['POST','/api/org/guardian-notices'],['GET','/api/org/guardian-academic-permissions'],['PUT','/api/org/guardian-academic-permissions/1'],['GET','/api/org/guardian-academic-summary'],['GET','/api/admin/guardian-links/summary'],['GET','/api/admin/wechat-notify/status'],['GET','/api/org/notify-settings'],['PUT','/api/org/notify-settings']];
+ const retired=[['GET','/api/guardian/status'],['POST','/api/guardian/claim'],['POST','/api/guardian/login'],['GET','/api/guardian/me'],['GET','/api/guardian/summary'],['POST','/api/guardian/logout'],['GET','/api/guardian/notices/preferences'],['PUT','/api/guardian/notices/preferences'],['GET','/api/guardian/notices'],['POST','/api/guardian/notices/1/read'],['GET','/api/guardian/wechat/status'],['GET','/api/guardian/academic-permission'],['PUT','/api/guardian/academic-permission'],['GET','/api/guardian/academic-summary'],['GET','/api/guardian/student-protection'],['GET','/api/org/guardian/status'],['GET','/api/org/guardian-links'],['POST','/api/org/guardian-links'],['POST','/api/org/guardian-links/1/revoke'],['GET','/api/org/guardian-notices'],['GET','/api/org/guardian-notices/settings'],['PUT','/api/org/guardian-notices/settings'],['GET','/api/org/guardian-notices/recipients'],['POST','/api/org/guardian-notices'],['GET','/api/org/guardian-academic-permissions'],['PUT','/api/org/guardian-academic-permissions/1'],['GET','/api/org/guardian-academic-summary'],['GET','/api/admin/guardian-links/summary'],['GET','/api/admin/wechat-notify/status'],['GET','/api/org/notify-settings'],['PUT','/api/org/notify-settings'],['GET','/api/admin/mp-visitors'],['GET','/api/admin/mp-visitors/1'],['GET','/api/org/mp-notify'],['GET','/api/admin/wechat-mini']];
  for(const [method,url] of retired)for(const actor of [null,ids.platform,ids.manager,'Guardian '+crypto.randomBytes(32).toString('base64url')])assert.equal((await call(actor,method,url,method==='GET'?undefined:{})).statusCode,404,method+' '+url);
- for(const url of ['/guardian','/guardian/','/guardian/summary','/org/guardian-links','/org/guardian-notices','/admin/guardian-links','/org/notify-settings','/admin/wechat-notify','/org/guard%69an-links']){const r=await call(null,'GET',url);assert.equal(r.statusCode,404,url);assert.doesNotMatch(r.headers['content-type']||'',/text\/html/);}
+ for(const url of ['/guardian','/guardian/','/guardian/summary','/org/guardian-links','/org/guardian-notices','/admin/guardian-links','/org/notify-settings','/admin/wechat-notify','/org/guard%69an-links','/org/mp-notify','/admin/mp-visitors','/admin/wechat-mini','/admin/mp-v%69sitors']){const r=await call(null,'GET',url);assert.equal(r.statusCode,404,url);assert.doesNotMatch(r.headers['content-type']||'',/text\/html/);}
  for(const name of ['platform','manager','teacher','student']){
   const actor=ids[name],caps=capabilitiesFor(row(db,'SELECT * FROM users WHERE id=?',[actor]));assert.ok(!caps.some(x=>x.startsWith('guardian.')));
  }
