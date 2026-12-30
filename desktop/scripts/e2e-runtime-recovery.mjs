@@ -19,9 +19,10 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const DESKTOP = path.resolve(HERE, '..');
 const REPLICA = path.resolve(DESKTOP, '..');
 const CLOUD_DIR = path.join(REPLICA, 'cloud-api');
-const MIRROR_DIR = path.join(REPLICA, 'releases', 'runtime-mirror');
+const RELEASE_DIR=path.resolve(process.env.KAKA_RUNTIME_E2E_RELEASE || path.join(REPLICA,'releases'));
+const MIRROR_DIR = path.join(RELEASE_DIR, 'runtime-mirror');
 const RUNTIME_MANIFEST = JSON.parse(fs.readFileSync(path.join(MIRROR_DIR, 'runtime-manifest.json'), 'utf8'));
-const PACKAGED_EXE = path.join(REPLICA, 'releases', 'mac-arm64', '咔咔创客.app', 'Contents', 'MacOS', '咔咔创客');
+const PACKAGED_EXE = path.join(RELEASE_DIR, 'mac-arm64', '咔咔创客.app', 'Contents', 'MacOS', '咔咔创客');
 const SHOTS = process.env.KAKA_RUNTIME_SHOTS || '/tmp/kaka-runtime-recovery';
 const PORT = Number(process.env.KAKA_RUNTIME_E2E_PORT || 8803);
 const API = `http://127.0.0.1:${PORT}`;
@@ -41,7 +42,7 @@ const dataDir = fs.mkdtempSync('/tmp/kaka-runtime-recovery-user-');
 const cloudData = fs.mkdtempSync('/tmp/kaka-runtime-recovery-cloud-');
 let apiProc = spawn(process.execPath, ['src/server.js'], {
   cwd: CLOUD_DIR,
-  env: { ...process.env, NODE_ENV:'test', KAKA_DEMO_ACCOUNTS_ENABLED:'false', PORT: String(PORT), HOST: '127.0.0.1', KAKA_DATA_DIR: cloudData, KAKA_DB: path.join(cloudData, 'kaka.sqlite') },
+  env: { ...process.env, NODE_ENV:'test', KAKA_DEMO_ACCOUNTS_ENABLED:'false', PORT: String(PORT), HOST: '127.0.0.1', KAKA_RUNTIME_DIR:MIRROR_DIR, KAKA_DATA_DIR: cloudData, KAKA_DB: path.join(cloudData, 'kaka.sqlite') },
   stdio: ['ignore', 'pipe', 'pipe'],
 });
 let apiLog = '';

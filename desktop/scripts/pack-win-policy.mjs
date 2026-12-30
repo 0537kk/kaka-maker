@@ -214,25 +214,39 @@ export function stageElectronZip({zipDir,stageDir,electronVersion,expectedSha256
  if(!copied.bytes){fs.unlinkSync(destination);fail('invalid_electron_zip');}
  return {filename,...copied};
 }
-export function prepareMacMirror(mirrorDir,tarName){
- if(! /^kaka-hermes-runtime-[A-Za-z0-9][A-Za-z0-9._-]*\.tar\.gz$/.test(tarName)||tarName.includes('win32')||tarName.includes('..'))invalid();
+// An immutable mirror URL identifies archive bytes, not a source revision.
+// Repacking the same engine version can produce different compressed bytes.
+export function publishRuntimeArchive(source,mirrorDir,{platform,arch}={}){
+ const target=platform==='darwin'&&arch==='arm64'?'darwin-arm64':platform==='win32'&&arch==='x64'?'win32-x64':null;
+ if(!target)fail('invalid_engine_metadata');
  fs.mkdirSync(mirrorDir,{recursive:true});
- const root=physicalDirectory(mirrorDir);
- for(const n of [tarName,tarName+'.sha256','runtime-manifest.json']){
-  const file=path.join(root,n);let st;
-  try{st=fs.lstatSync(file);}catch(e){if(e.code==='ENOENT')continue;throw e;}
-  if(!st.isFile()&&!st.isSymbolicLink())fail('unsafe_pack_file');
-  fs.unlinkSync(file);
- }
+ const root=physicalDirectory(mirrorDir),src=path.join(physicalDirectory(path.dirname(source)),path.basename(source));
+ const work=fs.mkdtempSync(path.join(root,'.archive-publish-'));
+ try{
+  const staged=path.join(work,'archive'),proof=hashPackFile(src,{destination:staged,maxBytes:4*1024**3});
+  if(!proof.bytes)fail('invalid_engine_metadata');
+  fs.chmodSync(staged,0o644); // this verified runtime is a public mirror artifact
+  const file='kaka-hermes-runtime-sha256-'+proof.sha256+'-'+target+'.tar.gz';
+  if(file.length+'.sha256'.length>128)fail('runtime_archive_name_too_long');
+  const dest=path.join(root,file),sum=path.join(work,'sha256');
+  fs.writeFileSync(sum,proof.sha256+'  '+file+'\n',{flag:'wx'});
+  fs.chmodSync(sum,0o644);
+  // Hard-linking a complete staged file is an exclusive, atomic publish.
+  // Unlink staging immediately; the public mirror rejects multi-link files.
+  const publish=(from,to,expected)=>{
+   try{fs.linkSync(from,to);}catch(e){
+    if(e.code!=='EEXIST')throw e;
+    const actual=hashPackFile(to,{maxBytes:4*1024**3,expectedHash:expected.sha256});
+    if(actual.bytes!==expected.bytes)fail('pack_hash_mismatch');
+   }
+   fs.unlinkSync(from);
+  };
+  publish(staged,dest,proof);
+  publish(sum,dest+'.sha256',hashPackFile(sum));
+  return {file,...proof};
+ }finally{fs.rmSync(work,{recursive:true,force:true});}
 }
 
-export function runtimeArchiveFilename(runtimeVersion){
- if(typeof runtimeVersion!=='string'||! /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(runtimeVersion)||runtimeVersion.includes('..'))fail('invalid_engine_metadata');
- const file='kaka-hermes-runtime-'+runtimeVersion+'-win32-x64.tar.gz';
- // Both the archive and checksum basename must be served by /runtime/*.
- if(file.length+'.sha256'.length>128)fail('runtime_archive_name_too_long');
- return file;
-}
 const recordLimit=8*1024*1024,recordTotalLimit=64*1024*1024;
 function readRecord(file){
  let fd;

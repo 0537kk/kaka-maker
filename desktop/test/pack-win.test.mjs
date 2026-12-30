@@ -88,19 +88,39 @@ test('verified Electron ZIP is staged under exact lock version name only; wrong 
  assert.throws(()=>stageElectronZip({zipDir:linked,stageDir:newStage,electronVersion:'33.4.11',expectedSha256:hash(bytes)}));
  assert.deepEqual(fs.readdirSync(newStage),[]);
 });
-test('Mac mirror cleanup deletes only own three current outputs and never touches Windows or old unrelated artifacts',async t=>{
- const {prepareMacMirror}=await policy();const root=temp(t),tar='kaka-hermes-runtime-fixture.tar.gz',windows='kaka-hermes-runtime-fixture-win32-x64.tar.gz';
- for(const name of [tar,tar+'.sha256','runtime-manifest.json',windows,windows+'.sha256','runtime-manifest-win32-x64.json','old-mac.tar.gz'])fs.writeFileSync(path.join(root,name),name);
- prepareMacMirror(root,tar);
- assert.deepEqual(fs.readdirSync(root).sort(),[windows,windows+'.sha256','runtime-manifest-win32-x64.json','old-mac.tar.gz'].sort());
- assert.throws(()=>prepareMacMirror(root,windows));assert.equal(fs.readFileSync(path.join(root,windows),'utf8'),windows);
+test('same-version runtime rebuilds publish distinct content addresses without replacing legacy or earlier bytes',async t=>{
+ const {publishRuntimeArchive}=await policy(),root=temp(t),mirror=path.join(root,'mirror');
+ fs.mkdirSync(mirror);
+ const legacy='kaka-hermes-runtime-0.18.21-kaka.2.tar.gz';
+ fs.writeFileSync(path.join(mirror,legacy),'legacy');
+ const stage=path.join(root,'archive.tar.gz');
+ const payloadA=Buffer.from('first archive'),payloadB=Buffer.from('second archive');
+ fs.writeFileSync(stage,payloadA);
+ const a=publishRuntimeArchive(stage,mirror,{platform:'darwin',arch:'arm64'});
+ assert.equal(a.sha256,hash(payloadA));assert.ok(a.file.includes(a.sha256));
+ assert.equal(a.bytes,payloadA.length);
+ if(process.platform!=='win32')assert.equal(fs.statSync(path.join(mirror,a.file)).mode&0o777,0o644);
+ fs.writeFileSync(stage,payloadB);
+ const b=publishRuntimeArchive(stage,mirror,{platform:'darwin',arch:'arm64'});
+ assert.notEqual(a.file,b.file);assert.deepEqual(fs.readFileSync(path.join(mirror,a.file)),payloadA);
+ assert.deepEqual(fs.readFileSync(path.join(mirror,b.file)),payloadB);
+ assert.equal(fs.readFileSync(path.join(mirror,legacy),'utf8'),'legacy');
+ assert.equal(fs.readFileSync(path.join(mirror,b.file+'.sha256'),'utf8'),b.sha256+'  '+b.file+'\n');
+ assert.deepEqual(publishRuntimeArchive(stage,mirror,{platform:'darwin',arch:'arm64'}),b);
+ const w=publishRuntimeArchive(stage,mirror,{platform:'win32',arch:'x64'});
+ assert.notEqual(w.file,b.file);assert.ok(w.file.endsWith('-win32-x64.tar.gz'));
+ for(const entry of [a,b,w])assert.ok(entry.file.length+7<=128);
+ fs.writeFileSync(path.join(mirror,b.file),'corrupted');
+ assert.throws(()=>publishRuntimeArchive(stage,mirror,{platform:'darwin',arch:'arm64'}));
+ assert.equal(fs.readFileSync(path.join(mirror,b.file),'utf8'),'corrupted');
 });
-
-test('runtime archive filename obeys public mirror single-file route limit and rejects dot traversal',async()=>{
- const {runtimeArchiveFilename}=await policy();
- assert.equal(runtimeArchiveFilename('0.18.21-kaka.2'),'kaka-hermes-runtime-0.18.21-kaka.2-win32-x64.tar.gz');
- for(const x of ['a'.repeat(110),'1..2','../x','win/evil',''])assert.throws(()=>runtimeArchiveFilename(x));
- assert.equal(runtimeArchiveFilename('a'.repeat(80)).length+7<=128,true);
+test('runtime publishing refuses unsafe target and linked staging files',async t=>{
+ const {publishRuntimeArchive}=await policy(),root=temp(t),mirror=path.join(root,'mirror');
+ fs.mkdirSync(mirror);const stage=path.join(root,'archive.tar.gz');
+ fs.writeFileSync(stage,'archive');assert.throws(()=>publishRuntimeArchive(stage,mirror,{platform:'linux',arch:'x64'}));
+ const link=path.join(root,'link.tar.gz');fs.symlinkSync(stage,link);
+ assert.throws(()=>publishRuntimeArchive(link,mirror,{platform:'darwin',arch:'arm64'}));
+ assert.deepEqual(fs.readdirSync(mirror),[]);
 });
 
 test('dependency copy includes only valid wheel RECORD inventory, never external/unlisted private files; declared bytes verified',async t=>{

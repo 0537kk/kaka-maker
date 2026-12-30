@@ -14,7 +14,7 @@ import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import {prepareExclusiveMacRelease} from './mac-release-output.mjs';
-import { prepareMacMirror } from './pack-win-policy.mjs';
+import { publishRuntimeArchive } from './pack-win-policy.mjs';
 import {readPackUpdateTrust,stagePackUpdateTrust,verifyPackUpdateTrust} from './update-trust-pack.mjs';
 import {readPackBrand,brandPackPlan,packRuntimeVersion,assertEngineBrand,readPackIcon,stagePackIcon,macEngineSourceEntry,auditMacEngineTree} from './brand-pack.mjs';
 
@@ -117,14 +117,9 @@ fs.cpSync(RUNTIME_PY_HOME, path.join(stage, 'runtime', 'python'), {
 });
 console.log(`[pack] 引擎运行时：Hermes source + overlay + site-packages + CPython ${RUNTIME_VERSION}`);
 const engineFiles = walk(ENGINE_SRC).map(({ full, rel }) => ({ path: rel, bytes: fs.statSync(full).size, sha256: sha256(full) }));
-const engineTarName = `kaka-hermes-runtime-${runtimeVersion}.tar.gz`;
-if(engineTarName.length+'.sha256'.length>128)throw Error('Runtime archive name is too long');
-prepareMacMirror(MIRROR, engineTarName); // preserve other platforms and versions
-const engineTar = path.join(MIRROR, engineTarName);
-run('tar', ['-czf', engineTar, '-C', stage, 'engine', 'runtime']);
-const engineSha = sha256(engineTar);
-fs.writeFileSync(engineTar + '.sha256', `${engineSha}  ${engineTarName}\n`);
-const engineBytes = fs.statSync(engineTar).size;
+const stagedArchive=path.join(stage,'runtime-build.tar.gz');
+run('tar', ['-czf', stagedArchive, '-C', stage, 'engine', 'runtime']);
+const {file:engineTarName,sha256:engineSha,bytes:engineBytes}=publishRuntimeArchive(stagedArchive,MIRROR,macTarget);
 // 每次启动时客户端只校验少量关键文件（源码入口、overlay、依赖入口、解释器），既防半残安装也不拖慢启动。
 const criticalPaths = [
   'engine/hermes_cli/web_server.py',
@@ -164,7 +159,9 @@ const runtimeManifest = {
   layout: '安装到 <userData>/runtime-env：engine/（Hermes 源码、kaka overlay、依赖） + runtime/python/（独立 CPython）',
 };
 const runtimeManifestPath = path.join(MIRROR, 'runtime-manifest.json');
-fs.writeFileSync(runtimeManifestPath, JSON.stringify(runtimeManifest, null, 2) + '\n');
+const stagedManifest=path.join(stage,'runtime-manifest.json');
+fs.writeFileSync(stagedManifest,JSON.stringify(runtimeManifest,null,2)+'\n',{flag:'wx'});
+fs.renameSync(stagedManifest,runtimeManifestPath);
 const engineManifest = {
   name: 'kaka-hermes-engine',
   brand: brand.brand, brand_en: brand.brand_en, version: brand.engine_version,

@@ -10,12 +10,11 @@ import {readPackUpdateTrust,stagePackUpdateTrust,verifyPackUpdateTrust} from './
 import {readPackBrand,brandPackPlan,packRuntimeVersion,assertEngineBrand,readPackIcon,stagePackIcon,assertIndependentGitRoot} from './brand-pack.mjs';
 import {parsePackWinArgs,physicalDirectory,validateWindowsAbsolute,hashPackFile,scanPackTree,copyPackTree,
  selectTrackedEngineFiles,selectTrackedDesktopFiles,copyTrackedFile,verifyWindowsPythonFiles,stageElectronZip,
- skipDependencyPath,skipPythonPath,runtimeArchiveFilename,planDependencyRecords,verifyDependencyRecords,fail} from './pack-win-policy.mjs';
+ skipDependencyPath,skipPythonPath,publishRuntimeArchive,planDependencyRecords,verifyDependencyRecords,fail} from './pack-win-policy.mjs';
 
 const DESKTOP=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..'),REPLICA=path.dirname(DESKTOP);
 const {runtimeTarget,validateRuntimeManifest,preflightRuntimeArchive,assertPe64,systemTarPath}=runtime;
 const target={platform:'win32',arch:'x64'};
-const maxArchive=4*1024**3;
 const safeError=(code,message)=>fail(code,message);
 const equalPath=(a,b)=>path.resolve(a).toUpperCase()===path.resolve(b).toUpperCase();
 function inside(parent,child){const rel=path.relative(parent,child);return rel===''||!path.isAbsolute(rel)&&rel!=='..'&&!rel.startsWith('..'+path.sep);}
@@ -153,21 +152,20 @@ async function buildWindows(opts){
   assertEngineBrand(brand,desktopBrand);
   const runtimeVersion=packRuntimeVersion(brand.engine_version,desktopBrand),engineVersion=String(brand.upstream_engine||'').match(/^hermes-agent ([0-9]+\.[0-9]+\.[0-9]+)$/)?.[1];
   if(typeof runtimeVersion!=='string'||!version.test(runtimeVersion)||!engineVersion)safeError('invalid_engine_metadata');
-  const tarName=runtimeArchiveFilename(runtimeVersion),archivePath=path.join(mirror,tarName);
+  const archivePath=path.join(stage,'runtime-build.tar.gz');
   safeRun(tar,['--format','ustar','-czf',archivePath,'-C',payload,'engine','runtime'],{cwd:payload,env,timeout:20*60*1000,code:'windows_ustar_failed'});
-  const archive={file:tarName,...hashPackFile(archivePath,{maxBytes:maxArchive})};
   // The shared bootstrap parser verifies the full archive before release. No
   // links, extended headers, traversal, extra tar stream, or count mismatch.
   const archiveProof=await preflightRuntimeArchive(archivePath,target);
   const ordinary=tree.filter(e=>!e.directory);
   if(archiveProof.fileCount!==ordinary.length||archiveProof.totalBytes!==ordinary.reduce((n,e)=>n+e.size_bytes,0))safeError('runtime_archive_mismatch');
+  const archive=publishRuntimeArchive(archivePath,mirror,target),tarName=archive.file;
   const t=runtimeTarget('win32','x64'),checks=[...new Set([...t.criticalPaths,'engine/kaka/brand.json'])].map(rel=>({path:rel,...hashPackFile(path.join(payload,...rel.split('/')))}));
   const manifest={schema:2,name:'kaka-hermes-runtime-manifest',platform:'win32',arch:'x64',appVersion:pkg.version,runtimeVersion,engineVersion,
     pythonVersion:probe.python_version,model:{id:'kaka-local',mode:'offline-demo'},brand:{name:desktopBrand.product_name,en:desktopBrand.name_en,persona:desktopBrand.persona,slug:desktopBrand.slug,product_id:desktopBrand.product_id,engine_version:brand.engine_version,fork_commit:brand.fork_commit,fork_commit_full:brand.fork_commit_full},
     archive,mirrorBases:[opts.mirrorBase],engineRoot:t.engineRoot,python:t.python,sitePackages:t.sitePackages,checks};
   validateRuntimeManifest(manifest,target);
   const manifestPath=path.join(mirror,'runtime-manifest-win32-x64.json');writeJson(manifestPath,manifest);
-  fs.writeFileSync(archivePath+'.sha256',archive.sha256+'  '+tarName+'\n',{flag:'wx'});
   const resources=path.join(stage,'extra-resources');fs.mkdirSync(resources);
   const updateTrustResource=stagePackUpdateTrust(resources,updateTrust,trustTarget);
   const stagedIcon=stagePackIcon(resources,brandIcon);

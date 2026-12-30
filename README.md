@@ -120,7 +120,7 @@ npm --prefix desktop start
 KAKA_RELEASE_OUTPUT=/private/tmp/kaka-institution-acceptance npm run pack:desktop
 ```
 
-输出包括 `.app`、安装 ZIP、运行时归档与 SHA-256 校验清单。当前本地包采用 ad-hoc 签名，不是已公证的正式发行版。
+输出包括 `.app`、安装 ZIP、运行时归档与 SHA-256 校验清单。新构建的运行时归档文件名绑定完整 SHA-256 和平台架构；同一引擎版本重新打包也不会覆盖旧归档。交付前先将新归档和对应校验文件发布到镜像并验证，再分发配套 App，保留旧版本归档供已有 App 修复；切勿只用新归档覆盖旧同名文件。当前本地包采用 ad-hoc 签名，不是已公证的正式发行版。
 
 ## 机构交付准备（P0 / P1）
 
