@@ -1,6 +1,6 @@
 // 咔咔创客 · 启动时自动检查 / 下载 / 校验 / 补全本机 Hermes 运行环境
 //
-// 安装包只带“安装器”（本文件 + runtime-manifest.json），不带 Python / Hermes。
+// Windows 便携版优先使用随包的 runtime-mirror，缺少归档时仍能通过服务端补全。
 // 每次启动都会检查 <userData>/runtime-env：缺失、过期、损坏或残缺时，从咔咔自己的
 // 运行时镜像流式下载归档，校验 SHA-256 后解压到同目录临时区，再原子切换为正式环境。
 //
@@ -208,6 +208,32 @@ class RuntimeBootstrap {
     try { if (this.child && this.child.exitCode === null) this.child.kill('SIGTERM'); } catch { /* ignore */ }
   }
 
+  async _copyPortableArchive(manifest, destination) {
+    if (!this.app?.isPackaged || manifest.schema !== 2 || !this.manifestPath) return false;
+    // Only the adjacent mirror in an extracted Windows package is eligible.
+    // Read a private snapshot for verification and extraction, never the original.
+    const dir = path.resolve(path.dirname(this.manifestPath), '..', '..', 'runtime-mirror');
+    const { file, bytes, sha256 } = manifest.archive;
+    const source = path.join(dir, file);
+    try {
+      const directory = await fsp.lstat(dir);
+      if (!directory.isDirectory() || directory.isSymbolicLink()) return false;
+      const st = await fsp.lstat(source);
+      if (!st.isFile() || st.isSymbolicLink() || st.nlink !== 1) return false;
+      if (st.size !== bytes) throw new Error('随包运行时大小不符，请重新解压完整的 Windows 便携包');
+    } catch (err) {
+      if (err.code === 'ENOENT') return false;
+      throw err;
+    }
+    this._emit({state:'verifying',progress:12,stage:'正在校验随包的 Hermes 运行时',total:bytes});
+    await fsp.copyFile(source, destination, fs.constants.COPYFILE_EXCL);
+    if ((await fsp.stat(destination)).size !== bytes || await sha256File(destination) !== sha256) {
+      throw new Error('随包运行时 SHA-256 校验失败，请重新解压完整的 Windows 便携包');
+    }
+    this.archiveSha256 = sha256;
+    return true;
+  }
+
   async _ensure() {
     this.error = null; this.received = 0; this.total = 0; this.source = null; this.attempt = 0; this.mirror = null;
     this.archiveSha256 = null; this.installedAt = null; this.env = null;
@@ -230,7 +256,6 @@ class RuntimeBootstrap {
     }
     this._emit({ state: 'checking', progress: 5, stage: checked.reason === 'missing' ? '首次启动：本机还没有运行环境，将自动下载补全' : `运行环境${checked.detail || '需要修复'}，将自动下载补全`, error: null });
     this._log(`runtime check -> ${checked.reason}: ${checked.detail}`);
-    if (!this.mirrorBases.length) return this._fail(new Error('没有配置运行时镜像地址'));
 
     const parent = path.dirname(this.rootDir);
     fs.mkdirSync(parent, { recursive: true });
@@ -242,7 +267,9 @@ class RuntimeBootstrap {
     try {
       // 2) 流式下载，多镜像地址依次回退，边下边算 SHA-256。
       let lastError = null;
-      let downloaded = false;
+      const portable = await this._copyPortableArchive(manifest, archivePath);
+      if (!portable && !this.mirrorBases.length) throw new Error('没有配置运行时镜像地址');
+      let downloaded = portable;
       const file = manifest.archive.file;
       const expectedBytes = Number(manifest.archive.bytes);
       const expectedSha = String(manifest.archive.sha256).toLowerCase();
@@ -343,12 +370,12 @@ class RuntimeBootstrap {
       const env = this._envAt(this.rootDir, manifest);
       this.env = env;
       this.installedAt = marker.installedAt;
-      this.source = 'download';
+      this.source = portable ? 'portable' : 'download';
       fs.rmSync(this.downloadDir, { recursive: true, force: true });
       this.downloadDir = null;
-      this._emit({ state: 'ready', progress: 100, stage: '本机运行环境已自动补全', source: 'download', received: expectedBytes, total: expectedBytes, installedAt: marker.installedAt, archiveSha256: expectedSha, error: null });
+      this._emit({ state: 'ready', progress: 100, stage: '本机运行环境已自动补全', source: this.source, received: expectedBytes, total: expectedBytes, installedAt: marker.installedAt, archiveSha256: expectedSha, error: null });
       this._log(`installed runtime ${manifest.runtimeVersion} -> ${this.rootDir}`);
-      return { ok: true, source: 'download', env, manifest, status: this.status() };
+      return { ok: true, source: this.source, env, manifest, status: this.status() };
     } catch (e) {
       this._cleanupTemp(archivePath);
       if (this.cancelled || e.code === 'KAKA_BOOTSTRAP_CANCELED') throw this._cancelled();

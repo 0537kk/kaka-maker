@@ -130,3 +130,42 @@ test('white-label runtime manifest identity mismatch fails before any outgoing m
  const newBrand={...legacy,brand:{...legacy.brand,...clone}};assert.equal(h.newBootstrap({manifest:newBrand,expectedBrand:clone})._loadManifest().brand.slug,'starlab');
  assert.equal((await h.newBootstrap({manifest:newBrand,expectedBrand:stock}).ensure()).ok,false);assert.equal(h.requests.length,0);
 });
+
+function portable(t) {
+  const archive=archiveForFixture();
+  const h=harness(t,{extract:stage=>fixture(stage,{marker:false})});
+  const m=fixture(path.join(h.dir,'fixture-only'),{marker:false});
+  m.archive={...m.archive,bytes:archive.length,sha256:digest(archive)};
+  const manifestPath=path.join(h.dir,'创客 1.3','KakaMaker-win32-x64','resources','runtime-manifest.json');
+  const file=path.join(h.dir,'创客 1.3','runtime-mirror',m.archive.file);
+  fs.mkdirSync(path.dirname(manifestPath),{recursive:true});
+  fs.mkdirSync(path.dirname(file),{recursive:true});
+  fs.writeFileSync(manifestPath,JSON.stringify(m));
+  fs.writeFileSync(file,archive);
+  return {...h,file,archive,boot:h.newBootstrap({manifestPath})};
+}
+
+test('Windows portable ZIP installs from sibling mirror without a network or external Python, then reuses its cache',async t=>{
+  const h=portable(t);
+  const result=await h.boot.ensure();
+  assert.equal(result.ok,true,result.error);
+  assert.equal(result.source,'portable');
+  assert.equal(h.requests.length,0);
+  assert.equal(h.launches.length,2);
+  assert.notEqual(h.launches[0].args[1],h.file);
+  assert.equal((await h.boot.ensure()).source,'cache');
+  assert.deepEqual(fs.readFileSync(h.file),h.archive);
+});
+
+test('Windows portable ZIP never extracts a modified runtime or replaces an existing installation on failure',async t=>{
+  const h=portable(t);
+  const old=path.join(h.dir,'runtime-env','keep');
+  fs.mkdirSync(path.dirname(old));
+  fs.writeFileSync(old,'keep');
+  fs.writeFileSync(h.file,Buffer.alloc(h.archive.length));
+  const result=await h.boot.ensure();
+  assert.equal(result.ok,false);
+  assert.match(result.error,/SHA-256/);
+  assert.equal(h.launches.length,0);
+  assert.equal(fs.readFileSync(old,'utf8'),'keep');
+});
