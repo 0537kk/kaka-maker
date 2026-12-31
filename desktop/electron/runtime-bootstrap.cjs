@@ -392,7 +392,16 @@ class RuntimeBootstrap {
     }
     const tar=systemTarPath({platform:process.platform,systemRoot:process.env.SystemRoot||process.env.SYSTEMROOT,override:process.env.KAKA_TAR,isPackaged:this.app?.isPackaged});
     const env=process.platform==='win32'?{SystemRoot:process.env.SystemRoot||process.env.SYSTEMROOT,WINDIR:process.env.SystemRoot||process.env.SYSTEMROOT,COPYFILE_DISABLE:'1'}:{PATH:'/usr/bin:/bin',COPYFILE_DISABLE:'1'};
-    await this._runChild(tar,['-xzf',archivePath,'-C',staging],{env},600000,'运行环境解压');
+    // Some Windows system tar builds convert command-line paths through an
+    // ANSI code page. Pass the profile path through the Unicode cwd instead.
+    if (process.platform === 'win32') {
+      const cwd = path.dirname(staging);
+      if (path.dirname(path.dirname(archivePath)) !== cwd) throw new Error('运行时临时目录不匹配');
+      await this._runChild(tar, ['-xzf', path.relative(cwd, archivePath), '-C', path.basename(staging)],
+        {env, cwd}, 600000, '运行环境解压');
+    } else {
+      await this._runChild(tar,['-xzf',archivePath,'-C',staging],{env},600000,'运行环境解压');
+    }
   }
 
   _runChild(cmd,args,opts,timeoutMs,label){

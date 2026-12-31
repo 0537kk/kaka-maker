@@ -10,10 +10,16 @@ const [bundle,library]=process.argv.slice(2);
 const { _electron: electron }=createRequire(import.meta.url)(library);
 const executablePath=path.join(bundle,'KakaMaker-win32-x64','KakaMaker.exe');
 const userData=fs.mkdtempSync(path.join(os.tmpdir(),'咔咔 测试-'));
-const env={...process.env,KAKA_USER_DATA:userData,KAKA_NO_KEYCHAIN:'1',KAKA_RUNTIME_MIRROR:'http://127.0.0.1:1/runtime'};
+const env={...process.env,KAKA_USER_DATA:userData,KAKA_NO_KEYCHAIN:'1',KAKA_HERMES_LOG:'1',KAKA_RUNTIME_MIRROR:'http://127.0.0.1:1/runtime'};
 let stamp;
 for (const source of ['portable','cache']) {
   const app=await electron.launch({executablePath,cwd:path.dirname(executablePath),env,timeout:60000});
+  app.process().stdout?.on('data', chunk => {
+    for (const line of String(chunk).split('\n')) {
+      const detail=line.match(/(?:ModuleNotFoundError|ImportError|OSError|UnicodeEncodeError|PermissionError): [^\r\n]{1,180}/);
+      if (detail) console.error(detail[0]);
+    }
+  });
   try {
     const page=await app.firstWindow({timeout:60000});
     const errors=[];
