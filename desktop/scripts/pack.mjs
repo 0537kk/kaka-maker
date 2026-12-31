@@ -105,7 +105,7 @@ if(stagedEngineBrand.engine_version!==brand.engine_version)throw Error('Runtime 
 const stageSite = path.join(stageEngineRoot, '.venv', 'lib', 'python3.12', 'site-packages');
 fs.cpSync(SITE_PACKAGES_SRC, stageSite, {
   recursive: true, dereference: true,
-  filter: (src) => !src.includes(`${path.sep}__pycache__${path.sep}`) && !src.endsWith('.pyc'),
+  filter: (src) => path.basename(src) !== 'direct_url.json' && !src.includes(`${path.sep}__pycache__${path.sep}`) && !src.endsWith('.pyc'),
 });
 for (const name of fs.readdirSync(stageSite)) {
   if (name.startsWith('__editable__') && name.includes('hermes_agent')) fs.rmSync(path.join(stageSite, name), { recursive: true, force: true });
@@ -115,6 +115,30 @@ fs.cpSync(RUNTIME_PY_HOME, path.join(stage, 'runtime', 'python'), {
   recursive: true, dereference: true,
   filter: (src) => !src.includes(`${path.sep}__pycache__${path.sep}`) && !src.endsWith('.pyc'),
 });
+// uv rewrites the dylib ID and sysconfig paths to the build machine's home.
+// Relocate the staged copies only, before archiving and computing checksums.
+const pythonLib = path.join(stage, 'runtime', 'python', 'lib');
+const libName = 'libpython3.12.dylib';
+const dylib = path.join(pythonLib, libName);
+if (fs.existsSync(dylib)) {
+  run('install_name_tool', ['-id', '@rpath/' + libName, dylib]);
+  run('codesign', ['--force', '--sign', '-', dylib]);
+  run('codesign', ['--verify', '--strict', dylib]);
+}
+const sysconfig = path.join(pythonLib, 'python3.12', '_sysconfigdata__darwin_darwin.py');
+if (fs.existsSync(sysconfig)) {
+  const config = fs.readFileSync(sysconfig, 'utf8');
+  if (config.includes(RUNTIME_PY_HOME)) {
+    const relocated = config.replaceAll(RUNTIME_PY_HOME, '@KAKA_PYTHON_PREFIX@');
+    fs.writeFileSync(sysconfig, relocated + `
+import os as _os
+_prefix = _os.path.dirname(_os.path.dirname(_os.path.dirname(_os.path.realpath(__file__))))
+for _key, _value in build_time_vars.items():
+    if isinstance(_value, str):
+        build_time_vars[_key] = _value.replace('@KAKA_PYTHON_PREFIX@', _prefix)
+`);
+  }
+}
 console.log(`[pack] 引擎运行时：Hermes source + overlay + site-packages + CPython ${RUNTIME_VERSION}`);
 const engineFiles = walk(ENGINE_SRC).map(({ full, rel }) => ({ path: rel, bytes: fs.statSync(full).size, sha256: sha256(full) }));
 const stagedArchive=path.join(stage,'runtime-build.tar.gz');
@@ -185,12 +209,11 @@ fs.rmSync(stage, { recursive: true, force: true });
 const updateInfo = {
   name: APP_NAME, version: pkg.version, channel: 'development-unsigned', released_at: new Date().toISOString(),
   notes: [
-    `${APP_NAME} ${pkg.version}：本机真实 Hermes Agent（hermes-agent 0.18.21，fork commit 73ebbb3）+ 创意工坊 + 机构作品社区 + 课程中心。`,
-    `安装包不内置 Python / Hermes：每次启动自动检查本机运行环境，缺失或损坏时从${desktopBrand.short_name}自营运行时镜像下载、SHA-256 校验、原子补全；对话、工具调用、文件写入与流式事件均由上游 Hermes Agent 进程执行。`,
-    '控制台原来的四个模型行 kaka-chat / kaka-image / kaka-video / kaka-voice 现在各自直接绑定真实模型：点击对应行的「编辑」，选择 DeepSeek 或豆包并填写 API Key，系统读取该供应商 /models，只按本行能力填入候选（对话 / 生图 / 视频 / 音频）；首次保存同厂媒体行会补全尚缺的同厂映射，不覆盖已选模型。每行分别启用、分别计费；供应商 Key 仅由云端 AES-256-GCM 加密保存，网关与桌面不落明文 Key。',
-    'kaka-chat 通过 Hermes 与云端网关真实流式调用（工具调用、积分结算，DeepSeek 保留思考与五档推理强度）；kaka-image 按行调用兼容的图片生成接口并生成图片；kaka-video 提交真实异步视频任务、自动查询终态并保存成片；kaka-voice 调用兼容的 Ark 同步文生音频接口并保存音频。作品媒体经桌面校验后落盘，图片、视频、音频可在结果卡片内预览。所填模型需对应供应商账号实际开通的能力，网关不内置供应商 Key。',
-    '支持保存作品、代码编辑、云同步、发布/撤回发布、平台下架与恢复；不提供公开分享站或站外分享链接。',
-    '未填 API Key、关闭真实模型或允许回退时使用 kaka-local 本地离线规则演示（不是真实大模型）；测试/种子不带真实 Key，源码与日志不泄露密钥；更新源仅做离线版本检查，不包含自动下载与安装。',
+    '咔咔创客 1.3 支持对话、生成图片、生成视频、生成播客、生成配音、语音听写和语音对话。',
+    '创作工作台保留四个生成按钮。编程创作与可选的图片输入共用对话模型。播客音频节目与配音可分别配置和计费。',
+    '使用麦克风听写可将转写结果追加到草稿。输入框为空时，点击波形按钮开启逐轮语音对话，录音确认后才发送。',
+    '可用能力取决于平台配置、套餐和账号权限。学生媒体审核限制继续生效。',
+    '本版本适用于 Apple 芯片 Mac。请配套使用同版本服务端及运行时镜像，首次启动时会校验并安装 Hermes 运行环境。',
   ],
   feed: 'latest-mac.yml', feed_url: '',
   engine: { version: runtimeVersion, manifest: 'runtime-manifest.json', tarball: `runtime/${engineTarName}`, sha256: engineSha },
@@ -211,9 +234,9 @@ const stagedIcon=brandIcon?stagePackIcon(packResourceTemp,brandIcon):null;
 appPaths = await packager({
   dir: DESKTOP, out: packOut, name: APP_NAME, platform: 'darwin', arch: 'arm64', electronVersion, ...packDownload,
   appVersion: pkg.version, appBundleId: brandPlan.appBundleId, appCategoryType: 'public.app-category.education', appCopyright: `Copyright © 2026 ${APP_NAME}`, ...(stagedIcon?{icon:stagedIcon}:{}), asar: true, prune: false, overwrite: true,
-  extendInfo:{NSMicrophoneUsageDescription:'仅在你主动点击语音录制后，用麦克风准备本机语音转写；上传需要再次确认。'},
+  extendInfo:{NSMicrophoneUsageDescription:'在你主动录音时使用麦克风，供语音听写和逐轮语音对话使用。上传前需要你再次确认。'},
   extraResource: [runtimeManifestPath, path.join(RELEASES, 'update.json'), ...(updateTrustResource?[updateTrustResource]:[])],
-  ignore: [/^\/node_modules\/(?!ws(\/|$))/, /^\/scripts(\/|$)/, /^\/build(\/|$)/, /^\/vite\.config\.mjs$/, /^\/index\.html$/, /^\/src(\/|$)/],
+  ignore: [/^\/test(\/|$)/, /^\/node_modules\/(?!ws(\/|$))/, /^\/scripts(\/|$)/, /^\/build(\/|$)/, /^\/vite\.config\.mjs$/, /^\/index\.html$/, /^\/src(\/|$)/],
   quiet: true,
 });
 } finally {if(packResourceTemp)fs.rmSync(packResourceTemp,{recursive:true,force:true});}

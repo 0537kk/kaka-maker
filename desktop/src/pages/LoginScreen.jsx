@@ -170,7 +170,7 @@ export default function LoginScreen({ info, onLogged, notice }) {
         </div>
         <div className="login-side-foot">
           <span><i className="status-dot" /> 云端服务：{info?.apiBase || brand.api_base}</span>
-          <span>v{info?.version || '1.0.0'} · 本机引擎 {info?.engineVersion || '0.18.21-kaka.1'}</span>
+          <span>v{info?.version || '1.3.0'} · 本机引擎 {info?.engineVersion || '0.18.21-kaka.2'}</span>
         </div>
       </section>
     </div>

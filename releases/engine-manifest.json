@@ -22,10 +22,10 @@
     "legacy_stdio_entry": "kaka/kaka_engine.py --stdio（保留的轻量兼容/回归入口，桌面端不再使用）"
   },
   "tarball": {
-    "file": "kaka-hermes-runtime-0.18.21-kaka.2.tar.gz",
-    "bytes": 74926126,
-    "sha256": "8b71eae4f477a71e107fa033b131794939545892ed7d8cf5c45717900880e3e2",
-    "served_at": "runtime/kaka-hermes-runtime-0.18.21-kaka.2.tar.gz"
+    "file": "kaka-hermes-runtime-sha256-9dce405ae36ca66de0c2ff576730b2a44e35309d693669ffa938a56d0bd08bd5-darwin-arm64.tar.gz",
+    "bytes": 74831231,
+    "sha256": "9dce405ae36ca66de0c2ff576730b2a44e35309d693669ffa938a56d0bd08bd5",
+    "served_at": "runtime/kaka-hermes-runtime-sha256-9dce405ae36ca66de0c2ff576730b2a44e35309d693669ffa938a56d0bd08bd5-darwin-arm64.tar.gz"
   },
   "included": [
     "engine/（上游 hermes-agent 源码，MIT）",

@@ -115,7 +115,11 @@ npm --prefix desktop start
 
 ### 使用打包版
 
-在 [GitHub 历史本地验收版（对应旧源码，不包含本轮机构功能）](https://github.com/0537kk/kaka-maker/releases/tag/v1.0.0-local.20261230) 下载 macOS arm64 App ZIP。同步该版本的运行时归档、`runtime-manifest.json` 与校验文件到项目 `releases/runtime-mirror/`，启动本机 API 后打开应用。首次启动会下载并校验配套运行环境；后续可复用缓存或在损坏时修复。
+在 [咔咔创客 1.3 发布页](https://github.com/0537kk/kaka-maker/releases/tag/v1.3.0) 下载适用于 Apple 芯片 Mac 的 `KakaMaker-1.3.0-mac-arm64.zip`。应用采用临时签名，未经 Apple 公证。
+
+1. 服务端使用 `v1.3.0` 的源码。将同一发布页中的运行时归档（`.tar.gz`）、对应的 `.tar.gz.sha256` 和 `runtime-manifest.json` 按原文件名放入 `releases/runtime-mirror/`。不要解压运行时归档。
+2. 按上方说明启动本机 API，默认地址为 `http://127.0.0.1:8787`。
+3. 解压应用 ZIP，打开「咔咔创客」。应用会在首次启动时下载并校验运行环境，后续可复用缓存或在损坏时修复。
 
 如需从源码构建 macOS App，准备匹配锁文件的 Electron、Python 3.12 运行环境及依赖后，在隔离构建目录中执行：
 
