@@ -24,6 +24,9 @@ jobs:
         run: |
           git config --global core.autocrlf false
           git config --global core.longpaths true
+          # Avoid the runner profile's 8.3 temp alias. Keep path validation strict.
+          "TEMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
+          "TMP=$env:RUNNER_TEMP" >> $env:GITHUB_ENV
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
         with:
           persist-credentials: false
