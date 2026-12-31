@@ -215,6 +215,11 @@ try{
  const report=await buildWindows(opts);
  console.log(JSON.stringify(report));
 }catch(e){
+ // CI diagnostics contain code locations only. Do not expose environment or file contents.
+ if (process.env.GITHUB_ACTIONS === 'true') {
+   const locations = String(e?.stack || '').match(/(?:pack-win(?:-policy|-renderer)?\.mjs|runtime-platform\.cjs):\d+:\d+/g);
+   if (locations) console.error('Packaging failure locations:', locations.slice(0,8).join(', '));
+ }
  console.error(JSON.stringify({ok:false,code:typeof e?.code==='string'&&/^[a-z0-9_]{1,80}$/.test(e.code)?e.code:'windows_pack_failed',message:'Windows development package was not completed. No installer or production signature was created.'}));
  process.exitCode=1;
 }
