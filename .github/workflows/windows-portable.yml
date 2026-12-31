@@ -53,11 +53,9 @@ jobs:
           "PYROOT=$root" >> $env:GITHUB_ENV
           uv venv --python $py D:\kw\.venv
           uv export --project engine --frozen --no-dev --no-emit-project --no-annotate -o D:\kw\requirements.txt --quiet
-          uvx --python $py --from pip==25.3 pip --python D:\kw\.venv\Scripts\python.exe install --only-binary=:all: --no-compile --require-hashes --no-deps --disable-pip-version-check -r D:\kw\requirements.txt
-          Get-ChildItem D:\kw\.venv\Lib\site-packages\*.dist-info\RECORD | ForEach-Object {
-            $name = $_.Directory.Name
-            Get-Content $_ | Where-Object { $_ -match '^(\.\.|/)|\\' -and $_ -notmatch '^\.\./\.\./Scripts/' } | Select-Object -First 2 | ForEach-Object { Write-Host "Wheel path $name $($_.Split(',')[0])" }
-          }
+          uv pip install --python D:\kw\.venv\Scripts\python.exe --require-hashes --only-binary=:all: --no-deps -r D:\kw\requirements.txt
+          curl.exe -fLsS --retry 3 --proto '=https' --proto-redir '=https' -o D:\kw\jiter.whl https://files.pythonhosted.org/packages/09/ee/f0ae675a957ae5a8f160be3e87acea6b11dc7b89f6b7ab057e77b2d2b13a/jiter-0.13.0-cp312-cp312-win_amd64.whl
+          & $py -I -S desktop/scripts/windows-wheel-record.py D:\kw\.venv\Lib\site-packages D:\kw\jiter.whl
           uv pip check --python D:\kw\.venv\Scripts\python.exe
       - name: Install locked desktop dependencies and verify Electron
         run: |
