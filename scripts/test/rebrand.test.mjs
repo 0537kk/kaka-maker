@@ -67,6 +67,7 @@ async function synthetic(t,profile=sprout){
  }
  const original=p.validateProfile(old).brand;
  put(root,'desktop/brand.json',JSON.stringify(original));put(root,'admin-web/src/brand.json',JSON.stringify(original));
+ put(root,'admin-web/index.html','<head>\r\n  <link rel="icon" type="image/png" href="/src/assets/brand-logo.png" />\r\n</head>');
  put(root,'engine/kaka/brand.json',JSON.stringify({brand:old.productName,brand_en:old.productNameEn,persona:old.persona,engine_version:'0.18.21-kaka.2',fork_commit_full:'synthetic-retained-fork',homepage:'https://old.example.invalid'}));
  const license='Vendored original license and 咔咔创客 literal must remain identical.\n';
  put(root,'engine/LICENSE',license);put(root,'engine/hermes_cli/web_server.py','original vendor code 咔咔创客');
@@ -109,6 +110,7 @@ test('real staged Git blob generation to fresh sibling, full source/locks/proven
  const brand=JSON.parse(read('desktop/brand.json'));
  assert.equal(brand.slug,'sprout');assert.equal(brand.product_id,sprout.bundleId);assert.ok(brand.api_base!=='http://127.0.0.1:8787');
  assert.deepEqual(JSON.parse(read('admin-web/src/brand.json')),brand);
+ assert.doesNotMatch(read('admin-web/index.html'),/brand-logo\.png/);
  const engine=JSON.parse(read('engine/kaka/brand.json'));assert.equal(engine.engine_version,'0.18.21-kaka.2');assert.equal(engine.fork_commit_full,'synthetic-retained-fork');assert.equal(engine.brand,sprout.productName);assert.equal(engine.homepage,'');
  assert.equal(read('engine/LICENSE'),f.license);assert.equal(read('engine/hermes_cli/web_server.py'),'original vendor code 咔咔创客');
  assert.match(read('cloud-api/src/sample.js'),/星芽创客 STAGED ORIGINAL/);assert.equal(fs.readFileSync(path.join(f.root,'cloud-api/src/sample.js'),'utf8'),'PRIVATE WORKTREE OVERRIDE');

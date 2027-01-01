@@ -8,7 +8,7 @@ import AccountSecurityChallenge from './AccountSecurityChallenge.jsx';
 import {secureAuthOrigin,safeAuthError} from './account-security-policy.js';
 import { PUBLIC_SMS_STATUS, parseSmsStatus } from './sms-reset.js';
 import { firstAllowedRoute, homeForRole } from '../permissions.js';
-import { Button, Input, Field, Loading } from '../components.jsx';
+import { BrandIdentity, Button, Input, Field, Loading } from '../components.jsx';
 import {localDemoOrigin,readDemoStatus} from './demo-status.js';
 
 const DEMOS = [
@@ -83,13 +83,7 @@ export default function LoginPage() {
     <div className="login-page">
       <div className="login-art">
         <div>
-          <div className="login-brand">
-            <div className="brand-logo">{brand.mark}<i /></div>
-            <div>
-              <div className="brand-name" style={{ fontSize: 18 }}>{brand.product_name}</div>
-              <div className="brand-sub" style={{ color: '#9aa3d6' }}>{brand.name_en} CLOUD</div>
-            </div>
-          </div>
+          <div className="login-brand"><BrandIdentity /></div>
           <h1>让每一个创意<br />都有机会<em>发光</em></h1>
           <p className="lead">{brand.product_name}是为青少年与创意课堂打造的 AI 创作与教学平台。老师们带着孩子用代码和 AI 做作品，机构在这里把课堂、课程与成长管得明明白白。</p>
           <div className="login-feats">

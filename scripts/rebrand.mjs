@@ -262,6 +262,9 @@ function transform(file,bytes,v,privacyRules){
   if(!text.includes('Number(process.env.PORT || 8787)'))fail('server_port_config_incomplete');
   rules.push(['Number(process.env.PORT || 8787)','Number(process.env.PORT || '+v.devPort+')']);
  }
+ if(file==='admin-web/index.html'&&!v.isDefault){
+  text=text.replace(/[ \t]*<link\b[^>]*\bhref="\/src\/assets\/brand-logo\.png"[^>]*>\r?\n?/g,'');
+ }
  if(file==='admin-web/vite.config.js'){
   if(!text.includes('http://127.0.0.1:8787'))fail('server_port_config_incomplete');
   rules.push(['http://127.0.0.1:8787',localOrigin(v)]);

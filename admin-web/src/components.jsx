@@ -1,4 +1,4 @@
-import {brand} from './brand.js';
+import {brand, isDefaultBrand} from './brand.js';
 // 咔咔创客 · 通用组件（原创）
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
@@ -6,6 +6,24 @@ import {
   X, Plus, Pencil, Trash2, Search, Check, AlertCircle, Info, CheckCircle2, Loader2, LogOut, Menu, Inbox as InboxIcon, RefreshCw,
 } from 'lucide-react';
 import { api, ROLE_LABEL } from './api.js';
+
+export function BrandLogo() {
+  return isDefaultBrand
+    ? <span className="brand-logo brand-mascot" aria-hidden="true" />
+    : <span className="brand-logo brand-initial" aria-hidden="true">{brand.mark}<i /></span>;
+}
+
+export function BrandIdentity() {
+  return (
+    <>
+      <BrandLogo />
+      <div>
+        <div className="brand-name">{brand.product_name}</div>
+        <div className="brand-sub">{brand.name_en} CLOUD</div>
+      </div>
+    </>
+  );
+}
 
 /* ---------------- Toast ---------------- */
 const ToastCtx = createContext(null);
@@ -408,13 +426,7 @@ export function AppShell({ nav, children, onAccountSecurity }) {
     <div className="shell">
       {open ? <div className="sidebar-mask" onClick={() => setOpen(false)} /> : null}
       <aside className={`sidebar ${open ? 'open' : ''}`}>
-        <div className="brand">
-          <div className="brand-logo">{brand.mark}<i /></div>
-          <div>
-            <div className="brand-name">{brand.product_name}</div>
-            <div className="brand-sub">{brand.name_en} CLOUD</div>
-          </div>
-        </div>
+        <div className="brand"><BrandIdentity /></div>
         <div className="brand-tag"><span style={{ width: 6, height: 6, borderRadius: '50%', background: '#8be28b' }} />云端控制台 · 本地演示版</div>
         <nav className="nav">
           {nav.map((g, gi) => (

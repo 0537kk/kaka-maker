@@ -20,7 +20,7 @@ import {OrgInstitutionReports,InstitutionReportsSecureRequired} from './pages/In
 import {OrgContracts,AdminContracts} from './pages/ContractPages.jsx';
 import {OrgInvoices,AdminInvoices} from './pages/InvoicePages.jsx';
 import PermissionAuditPage from './pages/PermissionAuditPage.jsx';
-import { bindAuth, ToastProvider, ConfirmProvider, AppShell, Loading, Button, EmptyState } from './components.jsx';
+import { bindAuth, ToastProvider, ConfirmProvider, AppShell, BrandLogo, Loading, Button, EmptyState } from './components.jsx';
 import LoginPage from './pages/LoginPage.jsx';
 import OrgAcademic from './pages/AcademicPage.jsx';
 import AccountSecurityPanel from './pages/AccountSecurityPanel.jsx';
@@ -258,7 +258,7 @@ function DesktopOnly() {
   const { user, logout } = React.useContext(AuthContext);
   return (
     <div className="center-screen" data-testid="desktop-only">
-      <div className="brand-logo" style={{ width: 54, height: 54, fontSize: 26 }}>{brand.mark}<i /></div>
+      <BrandLogo />
       <h2>请使用{brand.product_name}桌面端登录</h2>
       <p className="muted" style={{ maxWidth: 400 }}>{user?.name}，老师与学员的创作、课堂和作品空间在桌面客户端里。管理后台仅面向机构管理员与平台管理员。</p>
       <Button variant="outline" onClick={logout}>退出登录</Button>

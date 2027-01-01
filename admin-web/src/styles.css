@@ -51,8 +51,10 @@ ul { margin: 0; padding: 0; list-style: none; }
   color: #c9cfe6; display: flex; flex-direction: column; position: sticky; top: 0; height: 100vh; z-index: 40;
 }
 .brand { display: flex; align-items: center; gap: 10px; padding: 20px 18px 16px; }
-.brand-logo { width: 38px; height: 38px; border-radius: 12px; background: linear-gradient(135deg, #8b7bff, #6c5ce7 60%, #4c3fd0); display: grid; place-items: center; color: #fff; font-weight: 800; font-size: 20px; box-shadow: 0 6px 16px rgba(108, 92, 231, .45); position: relative; }
-.brand-logo i { position: absolute; right: 6px; top: 6px; width: 7px; height: 7px; border-radius: 50%; background: #ffd166; }
+.brand-logo { display: block; flex: none; width: 44px; height: 44px; }
+.brand-mascot { background: url('./assets/brand-logo.png') center / contain no-repeat; }
+.brand-initial { width: 38px; height: 38px; border-radius: 12px; background: linear-gradient(135deg, #8b7bff, #6c5ce7 60%, #4c3fd0); display: grid; place-items: center; color: #fff; font-weight: 800; font-size: 20px; box-shadow: 0 6px 16px rgba(108, 92, 231, .45); position: relative; }
+.brand-initial i { position: absolute; right: 6px; top: 6px; width: 7px; height: 7px; border-radius: 50%; background: #ffd166; }
 .brand-name { color: #fff; font-weight: 800; font-size: 16px; line-height: 1.2; letter-spacing: .02em; }
 .brand-sub { font-size: 11px; color: #8d97bb; margin-top: 2px; letter-spacing: .08em; }
 .brand-tag { margin: 0 14px 8px; padding: 4px 10px; border-radius: 8px; background: rgba(124, 92, 255, .16); color: #b9aeff; font-size: 11px; display: flex; align-items: center; gap: 6px; }
@@ -229,7 +231,10 @@ ul { margin: 0; padding: 0; list-style: none; }
 .login-art::before { content: ''; position: absolute; inset: 0; background-image: radial-gradient(rgba(255, 255, 255, .14) 1px, transparent 1px); background-size: 26px 26px; mask-image: linear-gradient(180deg, black, transparent 75%); }
 .login-art > * { position: relative; }
 .login-brand { display: flex; align-items: center; gap: 12px; }
-.login-brand .brand-logo { width: 46px; height: 46px; font-size: 24px; border-radius: 14px; }
+.login-brand .brand-mascot, .center-screen .brand-mascot { width: 80px; height: 80px; }
+.login-brand .brand-initial, .center-screen .brand-initial { width: 48px; height: 48px; font-size: 24px; }
+.login-brand .brand-name { font-size: 22px; }
+.login-brand .brand-sub { color: #c3c8ef; }
 .login-art h1 { font-size: 40px; line-height: 1.22; margin: 28px 0 14px; letter-spacing: -.02em; }
 .login-art h1 em { font-style: normal; color: #ffd166; }
 .login-art .lead { color: #c3c8ef; font-size: 15px; max-width: 440px; line-height: 1.8; }
@@ -369,8 +374,13 @@ ul { margin: 0; padding: 0; list-style: none; }
   .menu-btn { display: inline-grid; }
   .page { padding: 16px 14px 40px; }
   .topbar { padding: 0 14px; }
-  .login-page { grid-template-columns: 1fr; }
-  .login-art { display: none; }
+  .login-page { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; }
+  .login-art { padding: 18px 24px; }
+  .login-art h1, .login-art .lead, .login-feats, .login-foot { display: none; }
+  .login-brand { justify-content: center; }
+  .login-brand .brand-mascot { width: 58px; height: 58px; }
+  .login-brand .brand-name { font-size: 19px; }
+  .login-form-wrap { min-width: 0; padding: 28px 20px; }
   .g3, .g2 { grid-template-columns: 1fr; }
   .course-grid, .pkg-grid { grid-template-columns: 1fr; }
   .reader { grid-template-columns: 1fr; }
@@ -391,7 +401,7 @@ ul { margin: 0; padding: 0; list-style: none; }
 .works-grid + .row { padding-top: 4px; }
 
 /* Optional static white-label accent, preserving the default palette. */
-html[data-brand-accent="true"] .brand-logo { background:var(--brand-accent);color:var(--brand-accent-text);box-shadow:0 5px 14px color-mix(in srgb,var(--brand-accent) 35%,transparent); }
+html[data-brand-accent="true"] .brand-initial { background:var(--brand-accent);color:var(--brand-accent-text);box-shadow:0 5px 14px color-mix(in srgb,var(--brand-accent) 35%,transparent); }
 html[data-brand-accent="true"] .btn:not(.ghost):not(.outline):not(.soft):not(.danger):not(.ghost-danger):not(.success) { color:var(--brand-accent-text); }
 
 /* AI 计费与模型 */
