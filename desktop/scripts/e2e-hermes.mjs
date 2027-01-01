@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // 咔咔创客桌面端验收：真实 hermes-agent 进程 + 本地离线演示模型（kaka-local）
-// 覆盖：登录 → 网关就绪 → 阿飞生成贪吃蛇（write_file 工具）→ 预览运行 → 助手回复
+// 覆盖：登录 → 网关就绪 → 咔咔生成贪吃蛇（write_file 工具）→ 预览运行 → 助手回复
 //      → 继续对话改背景（真实修改磁盘）→ 手工编辑代码并保存 → 云同步 r1 → 发布
 //      → 社区试玩/无分享入口 → 撤回发布 → 再次发布 → 课程中心 → 黑客松。
 // 运行：node scripts/e2e-hermes.mjs                 （默认优先测打包版 .app）
@@ -144,7 +144,7 @@ try {
   await page.locator('.km-stage-tabs button').filter({ hasText: '对话' }).click();
   await page.waitForTimeout(300); await shot('04-chat-reply');
   const replies = await page.locator('.km-msg.assistant .km-bubble').allInnerTexts();
-  test('上游 Hermes 返回阿飞助手回复', replies.length >= 1 && replies[replies.length - 1].includes('小蛇'), `replyChars=${replies.at(-1)?.length || 0}`);
+  test('上游 Hermes 返回咔咔助手回复', replies.length >= 1 && replies[replies.length - 1].includes('小蛇'), `replyChars=${replies.at(-1)?.length || 0}`);
   await page.locator('#km-prompt').fill('把背景换成蓝色，想要清新的感觉'); await page.locator('#km-prompt').press('Enter');
   await page.waitForSelector('.km-working', { timeout: 15000 }).catch(() => {});
   await waitIdle(); await page.waitForTimeout(500); await shot('05-blue-background');

@@ -3,7 +3,7 @@ import {ACCOUNT_SEAT_EXPIRY_HINT,accountExpiryDraft,accountExpiryPayload} from '
 import {AccountExpiryField,AccountExpiryBadge} from './AccountExpiryField.jsx';
 import {PACKAGE_DATE_HINT,PACKAGE_GRANT_HINT,PACKAGE_RENEW_HINT,PACKAGE_BOOSTER_HINT,activePackage,normalizePackageModelOptions,initialModelPolicy,modelPolicyPayload,packageAccountPatch,stableOrderAttempt,validateOrderForm} from './package-entitlements.js';
 import {PackageModelPolicy,PackageModelPolicyBadge,PackageDateBadge,PackageAccountFields,RenewalPreview,OrderReceiptCell} from './PackageEntitlementFields.jsx';
-import {brand,brandText} from '../brand.js';
+import {brand} from '../brand.js';
 import { canAccessRoute, can } from '../permissions.js';
 import {PaymentStatus,OrderStatus,RechargeOrderModal} from './RechargeShared.jsx';
 import {InvoiceRequestAction} from './InvoicePages.jsx';
@@ -1164,7 +1164,7 @@ export function OrgHackathon() {
 }
 
 /* ============================================================
-   阿飞提醒（机构站内信）
+   助手提醒（机构站内信）
 ============================================================ */
 const MSG_KIND = { system: '系统通知', billing: '计费提醒', course: '课程动态', hackathon: '黑客松', activity: '运营活动' };
 export function OrgInbox() {
@@ -1197,14 +1197,14 @@ export function OrgInbox() {
   const kinds = [...new Set(msgs.map((m) => m.kind).filter(Boolean))];
   return (
     <>
-      <PageHeader title={brandText('阿飞提醒')} icon={InboxIcon} sub={brandText('来自阿飞与平台的系统通知、计费提醒、课程动态和运营消息，都会送到机构的站内信箱。点击消息即可查看全文并标记为已读。')}
+      <PageHeader title={`${brand.persona}提醒`} icon={InboxIcon} sub={`来自${brand.persona}与平台的系统通知、计费提醒、课程动态和运营消息，都会送到机构的站内信箱。点击消息即可查看全文并标记为已读。`}
         actions={<><Button variant="outline" icon={RefreshCw} onClick={() => list.reload().catch(() => {})}>刷新</Button><Button icon={CheckCircle2} loading={marking} disabled={unread === 0} onClick={markAll}>全部标为已读{unread ? `（${unread}）` : ''}</Button></>} />
       <div className="card pad-0">
         <div style={{ padding: '14px 16px', borderBottom: '1px solid var(--line)' }} className="row wrap between">
           <Tabs value={filter} onChange={setFilter} tabs={[{ key: 'all', label: '全部', count: msgs.length }, { key: 'unread', label: '未读', count: unread }, ...kinds.map((k) => ({ key: k, label: MSG_KIND[k] || k }))]} />
           <span className="small muted">共 {msgs.length} 条消息 · {unread} 条未读</span>
         </div>
-        {list.loading && msgs.length === 0 ? <Loading /> : msgs.length === 0 ? <EmptyState icon={InboxIcon} title={brandText('阿飞还没有给你留言')} desc="平台或机构发出的通知会出现在这里。" /> : (
+        {list.loading && msgs.length === 0 ? <Loading /> : msgs.length === 0 ? <EmptyState icon={InboxIcon} title={`${brand.persona}还没有给你留言`} desc="平台或机构发出的通知会出现在这里。" /> : (
           <div className="inbox-layout" style={{ gap: 0 }}>
             <div style={{ borderRight: '1px solid var(--line)', maxHeight: 620, overflowY: 'auto' }}>
               {view.length === 0 ? <EmptyState icon={InboxIcon} title="没有符合条件的消息" /> : view.map((m) => (

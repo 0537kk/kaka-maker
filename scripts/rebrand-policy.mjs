@@ -3,7 +3,7 @@
 import crypto from 'node:crypto';
 import {isIP} from 'node:net';
 
-export const ORIGINAL_PROFILE=Object.freeze({slug:'kaka',productName:'咔咔创客',productNameEn:'KAKA MAKER',brandShort:'咔咔',persona:'阿飞',asciiName:'KakaMaker',bundleId:'cn.kakamaker.desktop'});
+export const ORIGINAL_PROFILE=Object.freeze({slug:'kaka',productName:'咔咔创客',productNameEn:'KAKA MAKER',brandShort:'咔咔',persona:'咔咔',asciiName:'KakaMaker',bundleId:'cn.kakamaker.desktop'});
 const FIELDS=Object.keys(ORIGINAL_PROFILE),OPTIONAL=['apiBase','accentColor','iconIcns','iconIco','note'];
 export const MAX_ICON_BYTES=16*1024*1024;
 export const MAX_SOURCE_BYTES=256*1024*1024;
@@ -67,7 +67,7 @@ export function replaceOnce(text,rules){
 }
 export function brandRules(v){
  const p=v.publicProfile;
- return [['咔咔创客',p.productName],['KAKA MAKER',p.productNameEn],['阿飞',p.persona],['咔咔',p.brandShort],['KakaMaker',p.asciiName],['cn.kakamaker.desktop',p.bundleId],
+ return [['咔咔创客',p.productName],['KAKA MAKER',p.productNameEn],['你叫咔咔','你叫'+p.persona],['咔咔',p.brandShort],['KakaMaker',p.asciiName],['cn.kakamaker.desktop',p.bundleId],
   ...(!v.isDefault?[['.kaka-creator','.'+p.slug+'-creator']]:[])];
 }
 export function replaceBrandText(text,v){return replaceOnce(text,brandRules(v));}

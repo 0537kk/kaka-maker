@@ -1,4 +1,4 @@
-import {brand,brandText,applyBrandTheme} from './brand.js';
+import {brand,applyBrandTheme} from './brand.js';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import {
@@ -68,7 +68,7 @@ const NAV_ORG = [
       { to: '/org/public-shares', label: '公开分享审核', icon: Share2 },
       { to: '/org/works/data', label: '作品数据', icon: BarChart3, end: true },
       { to: '/org/hackathon', label: '黑客松', icon: Trophy },
-      { to: '/org/inbox', label: brandText('阿飞提醒'), icon: Inbox },
+      { to: '/org/inbox', label: `${brand.persona}提醒`, icon: Inbox },
     ],
   },
   {

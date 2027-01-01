@@ -108,6 +108,7 @@ test('native audio turns replay bounded context, charge current input once, and 
   assert.deepEqual(sent.body.modalities,['text','audio']);assert.deepEqual(sent.body.audio,{format:'wav',voice:'alloy'});
   assert.equal(sent.body.model,upstream);assert.equal(sent.body.store,false);assert.equal(sent.body.stream,false);
   assert.deepEqual(sent.body.messages.map(m=>m.role),['system','user','assistant','user']);
+  assert.match(sent.body.messages[0].content,/你叫咔咔，/);
   assert.deepEqual(sent.body.messages[1].content,[{type:'input_audio',input_audio:{format:'wav',data:wav(16001).toString('base64')}}]);
   assert.deepEqual(sent.body.messages[2],{role:'assistant',content:text});
   assert.equal(sent.body.messages[3].content[0].input_audio.data,wav().toString('base64'));

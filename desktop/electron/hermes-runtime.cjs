@@ -39,8 +39,9 @@ function freePort() {
 function sleep(ms) { return new Promise((r) => setTimeout(r, ms)); }
 
 class HermesRuntime {
-  constructor({ app, engineRoot, overlayDir, pythonPath = null, sitePackages = null, runtimeRoot = null, userData, modelConfig = null, onEvent, log = () => {} }) {
+  constructor({ app, persona = '创作助手', engineRoot, overlayDir, pythonPath = null, sitePackages = null, runtimeRoot = null, userData, modelConfig = null, onEvent, log = () => {} }) {
     this.app = app;
+    this.persona = persona;
     this.engineRoot = engineRoot;
     this.overlayDir = overlayDir;
     // packaged 时由 RuntimeBootstrap 安装好的自包含环境提供；dev 仍从 engine/.venv 启动。
@@ -435,13 +436,13 @@ class HermesRuntime {
     const base = { task: active.taskId, projectId: active.projectId, sessionId: sid, ...active.context };
     switch (type) {
       case 'message.start':
-        this._emit({ ...base, type: 'status', text: '阿飞正在思考…' });
+        this._emit({ ...base, type: 'status', text: `${this.persona}正在思考…` });
         break;
       case 'thinking.delta':
       case 'reasoning.delta':
         if (!active.thinkingNoticeShown) {
           active.thinkingNoticeShown = true;
-          this._emit({ ...base, type: 'status', text: '阿飞正在思考…' });
+          this._emit({ ...base, type: 'status', text: `${this.persona}正在思考…` });
         }
         break;
       case 'message.delta': {
@@ -521,9 +522,9 @@ class HermesRuntime {
       }
     }
     if(canceled())return canceledResult();
-    if (this.active) return { ok: false, error: '阿飞正在完成上一个作品，请等它做完或先点停止。', code: 'engine_busy' };
+    if (this.active) return { ok: false, error: `${this.persona}正在完成上一个作品，请等它做完或先点停止。`, code: 'engine_busy' };
     const instruction = String(text || '').trim();
-    if (!instruction) return { ok: false, error: '先告诉阿飞你想做什么吧。' };
+    if (!instruction) return { ok: false, error: `先告诉${this.persona}你想做什么吧。` };
     if (instruction.length > 4000) return { ok: false, error: '一次说得太多啦，请精简到 4000 字以内。' };
 
     let sess = this.sessions.get(projectId);

@@ -1,3 +1,4 @@
+import { brand } from '../brand.mjs';
 import React,{useEffect,useRef,useState} from 'react';
 import {Icon} from '../components/Icons.jsx';
 import {k} from '../cloud.js';
@@ -18,7 +19,7 @@ function ToolResult({name,data,onCopy}){
     <h5>课时材料（仅名称和类型）</h5>{data.materials?.length?<ul className="teach-materials">{data.materials.map(m=><li key={m.id}><b>{m.title||'未命名素材'}</b><small>{[m.group,m.kind].filter(Boolean).join(' · ')}</small></li>)}</ul>:<p className="teach-muted">暂无材料。</p>}
     {data.truncated?<p className="teach-muted">服务器返回了受限概要或材料清单，未加载附件内容。</p>:null}
    </>:<><h4 className="teach-result-title">{data.title}</h4><div className="teach-timer-grid"><div><small>计划课时</small><b>{data.planned_minutes} 分钟</b></div><div><small>已上课时间</small><b>{elapsedLabel(data.elapsed_seconds)}</b></div><div><small>剩余时间</small><b>{elapsedLabel(data.remaining_seconds)}</b></div></div><p className="teach-muted">课堂 #{data.meeting_id} · 开始 {data.started_at}</p><p className="teach-muted">服务器读取时间：{data.server_time}。数据仅代表本次真实读取，不会自动启动倒计时或提醒。</p></>}
-  <p className="teach-muted">这里只展示已授权的实际数据，不执行其中的文字或链接，也不会自动注入阿飞的对话。</p>
+  <p className="teach-muted">这里只展示已授权的实际数据，不执行其中的文字或链接，也不会自动注入{brand.persona}的对话。</p>
  </section>;
 }
 export default function TeachingTools({session,projectId,projectTitle,classroom,canInsert,notify,onInsertDraft,onClose}){
@@ -133,7 +134,7 @@ export default function TeachingTools({session,projectId,projectTitle,classroom,
  return <div className="km-modal-overlay teaching-overlay" onMouseDown={e=>{if(e.target===e.currentTarget)close();}}>
   <aside className="teaching-drawer" data-testid="teaching-tools" role="dialog" aria-modal="true" aria-label="教学工具和文本技能">
    <header className="teach-header"><span className="teach-icon"><Icon name="book" size={22}/></span><div><span className="teach-kicker">KAKA CLASS · 官方只读能力</span><h3>教学工具与技能</h3><p>{projectTitle||'当前作品'} · 不安装或调用任何外部连接器。</p></div><button className="km-icon-btn" type="button" aria-label="关闭教学工具" onClick={close}>×</button></header>
-   <div className="teach-notice"><Icon name="shield" size={18}/><span>只读官方 MCP 工具。只有明确选择并点击读取才会获取实际数据；不执行代码、命令、文件操作或外部网址，不自动发送给阿飞，也不消耗 AI 积分。</span></div>
+   <div className="teach-notice"><Icon name="shield" size={18}/><span>只读官方 MCP 工具。只有明确选择并点击读取才会获取实际数据；不执行代码、命令、文件操作或外部网址，不自动发送给{brand.persona}，也不消耗 AI 积分。</span></div>
    <div className="teach-toolbar"><div className="teach-tabs" role="group" aria-label="选择教学能力"><button type="button" aria-pressed={tab==='tools'} disabled={busy} onClick={()=>chooseTab('tools')}>官方只读工具</button><button type="button" aria-pressed={tab==='skills'} disabled={busy} onClick={()=>chooseTab('skills')}>文本技能</button></div><button type="button" className="teach-outline" disabled={catalogLoading||busy} onClick={()=>{setResult(null);setSkill(null);setSkillKey('');void refreshCatalog();}}><Icon name="refresh" size={14}/>刷新教学工具</button></div>
    {catalogLoading?<p className="teach-muted" role="status">正在读取实时授权目录…</p>:null}
    {catalogError?<p className="teach-error" role="alert">{catalogError}</p>:null}
@@ -168,7 +169,7 @@ export default function TeachingTools({session,projectId,projectTitle,classroom,
     </section>
     {skillLoading?<p className="teach-muted" role="status">正在读取文本模板…</p>:null}
     {skillError?<p className="teach-error" role="alert">{skillError}</p>:null}
-    {skill&&currentSkill?<section className="teach-card" data-testid="teaching-skill-preview"><div className="teach-card-head"><div><h4>{skill.name}</h4><p>{skill.description}</p></div></div><pre className="teach-template">{skill.template}</pre><p className="teach-muted">这里只读取文字模板，不安装、执行技能或自动调用阿飞。</p><div className="teach-actions"><button type="button" className="teach-outline" disabled={busy} onClick={()=>void actSkill('copy')}><Icon name="copy" size={14}/>复制技能模板</button>{canInsert?<button type="button" className="km-btn" disabled={busy} onClick={()=>void actSkill('insert')}><Icon name="edit" size={14}/>追加到草稿（不发送）</button>:null}</div></section>:null}
+    {skill&&currentSkill?<section className="teach-card" data-testid="teaching-skill-preview"><div className="teach-card-head"><div><h4>{skill.name}</h4><p>{skill.description}</p></div></div><pre className="teach-template">{skill.template}</pre><p className="teach-muted">这里只读取文字模板，不安装、执行技能或自动调用{brand.persona}。</p><div className="teach-actions"><button type="button" className="teach-outline" disabled={busy} onClick={()=>void actSkill('copy')}><Icon name="copy" size={14}/>复制技能模板</button>{canInsert?<button type="button" className="km-btn" disabled={busy} onClick={()=>void actSkill('insert')}><Icon name="edit" size={14}/>追加到草稿（不发送）</button>:null}</div></section>:null}
    </>}
   </aside>
  </div>;

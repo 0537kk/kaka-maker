@@ -25,7 +25,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
-from kaka_engine import plan  # noqa: E402
+from kaka_engine import INTRODUCTION, NAME_QUESTIONS, plan  # noqa: E402
 
 MODEL_ID = os.environ.get("KAKA_MODEL_ID", "kaka-local")
 _pending: dict[str, str] = {}
@@ -36,7 +36,7 @@ CREATE_WORDS = (
     "小游戏", "贪吃蛇", "烟花", "雪花", "画板", "小猫", "猫咪", "主页", "网页", "网站", "作品",
     "改", "换", "变成", "背景", "底色",
 )
-CHAT_WORDS = ("你好", "您好", "嗨", "哈喽", "hello", "hi", "你是谁", "介绍一下", "怎么用", "谢谢", "帮助")
+CHAT_WORDS = ("你好", "您好", "嗨", "哈喽", "hello", "hi", *NAME_QUESTIONS, "介绍一下", "怎么用", "谢谢", "帮助")
 
 
 def _text(value) -> str:
@@ -84,8 +84,8 @@ def _wants_create(text: str) -> bool:
 
 def _chat_reply(text: str) -> str:
     low = text.lower()
-    if any(k in text for k in ("你是谁", "介绍一下", "介绍自己")):
-        return "你好呀！我是阿飞，你的创意搭档 👋\n\n我住在咔咔创客的 Hermes 引擎里，可以听你说想法、写代码、把页面改成你喜欢的样子。现在运行的是 Hermes Agent 的真实会话与工具循环，模型侧用本机离线演示模型；接入你自己的大模型后，我还可以陪你聊更多、做更复杂的项目。"
+    if any(k in text for k in NAME_QUESTIONS) or "介绍一下" in text:
+        return INTRODUCTION
     if "怎么用" in text or "帮助" in text:
         return "很简单：把你想做的东西直接告诉我就行！\n\n试试说「做一个贪吃蛇大冒险游戏，名字叫『贪吃蛇大冒险』」或者「做一个会开花的小花园」。作品会出现在这里，之后还能让我换背景、加玩法哦 ✨"
     if any(k in low for k in ("谢谢", "thank")):

@@ -1,5 +1,5 @@
 // 咔咔创客 · Electron 主进程
-// 负责：窗口与安全边界、项目目录读写、本机引擎（阿飞）子进程生命周期、云端会话代理。
+// 负责：窗口与安全边界、项目目录读写、本机引擎子进程生命周期、云端会话代理。
 const { app, BrowserWindow, ipcMain, protocol, safeStorage, Menu, shell, dialog } = require('electron');
 const fs = require('node:fs');
 const fsp = fs.promises;
@@ -1653,7 +1653,7 @@ function initRuntimePipeline() {
         const modelConfig = effectiveModelConfig();
         appliedModelSignature = runtimeSignature(modelConfig);
         hermesRuntime = new HermesRuntime({
-          app, engineRoot: DEV_ENGINE_ROOT, overlayDir: path.join(DEV_ENGINE_ROOT, 'kaka'), userData:runtimeHome,
+          app, persona: BRAND.persona, engineRoot: DEV_ENGINE_ROOT, overlayDir: path.join(DEV_ENGINE_ROOT, 'kaka'), userData:runtimeHome,
           modelConfig,
           onEvent: emitCurrent, log: (line) => { if (runtimeVerbose()) console.log(`[kaka-engine] ${line}`); },
         });
@@ -1669,7 +1669,7 @@ function initRuntimePipeline() {
       appliedModelSignature = runtimeSignature(modelConfig);
       if(modelConfig.unavailable){emitCurrent({type:'gateway',state:'idle',stage:modelConfig.error,error:modelConfig.error,version:'0.18.21',...modelDisplayMeta(modelConfig)});return;}
       hermesRuntime = new HermesRuntime({
-        app, engineRoot: result.env.engineRoot, overlayDir: path.join(result.env.engineRoot, 'kaka'),
+        app, persona: BRAND.persona, engineRoot: result.env.engineRoot, overlayDir: path.join(result.env.engineRoot, 'kaka'),
         pythonPath: result.env.python, sitePackages: result.env.sitePackages, runtimeRoot: result.env.root,
         userData:runtimeHome, modelConfig, onEvent: emitCurrent, log: (line) => { if (runtimeVerbose()) console.log(`[kaka-engine] ${line}`); },
       });
@@ -2597,7 +2597,7 @@ function registerIpc() {
   ipcMain.handle('engine:start', async (_e, { projectId,instruction,requestId,expectedEpoch,expectedGeneration } = {}) => {
     if(expectedEpoch!=null&&expectedEpoch!==sessionEpoch)return {ok:false,code:'session_changed',error:'登录会话已变更，已停止操作。'};
     if(!signedIn('ai.use')||!signedIn('work.manage'))return aiDenied();
-    if(checkpointOperation||projectRuns.size||asrOperation||voiceDialogue.busy()||referenceOperation||micPermit.busy()||engineStartOperation||refreshingModels||modelSelectionOperation||hermesRuntime?.active)return {ok:false,code:'engine_busy',error:'阿飞正在处理上一个创作任务，请稍等。'};
+    if(checkpointOperation||projectRuns.size||asrOperation||voiceDialogue.busy()||referenceOperation||micPermit.busy()||engineStartOperation||refreshingModels||modelSelectionOperation||hermesRuntime?.active)return {ok:false,code:'engine_busy',error:`${BRAND.persona}正在处理上一个创作任务，请稍等。`};
     try{projectWriter(projectId,expectedEpoch,expectedGeneration);}catch(e){return {ok:false,code:e.code||'project_unavailable',error:e.message};}
     if(requestId!==undefined&&(typeof requestId!=='string'||!/^[-A-Za-z0-9._:]{1,120}$/.test(requestId)))return {ok:false,code:'request_invalid',error:'创作请求标识不合法。'};
     const op={epoch:sessionEpoch,projectId,generation:generationFor(projectId),requestId:requestId||'request-native-'+crypto.randomBytes(16).toString('hex'),cancelled:false,pipeline:null,terminal:false};
@@ -2698,7 +2698,7 @@ function registerIpc() {
     const selection={epoch};modelSelectionOperation=selection;
     try {
       if (typeof modelId !== 'string' || !MODEL_ID_RE.test(modelId)) return { ok: false, code: 'invalid_model', error: '模型标识不正确。' };
-      if (engineStartOperation||hermesRuntime?.active) return { ok: false, code: 'engine_busy', error: '阿飞正在创作作品，请等它完成或先停止，再切换模型。' };
+      if (engineStartOperation||hermesRuntime?.active) return { ok: false, code: 'engine_busy', error: `${BRAND.persona}正在创作作品，请等它完成或先停止，再切换模型。` };
       await refreshCloudModelCatalog();
       if(epoch!==sessionEpoch)return changedSession();
       if(!signedIn('ai.use'))return aiDenied();
@@ -2738,7 +2738,7 @@ function registerIpc() {
       if (typeof thinking !== 'boolean') return { ok: false, code: 'invalid_reasoning', error: '思考开关参数不正确。' };
       const selectedEffort = typeof effort === 'string' ? effort.trim().toLowerCase() : '';
       if (!REASONING_EFFORTS.includes(selectedEffort)) return { ok: false, code: 'invalid_reasoning', error: '推理强度不可用，请选择 最小、低、中、高 或 最高。' };
-      if (engineStartOperation||hermesRuntime?.active) return { ok: false, code: 'engine_busy', error: '阿飞正在创作作品，请等它完成或先停止，再修改思考设置。' };
+      if (engineStartOperation||hermesRuntime?.active) return { ok: false, code: 'engine_busy', error: `${BRAND.persona}正在创作作品，请等它完成或先停止，再修改思考设置。` };
       await refreshCloudModelCatalog();
       if(epoch!==sessionEpoch)return changedSession();
       if(!signedIn('ai.use'))return aiDenied();
@@ -2778,7 +2778,7 @@ function registerIpc() {
     if(!signedIn('ai.use'))return aiDenied();
     const epoch=sessionEpoch;
     try {
-      if (engineStartOperation||hermesRuntime?.active) return { ok: false, code: 'engine_busy', error: '阿飞正在创作作品，请等它完成或先停止，再刷新模型。' };
+      if (engineStartOperation||hermesRuntime?.active) return { ok: false, code: 'engine_busy', error: `${BRAND.persona}正在创作作品，请等它完成或先停止，再刷新模型。` };
       if (refreshingModels||modelSelectionOperation) return { ok: false, code: 'models_busy', error: '正在更新模型配置，请稍候。' };
       refreshingModels = true;
       await refreshCloudModelCatalog();
@@ -2812,7 +2812,7 @@ function registerProjectProtocol() {
       const rel=decodeURIComponent(u.pathname || '/index.html').replace(/^\//,'')||'index.html';
       const norm=safeRel(rel);
       const storage=activeAccount,root=projectDir(id),abs=resolveIn(root,norm);
-      if (!fs.existsSync(abs)) return new Response('还没有这个文件，先和阿飞一起做一个吧。', { status: 404, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
+      if (!fs.existsSync(abs)) return new Response(`还没有这个文件，先和${BRAND.persona}一起做一个吧。`, { status: 404, headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
       const realRoot=await fsp.realpath(root);const realAbs=await fsp.realpath(abs);
       if(!realAbs.startsWith(realRoot+path.sep))return denied();
       const stat = await fsp.stat(realAbs);

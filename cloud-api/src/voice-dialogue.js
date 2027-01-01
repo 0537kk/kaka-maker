@@ -134,7 +134,7 @@ async function resolveAddress(u){
 async function complete(rt,history,wav,revalidate){
   const dest=new URL(upstreamUrl(rt.base)),{address,family}=await resolveAddress(dest);
   const user=bytes=>({role:'user',content:[{type:'input_audio',input_audio:{format:'wav',data:bytes.toString('base64')}}]});
-  const messages=[{role:'system',content:'你是 AI 魔法学院的语音助教。用提问者的语言简短、自然地回答，每次只讲一两个要点。'}];
+  const messages=[{role:'system',content:'你叫咔咔，是咔咔创客的语音创作伙伴，陪青少年做有意思的项目。用提问者的语言简短、自然地回答，每次只讲一两个要点。'}];
   for(const turn of history)messages.push(user(turn.wav),{role:'assistant',content:turn.transcript});
   messages.push(user(wav));
   const body=Buffer.from(JSON.stringify({model:rt.info.upstream_model,messages,modalities:['text','audio'],

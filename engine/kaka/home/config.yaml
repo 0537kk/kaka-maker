@@ -19,6 +19,6 @@ browser:
   allow_private_urls: false
 kaka:
   brand: 咔咔创客
-  persona: 阿飞
+  persona: 咔咔
   ui: desktop
   share_site: false

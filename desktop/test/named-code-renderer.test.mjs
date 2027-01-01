@@ -37,7 +37,7 @@ test('真实 Workspace DOM 隐藏旧编程入口，失效状态保留草稿并�
      },projects:{onRunEvent:()=>()=>{},list:async()=>[meta],get:async()=>({meta,messages:[],files:[]}),saveMessages:async()=>({ok:true})}};
    },base);
    await page.addScriptTag({content:bundle.outputFiles.find(x=>x.path.endsWith('.js')).text});
-   const model=page.getByRole('button',{name:'选择模型',exact:true}),draft=page.getByLabel('跟阿飞说说你想做什么'),send=page.getByRole('button',{name:'发送',exact:true});
+   const model=page.getByRole('button',{name:'选择模型',exact:true}),draft=page.getByLabel('跟咔咔说说你想做什么'),send=page.getByRole('button',{name:'发送',exact:true});
    await draft.waitFor();assert.match(await model.innerText(),/kaka-local/);
    const shortcuts=page.locator('[aria-label="创作工具"] button');
    assert.deepEqual((await shortcuts.allTextContents()).map(s=>s.trim()),['生成图片','生成视频','生成播客','生成配音']);

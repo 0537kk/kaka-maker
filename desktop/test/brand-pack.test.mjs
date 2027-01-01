@@ -7,7 +7,7 @@ import crypto from 'node:crypto';
 import {selectTrackedDesktopFiles} from '../scripts/pack-win-policy.mjs';
 import {readPackUpdateTrust,stagePackUpdateTrust,verifyPackUpdateTrust} from '../scripts/update-trust-pack.mjs';
 
-const kaka={schema:1,slug:'kaka',product_name:'咔咔创客',name_en:'KAKA MAKER',short_name:'咔咔',persona:'阿飞',ascii_name:'KakaMaker',product_id:'cn.kakamaker.desktop',api_base:'http://127.0.0.1:8787',accent_color:null,mark:'K'};
+const kaka={schema:1,slug:'kaka',product_name:'咔咔创客',name_en:'KAKA MAKER',short_name:'咔咔',persona:'咔咔',ascii_name:'KakaMaker',product_id:'cn.kakamaker.desktop',api_base:'http://127.0.0.1:8787',accent_color:null,mark:'K'};
 const clone={schema:1,slug:'sprout',product_name:'星芽创客',name_en:'SPROUT MAKER',short_name:'星芽',persona:'小芽',ascii_name:'SproutMaker',product_id:'cn.example.sproutmaker',api_base:'https://sprout.example.invalid',accent_color:'#357B8C',mark:'S'};
 const mac={platform:'darwin',arch:'arm64'},win={platform:'win32',arch:'x64'};
 const temp=t=>{const d=fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()),'kaka-brand-pack-test-'));t.after(()=>fs.rmSync(d,{recursive:true,force:true}));return d;};

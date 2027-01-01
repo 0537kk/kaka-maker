@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ENGINE = path.resolve(HERE, '../../engine/kaka/kaka_engine.py');
+const brand = JSON.parse(fs.readFileSync(path.resolve(HERE, '../brand.json'), 'utf8'));
 const PY = process.env.KAKA_PYTHON || 'python3';
 const run = (args) => spawnSync(PY, [ENGINE, ...args], { encoding: 'utf8', env: { ...process.env, PYTHONIOENCODING: 'utf-8', KAKA_BRAND: '咔咔创客' } });
 const chat = (instruction, projectDir) => {
@@ -26,11 +27,27 @@ test('引擎版本与品牌状态', () => {
   assert.equal(st.status, 0, st.stderr);
   const info = JSON.parse(st.stdout);
   assert.equal(info.brand, '咔咔创客');
-  assert.equal(info.persona, '阿飞');
+  assert.equal(info.persona, brand.persona);
   assert.equal(info.share_site, false);
   assert.deepEqual(info.templates.sort(), ['cat', 'catch', 'fireworks', 'home', 'paint', 'snake', 'snow']);
   assert.ok(info.soul_lines >= 100);
-  assert.match(info.soul_first_line, /你叫阿飞/);
+  assert.ok(info.soul_first_line.startsWith(`你叫${brand.persona}，`));
+});
+
+test('本地对话与桌面助手同名，询问身份不会创建作品', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kaka-persona-'));
+  t.after(() => fs.rmSync(dir, {recursive:true,force:true}));
+  const events = chat('你是谁？', dir);
+  assert.equal(events[0].persona, brand.persona);
+  assert.ok(events.find(e => e.type === 'done').reply.includes(`我是${brand.persona}`));
+  assert.deepEqual(fs.readdirSync(dir), []);
+  const local = spawnSync(PY, ['-c', `
+import hermes_local_model as model
+print(model.choose([{"role": "user", "content": "你叫什么名字？"}],
+                   {"tools": [{"function": {"name": "write_file"}}]})["text"])
+`], {cwd: path.dirname(ENGINE), encoding:'utf8', env:{...process.env, PYTHONIOENCODING:'utf-8'}});
+  assert.equal(local.status, 0, local.stderr);
+  assert.ok(local.stdout.includes(`我是${brand.persona}`));
 });
 
 test('stdio 对话生成贪吃蛇并真实写入项目目录', () => {

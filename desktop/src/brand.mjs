@@ -2,7 +2,7 @@ import config from '../brand.json' with {type:'json'};
 // Built-in brand data only; no cloud/user-supplied CSS or names.
 export const brand=Object.freeze(config);
 export const isDefaultBrand=brand.slug==='kaka'&&brand.product_id==='cn.kakamaker.desktop';
-export const brandText=value=>String(value).replace(/咔咔创客|KAKA MAKER|阿飞|咔咔/g,s=>({'咔咔创客':brand.product_name,'KAKA MAKER':brand.name_en,'阿飞':brand.persona,'咔咔':brand.short_name})[s]);
+export const brandText=value=>String(value).replace(/咔咔创客|KAKA MAKER|咔咔/g,s=>({'咔咔创客':brand.product_name,'KAKA MAKER':brand.name_en,'咔咔':brand.short_name})[s]);
 export function applyBrandTheme(doc=globalThis.document){
  if(!doc?.documentElement)return;
  doc.title=brand.product_name;

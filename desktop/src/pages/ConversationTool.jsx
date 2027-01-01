@@ -1,3 +1,4 @@
+import { brand } from '../brand.mjs';
 import React,{useEffect,useRef,useState} from 'react';
 import {Icon} from '../components/Icons.jsx';
 import {k} from '../cloud.js';
@@ -44,7 +45,7 @@ export default function ConversationTool({mode,context,projectTitle,draftPresent
   function loadHistory(){return perform(async()=>{setItems(null);setDetail(null);const r=chatUnwrap(await k.chats.list(env));if(!active())return;if(!Array.isArray(r))throw new Error('历史对话列表无法核对。');const list=r.map(parseArchive);if(new Set(list.map(a=>a.id)).size!==list.length)throw new Error('检测到重复的历史记录。');setItems(list);});}
   useEffect(()=>{alive.current=true;void (mode==='new'?loadNew():loadHistory());return()=>{alive.current=false;};},[]);
   function read(item){void perform(async()=>{setDetail(null);const r=chatUnwrap(await k.chats.read({...env,archiveId:item.id}));if(!active())return;const a=parseArchive(r?.archive),messages=persistedMessages(r?.messages);if(a.id!==item.id||a.contentHash!==item.contentHash||a.messageCount!==messages.length||a.messageCount!==item.messageCount)throw new Error('历史记录已变化或核对失败，请刷新。');setDetail({archive:a,messages});});}
-  async function copy(text){if(!active()||lock.current)return;try{await navigator.clipboard.writeText(text);if(active())notify?.('已复制历史文字，未发送给阿飞。','success');}catch(e){if(active())setError('无法复制，请手动选择文字复制。');}}
+  async function copy(text){if(!active()||lock.current)return;try{await navigator.clipboard.writeText(text);if(active())notify?.(`已复制历史文字，未发送给${brand.persona}。`,'success');}catch(e){if(active())setError('无法复制，请手动选择文字复制。');}}
   const valid=Boolean(current&&validLabel(label)&&confirmed&&(!draftPresent||draftChoice)&&!busy);
   function submit(e){e.preventDefault();if(!valid||!active())return;const request={state:current,label:label.trim(),draftChoice:draftPresent?draftChoice:'keep'};setConfirmed(false);void perform(async()=>{try{await onStart(request);}catch(e){if(active())setCurrent(null);throw e;}});}
   return <div className="km-modal-overlay conversation-overlay">
@@ -70,7 +71,7 @@ export default function ConversationTool({mode,context,projectTitle,draftPresent
           {error&&<div className="conversation-error" role="alert">{error}</div>}
           {items?.length===0&&<p className="conversation-empty">还没有历史对话</p>}
           {items?.map(item=><article className="conversation-row" key={item.id}><div><b>{item.label}</b><small>{formatTime(item.createdAt)} · {item.messageCount} 条消息</small></div><button type="button" className="km-ghost-btn" aria-label={`查看历史对话 ${item.label}`} disabled={busy} onClick={()=>read(item)}>查看</button></article>)}
-          {detail&&<section className="conversation-detail" data-testid="chat-history-detail"><div className="conversation-list-head"><b>{detail.archive.label}</b><button className="km-ghost-btn" type="button" disabled={busy} onClick={()=>copy(detail.messages.map(m=>`${m.role==='user'?'你':'阿飞'}：${m.content}`).join('\n\n'))}>复制整段历史</button></div>{detail.messages.map((m,i)=><article className={`conversation-message ${m.role}`} key={i}><header><b>{m.role==='user'?'你':'阿飞'}</b><button type="button" className="km-ghost-btn" onClick={()=>copy(m.content)}>复制文字</button></header><p>{m.content}</p></article>)}</section>}
+          {detail&&<section className="conversation-detail" data-testid="chat-history-detail"><div className="conversation-list-head"><b>{detail.archive.label}</b><button className="km-ghost-btn" type="button" disabled={busy} onClick={()=>copy(detail.messages.map(m=>`${m.role==='user'?'你':brand.persona}：${m.content}`).join('\n\n'))}>复制整段历史</button></div>{detail.messages.map((m,i)=><article className={`conversation-message ${m.role}`} key={i}><header><b>{m.role==='user'?'你':brand.persona}</b><button type="button" className="km-ghost-btn" onClick={()=>copy(m.content)}>复制文字</button></header><p>{m.content}</p></article>)}</section>}
         </>}
       </div>
     </section>

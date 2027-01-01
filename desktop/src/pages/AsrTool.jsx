@@ -1,3 +1,4 @@
+import { brand } from '../brand.mjs';
 import React,{useEffect,useRef,useState} from 'react';
 import {Icon} from '../components/Icons.jsx';
 import {k} from '../cloud.js';
@@ -94,14 +95,14 @@ export default function AsrTool({session,projectId,expectedGeneration,projectTit
  }
  async function copy(){
    if(!alive.current||!result)return;
-   try{await navigator.clipboard.writeText(result.text);if(alive.current)notify?.('已复制转写文字，没有发送给阿飞。','success');}
+   try{await navigator.clipboard.writeText(result.text);if(alive.current)notify?.(`已复制转写文字，没有发送给${brand.persona}。`,'success');}
    catch{if(alive.current)setError('剪贴板不可用，请手动选择并复制转写结果。');}
  }
  const ready=Boolean(binding&&!loading&&!bindingError);
  const duration=audio?audio.durationMs/1000:0;
  return <div className="km-modal-overlay asr-overlay" onMouseDown={e=>{if(e.target===e.currentTarget&&!busy)close();}}>
  <section className="km-media-modal asr-modal" role="dialog" aria-modal="true" aria-label="语音转文字" data-testid="asr-tool">
-  <header className="asr-head"><span className="asr-icon"><Icon name="audio" size={22}/></span><div><h3>语音转文字</h3><p>独立语音转写 · {projectTitle||'当前作品'} · 不会调用阿飞或自动写入项目。</p></div><button type="button" className="km-icon-btn" aria-label="关闭语音转文字" onClick={close}>×</button></header>
+  <header className="asr-head"><span className="asr-icon"><Icon name="audio" size={22}/></span><div><h3>语音转文字</h3><p>独立语音转写 · {projectTitle||'当前作品'} · 不会调用{brand.persona}或自动写入项目。</p></div><button type="button" className="km-icon-btn" aria-label="关闭语音转文字" onClick={close}>×</button></header>
   <section className="asr-binding" aria-label="语音转写服务">
    <div><small>实际语音服务</small>{ready?<><b>{binding.provider_label}</b><span>{binding.provider_host}</span><span>模型：{binding.upstream_model}</span><small>计费：{binding.price_per_minute} 积分/分钟（按音频采样时长进位，最低 1 积分）</small></>:<b>{loading?'正在核对服务…':'当前不可用'}</b>}</div>
    <button type="button" className="asr-secondary" disabled={loading||busy} onClick={()=>void loadBinding()}><Icon name="refresh" size={14}/>刷新服务</button>
@@ -120,7 +121,7 @@ export default function AsrTool({session,projectId,expectedGeneration,projectTit
    <div className="asr-actions"><button type="button" className="asr-secondary" onClick={close}>{busy?'关闭并丢弃等待结果':result?'关闭并丢弃':'取消'}</button><button type="submit" className="km-btn asr-submit" aria-label="确认转写" disabled={!ready||!audio||preparing||recording||!confirmed||busy||student&&!review.approved}>{busy?'正在转写…':'确认转写'}</button></div>
   </form>
   {busy&&<p className="asr-muted" role="status">正在核对并处理已确认的语音；不会自动重试。若已发送，关闭不能撤回音频或保证退还积分。</p>}
-  {result&&<section className="asr-result" aria-label="语音转写结果" data-testid="asr-transcript"><div className="asr-result-head"><div><small>实际转写 · {result.provider}</small><b>{result.model}</b></div><span>本次 {result.points} 积分</span></div><p className="asr-muted">实际时长 {(result.durationMs/1000).toFixed(2)} 秒 · {result.host}</p><pre>{result.text}</pre><p className="asr-muted">转写可能存在错字，请核对。内容只显示为文字，不会执行、打开链接、自动发送给阿飞或写入作品文件。</p><div className="asr-actions"><button type="button" className="asr-secondary" onClick={copy}><Icon name="copy" size={14}/>复制转写文字</button>{canInsert&&<button type="button" className="asr-secondary" onClick={()=>{if(alive.current)onInsertDraft?.(result.text);}}>追加到草稿（不发送）</button>}</div></section>}
+  {result&&<section className="asr-result" aria-label="语音转写结果" data-testid="asr-transcript"><div className="asr-result-head"><div><small>实际转写 · {result.provider}</small><b>{result.model}</b></div><span>本次 {result.points} 积分</span></div><p className="asr-muted">实际时长 {(result.durationMs/1000).toFixed(2)} 秒 · {result.host}</p><pre>{result.text}</pre><p className="asr-muted">转写可能存在错字，请核对。内容只显示为文字，不会执行、打开链接、自动发送给{brand.persona}或写入作品文件。</p><div className="asr-actions"><button type="button" className="asr-secondary" onClick={copy}><Icon name="copy" size={14}/>复制转写文字</button>{canInsert&&<button type="button" className="asr-secondary" onClick={()=>{if(alive.current)onInsertDraft?.(result.text);}}>追加到草稿（不发送）</button>}</div></section>}
  </section>
  </div>;
 }

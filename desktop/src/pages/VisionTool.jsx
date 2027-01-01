@@ -1,3 +1,4 @@
+import { brand } from '../brand.mjs';
 import {isCustomProvider} from '../model-provider.mjs';
 import React,{useEffect,useRef,useState} from 'react';
 import {Icon} from '../components/Icons.jsx';
@@ -94,7 +95,7 @@ export default function VisionTool({session,projectId,expectedGeneration,project
  }
  async function copyResult(){
    if(!result)return;
-   try{await navigator.clipboard.writeText(result.text);if(alive.current)notify?.('已复制文字结果，不会发送给阿飞。','success');}
+   try{await navigator.clipboard.writeText(result.text);if(alive.current)notify?.(`已复制文字结果，不会发送给${brand.persona}。`,'success');}
    catch{if(alive.current)setError('无法访问剪贴板，请手动选择并复制结果。');}
  }
  const ready=Boolean(!loading&&binding&&!bindingError);
@@ -123,7 +124,7 @@ export default function VisionTool({session,projectId,expectedGeneration,project
      <div className="vision-result-head"><div><small>图片理解结果 · {result.providerLabel}</small><b>{result.upstreamModel}</b></div><span>本次 {result.points} 积分</span></div>
      {result.inputTokens!==null&&result.outputTokens!==null?<p className="vision-muted">输入 {result.inputTokens} / 输出 {result.outputTokens} token</p>:null}
      <pre>{result.text}</pre>{result.truncated?<p className="vision-muted">结果较长，仅显示安全文字预览片段。</p>:null}
-     <p className="vision-muted">模型生成的文字可能有误，请独立核对。这里不会执行内容、打开链接、发送给阿飞或写入作品。</p>
+     <p className="vision-muted">模型生成的文字可能有误，请独立核对。这里不会执行内容、打开链接、发送给{brand.persona}或写入作品。</p>
      <button type="button" className="vision-outline" onClick={copyResult}><Icon name="copy" size={14}/>复制文字结果</button>
    </section>:null}
   </section>

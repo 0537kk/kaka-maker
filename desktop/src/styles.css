@@ -263,7 +263,7 @@ button:focus-visible, [role="button"]:focus-visible { outline: 2px solid #8d7bff
 .tip-card b { font-size: 10px; color: #4c3fd6; font-weight: 700; }
 .tip-card p { margin: 4px 0 0; font-size: 9px; line-height: 1.7; color: #7f81a0; }
 
-/* ---------- 阿飞对话（中栏） ---------- */
+/* ---------- 助手对话（中栏） ---------- */
 .chat-panel { background: #fff; }
 .chat-head { display: flex; align-items: center; gap: 10px; padding: 12px 14px 11px; border-bottom: 1px solid #f1eff8; background: linear-gradient(180deg, #fdfcff, #fff); flex-shrink: 0; }
 .af-avatar { display: grid; place-items: center; border-radius: 12px; background: linear-gradient(135deg, #6f5cff, #9a7bff 60%, #ffac8a); color: #fff; font-weight: 800; flex-shrink: 0; box-shadow: 0 5px 13px rgba(107, 86, 255, .28); user-select: none; }
