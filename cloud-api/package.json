@@ -1,6 +1,6 @@
 {
   "name": "kaka-cloud",
-  "version": "1.0.0",
+  "version": "1.4.0",
   "private": true,
   "type": "module",
   "description": "咔咔创客 · 云端控制台 API（Fastify + node:sqlite）",

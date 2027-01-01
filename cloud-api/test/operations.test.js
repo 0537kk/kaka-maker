@@ -89,10 +89,14 @@ test('public readiness is fixed non-sensitive read-only 200/503 response; health
   fs.mkdirSync(f.cloudDir);f.db.exec('PRAGMA user_version=15');
   r=await f.call(READY);assert.equal(r.statusCode,503);assert.equal(row(f.db,'PRAGMA user_version').user_version,15);
   f.db.exec('PRAGMA user_version='+CURRENT_SCHEMA_VERSION);r=await f.call(READY);assert.equal(r.statusCode,200);
+  const liveHealth=await f.call('/api/health');assert.equal(liveHealth.statusCode,200);assert.equal(liveHealth.json().schema_version,CURRENT_SCHEMA_VERSION);
   const platformAuthorization=f.auth('platform_admin');f.closeDb();
   const privateUnavailable=await f.call(OPS,null,{headers:{authorization:platformAuthorization}});assert.equal(privateUnavailable.statusCode,503);noStore(privateUnavailable);assert.ok(!Object.hasOwn(privateUnavailable.json(),'data'));
   r=await f.call(READY);assert.equal(r.statusCode,503);assert.deepEqual(r.json(),{ok:false,service:'kaka-cloud'});noStore(r);
-  const health=await f.call('/api/health');assert.equal(health.statusCode,200);assert.equal(health.json().ok,true);assert.equal(health.json().version,VERSION);assert.equal(health.json().service,'kaka-cloud');
+  const health=await f.call('/api/health');assert.equal(health.statusCode,200);const h=health.json();
+  assert.equal(h.ok,true);assert.equal(h.version,VERSION);assert.equal(h.version,JSON.parse(fs.readFileSync(new URL('../package.json',import.meta.url),'utf8')).version);assert.equal(h.service,'kaka-cloud');
+  assert.equal(h.schema_version,null);assert.ok(Number.isFinite(Date.parse(h.started_at))&&Number.isFinite(Date.parse(h.time)));
+  assert.ok(h.build_commit===null||/^[a-f0-9]{7,64}$/i.test(h.build_commit));
   assert.equal(external,0);
 });
 

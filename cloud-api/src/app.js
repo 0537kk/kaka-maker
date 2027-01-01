@@ -38,7 +38,11 @@ import registerCourseAssetRoutes from './routes/course-assets.js';
 import registerCreativeMaterialRoutes from './routes/creative-materials.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-export const VERSION = '1.0.0';
+// A deployer can pin an independent build identifier (for example a Git SHA)
+// so a healthy process can be tied to the exact artifact that was rolled out.
+export const VERSION = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
+export const BUILD_COMMIT = /^[a-f0-9]{7,64}$/i.test(process.env.KAKA_BUILD_COMMIT || '') ? process.env.KAKA_BUILD_COMMIT : null;
+export const SERVICE_STARTED_AT = new Date().toISOString();
 
 /** 递归剥除密码哈希等敏感字段，避免任何接口泄露。 */
 export function stripSecrets(value) {
@@ -108,8 +112,11 @@ export async function buildApp({ db, cloudDir = CLOUD_DIR, logger = false, payme
 
   app.get('/api/health', async () => {
     let aiMode = 'demo';
+    let schemaVersion = null;
     try { aiMode = runtimeConfigForClient(database).mode; } catch { /* 旧库尚未迁移时仍报告离线演示 */ }
-    return { ok: true, service: 'kaka-cloud', version: VERSION, time: new Date().toISOString(), ai_mode: aiMode };
+    try { schemaVersion = Number(database.prepare('PRAGMA user_version').get().user_version); } catch { /* expose null rather than guessing */ }
+    return { ok: true, service: 'kaka-cloud', version: VERSION, schema_version: schemaVersion, build_commit: BUILD_COMMIT,
+      started_at: SERVICE_STARTED_AT, time: new Date().toISOString(), ai_mode: aiMode };
   });
 
   const noStore = async (_req,reply) => { reply.header('Cache-Control','no-store, max-age=0'); };

@@ -1,6 +1,6 @@
 {
   "name": "kaka-maker-replica",
-  "version": "1.0.0",
+  "version": "1.4.0",
   "private": true,
   "description": "咔咔创客（KAKA MAKER）— 原创复刻：Electron 桌面端 + Hermes Agent 运行时自动补全 + Fastify 云端 + 管理后台",
   "scripts": {

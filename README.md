@@ -4,7 +4,7 @@
 
 咔咔创客是一个独立开发的 AI 教育应用，以 [Hermes Agent](https://github.com/NousResearch/hermes-agent) 为智能体运行底座，针对创意编程、人工智能素养教学和校区教学管理进行二次开发。项目将本机 AI 创作工作台、课堂教学、作品管理、机构权限与模型服务整合在一起，让学生把想法转化为可运行的作品，让教师组织课堂，让机构统一管理教学资源和 AI 使用成本。
 
-[功能与验收状态](docs/当前开发与验收状态.md) · [历史 macOS 验收包（旧版）](https://github.com/0537kk/kaka-maker/releases/tag/v1.0.0-local.20261230) · [模型接入指南](docs/真实模型验收.md)
+[功能与验收状态](docs/当前开发与验收状态.md) · [P0 收尾验收记录（2027-01-01）](docs/P0收尾验收记录-2027-01-01.md) · [历史 macOS 验收包（旧版）](https://github.com/0537kk/kaka-maker/releases/tag/v1.0.0-local.20261230) · [模型接入指南](docs/真实模型验收.md)
 
 ## 核心功能
 

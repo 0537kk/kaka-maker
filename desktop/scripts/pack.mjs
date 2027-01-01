@@ -20,12 +20,32 @@ import {readPackBrand,brandPackPlan,packRuntimeVersion,assertEngineBrand,readPac
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DESKTOP = path.resolve(__dirname, '..');
 const REPLICA = path.resolve(DESKTOP, '..');
+const gitOutput = (args) => {
+  const r = spawnSync('git', ['-C', REPLICA, ...args], { encoding: 'utf8' });
+  return r.status === 0 ? r.stdout.trim() : null;
+};
+const gitHead = gitOutput(['rev-parse', 'HEAD']);
+const buildCommit = /^[a-f0-9]{40}$/i.test(gitHead || '') ? gitHead : null;
+// Generated release archives/checksums are intentionally ignored by Git and
+// rewritten by this script; they do not make the source provenance dirty.
+const sourceStatus = spawnSync('git', ['-C', REPLICA, 'status', '--porcelain=v1', '--untracked-files=all', '--', '.', ':(exclude)releases'], { encoding: 'utf8' });
+const sourceClean = sourceStatus.status === 0 && sourceStatus.stdout.length === 0;
+if (process.env.KAKA_REQUIRE_CLEAN_SOURCE === '1' && (!buildCommit || !sourceClean)) {
+  throw new Error('正式打包要求确定的 Git commit 与干净源码树（仅排除 releases 生成目录）');
+}
 const requestedRelease=process.env.KAKA_RELEASE_OUTPUT||'';
 let RELEASES=path.join(REPLICA,'releases');
 const macTarget={platform:'darwin',arch:'arm64'};
 // Verify all public identity inputs before touching prior release or staging directories.
 const desktopBrand=readPackBrand(DESKTOP);
 const pkg=JSON.parse(fs.readFileSync(path.join(DESKTOP,'package.json'),'utf8'));
+for (const rel of ['package.json', 'cloud-api/package.json', 'admin-web/package.json', 'desktop/package.json']) {
+  const version = JSON.parse(fs.readFileSync(path.join(REPLICA, rel), 'utf8')).version;
+  if (version !== pkg.version) throw Error(`版本不一致：${rel}=${version}，desktop=${pkg.version}`);
+}
+const schemaMatch = /CURRENT_SCHEMA_VERSION\s*=\s*(\d+)/.exec(fs.readFileSync(path.join(REPLICA, 'cloud-api/src/db.js'), 'utf8'));
+if (!schemaMatch) throw Error('无法确定云端数据库 schema 版本');
+const apiSchemaVersion = Number(schemaMatch[1]);
 const brandPlan=brandPackPlan(desktopBrand,pkg.version,macTarget);
 const macUpdateTarget=brandPlan.trustTarget;
 const updateTrust=readPackUpdateTrust(process.env.KAKA_UPDATE_TRUST_FILE,macUpdateTarget);
@@ -188,6 +208,8 @@ fs.writeFileSync(stagedManifest,JSON.stringify(runtimeManifest,null,2)+'\n',{fla
 fs.renameSync(stagedManifest,runtimeManifestPath);
 const engineManifest = {
   name: 'kaka-hermes-engine',
+  app_version: pkg.version,
+  build: { commit: buildCommit, source_clean: sourceClean },
   brand: brand.brand, brand_en: brand.brand_en, version: brand.engine_version,
   upstream: { package: 'hermes-agent', version: '0.18.21', repo: 'https://gitee.com/shi-nan/vibe-agent', branch: 'vibe/stable', commit: brand.fork_commit },
   fork: { branch: brand.fork_branch, persona: brand.persona },
@@ -208,6 +230,8 @@ fs.rmSync(stage, { recursive: true, force: true });
 // ---------- 2. 更新源描述 ----------
 const updateInfo = {
   name: APP_NAME, version: pkg.version, channel: 'development-unsigned', released_at: new Date().toISOString(),
+  build: { commit: buildCommit, source_clean: sourceClean },
+  api: { version: pkg.version, schema_version: apiSchemaVersion },
   notes: [
     '聊天署名、输入提示、历史会话与内置助手自我介绍统一使用「'+desktopBrand.persona+'」。',
     '桌面图标、登录页、工作台和助手头像统一换成魔法犬。支持对话、生成图片、生成视频、生成播客、生成配音、语音听写和语音对话。',
@@ -290,8 +314,11 @@ fs.writeFileSync(path.join(RELEASES, 'latest-mac.yml'), yml);
 fs.writeFileSync(path.join(RELEASES, 'SHA256SUMS.txt'), [
   `${zipSha256}  ${ZIP_NAME}`,
   `${engineSha}  runtime-mirror/${engineTarName}`,
+  `${sha256(path.join(MIRROR, `${engineTarName}.sha256`))}  runtime-mirror/${engineTarName}.sha256`,
   `${sha256(runtimeManifestPath)}  runtime-mirror/runtime-manifest.json`,
+  `${sha256(path.join(RELEASES, 'engine-manifest.json'))}  engine-manifest.json`,
   `${sha256(path.join(RELEASES, 'update.json'))}  update.json`,
+  `${sha256(path.join(RELEASES, 'latest-mac.yml'))}  latest-mac.yml`,
   '',
 ].join('\n'));
 console.log(`[pack] OK → ${finalApp}`);

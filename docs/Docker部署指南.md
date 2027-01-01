@@ -1,8 +1,8 @@
 # 咔咔创客 Docker 单机部署指南（四角色机构版）
 
-适用 schema 32 及本仓库当前版本。服务端采用 Fastify + Node.js 22 内置 SQLite，React 管理端在构建阶段编译并由同一个 API 容器提供。无需额外的 MySQL、Redis 或 Python 服务容器。
+适用 schema 33 及本仓库 1.4.0 当前版本。服务端采用 Fastify + Node.js 22 内置 SQLite，React 管理端在构建阶段编译并由同一个 API 容器提供。无需额外的 MySQL、Redis 或 Python 服务容器。
 
-Electron 学生/教师 App 和本机 Hermes/Python 创作引擎仍在客户端运行。Docker 服务只负责管理后台、业务 API、私有云端文件、模型网关和可下载的配套运行时镜像。
+Electron 学生/教师 App 和本机 Hermes/Python 创作引擎仍在客户端运行。Docker 服务只负责管理后台、业务 API、私有云端文件、模型网关和可下载的配套运行时镜像。2027-01-01 已在 Colima Linux arm64 的 Docker Engine 29.5.2 上复验 schema 33 空卷 bootstrap、TLS 登录改密、停写备份/独立卷恢复与离线维护；本轮使用 `demo` 模式和合成账号，不代表真实模型/支付或公网生产验收，详见[P0 收尾验收记录](P0收尾验收记录-2027-01-01.md)。
 
 ## 一、文件和拓扑
 
