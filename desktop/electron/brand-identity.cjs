@@ -6,7 +6,7 @@ const fs=require('node:fs');
 const path=require('node:path');
 const net=require('node:net');
 const {parseStrictJson}=require('./signed-update.cjs');
-const DEFAULT=Object.freeze({schema:1,slug:'kaka',product_name:'咔咔创客',name_en:'KAKA MAKER',short_name:'咔咔',persona:'阿飞',ascii_name:'KakaMaker',product_id:'cn.kakamaker.desktop',api_base:'http://127.0.0.1:8787',accent_color:null,mark:'K'});
+const DEFAULT=Object.freeze({schema:1,slug:'kaka',product_name:'咔咔创客',name_en:'KAKA MAKER',short_name:'咔咔',persona:'咔咔',ascii_name:'KakaMaker',product_id:'cn.kakamaker.desktop',api_base:'http://127.0.0.1:8787',accent_color:null,mark:'K'});
 const RESERVED=/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9]|clock\$|conin\$|conout\$)$/i;
 const MARKER='.brand-identity.json';
 const fail=(message='本机品牌配置无效，已停止启动。')=>{throw Object.assign(Error(message),{code:'invalid_brand_identity'});};

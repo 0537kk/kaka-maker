@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""咔咔创客 · 本机创意引擎（阿飞）的轻量本地桥。
+"""咔咔创客 · 本机创意引擎的轻量本地桥。
 
 这是 vibe-agent 引擎的咔咔创客 fork overlay：保留独立进程与 JSONL stdin/stdout
 事件协议，内置离线演示模型，不联网、不需要任何密钥。即使没有配置大模型，
-也能通过阿飞把孩子的点子写成可以离线运行的 HTML 作品；接入真实模型时只需
+也能通过本机助手把孩子的点子写成可以离线运行的 HTML 作品；接入真实模型时只需
 在本文件 `plan()` 的分支外接推理，桌面端的进程边界与事件协议保持不变。
 """
 from __future__ import annotations
@@ -23,6 +23,13 @@ from templates import CATCH, FIREWORKS, HOME, PAINT, SNAKE, render  # noqa: E402
 from extra_templates import CAT, SNOW  # noqa: E402
 
 VERSION = "0.18.21-kaka.2"
+PERSONA = json.loads((HERE / "brand.json").read_text(encoding="utf-8"))["persona"]
+INTRODUCTION = (
+    f"你好呀！我是{PERSONA}，你的创意搭档 👋 我陪青少年做有意思的项目。"
+    "我们可以一起做个小游戏、画一只小猫，或者把你的点子变成网页。"
+)
+NAME_QUESTIONS = ("你是谁", "你叫什么", "你叫什么名字", "你的名字", "你的名字是什么", "介绍一下你自己", "介绍自己", "自我介绍")
+
 BG_COLORS = {
     "红": ("#3a0f1e", "浪漫的深红"),
     "蓝": ("#0f2350", "清爽的深蓝"),
@@ -50,7 +57,7 @@ def read_soul() -> str:
     try:
         return (HERE / "home" / "SOUL.md").read_text(encoding="utf-8")
     except OSError:
-        return "你叫阿飞，是一个会写代码的创作伙伴，陪青少年做有意思的项目。"
+        return f"你叫{PERSONA}，是一个会写代码的创作伙伴，陪青少年做有意思的项目。"
 
 
 def pick_kind(text: str) -> str:
@@ -112,6 +119,8 @@ def write_project_file(project_dir: Path, rel: str, content: str) -> None:
 def plan(instruction: str, project_dir: Path) -> tuple[str, list[dict], str]:
     """Returns (reply, [{path, content, action}], thinking text)."""
     text = instruction.strip()
+    if text.rstrip("？?。！! ") in NAME_QUESTIONS:
+        return INTRODUCTION, [], "正在打招呼…"
     existing_path = project_dir / "index.html"
     existing = existing_path.read_text(encoding="utf-8", errors="replace") if existing_path.exists() else ""
     color_name = detect_color(text)
@@ -139,15 +148,15 @@ def plan(instruction: str, project_dir: Path) -> tuple[str, list[dict], str]:
     html = render(template, title, bg)
     chats = {
         "snake": "太棒啦，我们做一条会吃苹果的小蛇！🐍\n\n打好基础啦，右边已经能看到小蛇在等你。先用方向键（或下面的小按钮）让它动起来，吃到红苹果就会变长哦～\n\n试试看：能不能吃到 3 颗苹果？吃完告诉我，我们再加点新花样 ✨",
-        "catch": "好呀，我们做一个接星星的小游戏！🌟\n\n基础版已经放到右边啦：移动鼠标或按 ← → 移动小篮子，接住掉下来的星星。金色星星加 1 分，偶尔出现的绿色星星还能加一颗爱心 ❤\n\n先去玩一局，看看能拿多少分，回来告诉阿飞 😊",
+        "catch": f"好呀，我们做一个接星星的小游戏！🌟\n\n基础版已经放到右边啦：移动鼠标或按 ← → 移动小篮子，接住掉下来的星星。金色星星加 1 分，偶尔出现的绿色星星还能加一颗爱心 ❤\n\n先去玩一局，看看能拿多少分，回来告诉{PERSONA} 😊",
         "paint": "耶，小画家上线！🎨\n\n我给你准备了一个像素画板：选颜色、调笔刷，按住拖动就能画。右边刷新一下就能开始涂鸦，画完还能点「保存图片」收藏起来～\n\n先随便画几笔试试手感，好不好玩？😄",
-        "fireworks": "哇，我们放一场只属于你的烟花！🎆\n\n右边已经在放烟花啦，点一下天空，会在你点的地方炸开一朵新的，颜色每次都不一样哦～\n\n看看你最喜欢哪一种颜色，告诉阿飞，我们还能把它改得更好看 ✨",
-        "home": "你好呀！我是阿飞，陪你一起做有意思的项目 😊\n\n我先把你的第一个创意小站搭好啦，在右边！点点那个「点我试试看」的按钮，会有小惊喜哦 ✨\n\n这是一个起点——想把它变成游戏、画板还是烟花秀？告诉我就行，我们一小步一小步来～",
+        "fireworks": f"哇，我们放一场只属于你的烟花！🎆\n\n右边已经在放烟花啦，点一下天空，会在你点的地方炸开一朵新的，颜色每次都不一样哦～\n\n看看你最喜欢哪一种颜色，告诉{PERSONA}，我们还能把它改得更好看 ✨",
+        "home": f"你好呀！我是{PERSONA}，陪你一起做有意思的项目 😊\n\n我先把你的第一个创意小站搭好啦，在右边！点点那个「点我试试看」的按钮，会有小惊喜哦 ✨\n\n这是一个起点——想把它变成游戏、画板还是烟花秀？告诉我就行，我们一小步一小步来～",
         "snow": "下雪啦！❄️ 我做了一场会听你说话的雪。\n\n在右边点一下天空，就会有一小簇雪花散开；把鼠标划过屏幕，雪花还会跟着你跳舞。点「吹一阵风」试试看？\n\n数一数，你能接住多少朵雪花呀？",
         "cat": "哇，一只彩虹色的小猫跑出来啦！🐱\n\n它现在会在右边轻轻晃尾巴，点点它，它会眨眼、还会冒出爱心哦。点「换一身彩虹色」，看看它变成什么颜色了？\n\n你最喜欢哪一种颜色的小猫？告诉我，我们再给它加个小玩具～",
     }
     reply = chats[kind]
-    return reply, [{"path": "index.html", "content": html, "action": "create"}], "阿飞正在写代码…"
+    return reply, [{"path": "index.html", "content": html, "action": "create"}], f"{PERSONA}正在写代码…"
 
 
 def handle_chat(req: dict) -> None:
@@ -155,7 +164,7 @@ def handle_chat(req: dict) -> None:
     instruction = str(req.get("instruction") or "").strip()
     project_dir = Path(str(req.get("project_dir") or "")).expanduser()
     if not instruction:
-        guide = "你想做什么样的作品呀？😊 告诉阿飞，比如「做一个接星星的小游戏」或者「做一个烟花秀」！"
+        guide = f"你想做什么样的作品呀？😊 告诉{PERSONA}，比如「做一个接星星的小游戏」或者「做一个烟花秀」！"
         send_reply(task_id, guide)
         emit({"type": "done", "task": task_id, "reply": guide, "files": [], "mode": "kaka-local-demo"})
         return
@@ -177,11 +186,11 @@ def handle_chat(req: dict) -> None:
         send_reply(task_id, reply)
         emit({"type": "done", "task": task_id, "reply": reply, "files": files, "mode": "kaka-local-demo"})
     except Exception as exc:  # noqa: BLE001 - 引擎进程边界：把错误变成事件，不让桌面端看到裸 traceback
-        emit({"type": "error", "task": task_id, "message": f"阿飞刚才卡了一下：{exc}"})
+        emit({"type": "error", "task": task_id, "message": f"{PERSONA}刚才卡了一下：{exc}"})
 
 
 def stdio_loop() -> None:
-    emit({"type": "ready", "engine": VERSION, "brand": "咔咔创客", "persona": "阿飞", "mode": "demo"})
+    emit({"type": "ready", "engine": VERSION, "brand": "咔咔创客", "persona": PERSONA, "mode": "demo"})
     for line in sys.stdin:
         line = line.strip()
         if not line:
@@ -195,7 +204,7 @@ def stdio_loop() -> None:
         if cmd == "chat":
             handle_chat(req)
         elif cmd == "ping":
-            emit({"type": "pong", "engine": VERSION, "brand": "咔咔创客", "persona": "阿飞"})
+            emit({"type": "pong", "engine": VERSION, "brand": "咔咔创客", "persona": PERSONA})
         elif cmd == "shutdown":
             break
         else:
@@ -213,7 +222,7 @@ def main() -> None:
         print(VERSION)
         return
     if args.status:
-        print(json.dumps({"engine": VERSION, "brand": "咔咔创客", "persona": "阿飞", "mode": "kaka-local-demo", "share_site": False, "soul_lines": len(soul.splitlines()), "soul_first_line": soul.splitlines()[0] if soul else "", "templates": sorted(TEMPLATES)}, ensure_ascii=False))
+        print(json.dumps({"engine": VERSION, "brand": "咔咔创客", "persona": PERSONA, "mode": "kaka-local-demo", "share_site": False, "soul_lines": len(soul.splitlines()), "soul_first_line": soul.splitlines()[0] if soul else "", "templates": sorted(TEMPLATES)}, ensure_ascii=False))
         return
     if args.stdio:
         stdio_loop()

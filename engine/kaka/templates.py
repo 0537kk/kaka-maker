@@ -1,4 +1,4 @@
-"""咔咔创客 · 阿飞本地演示引擎的作品模板（原创实现，纯 HTML/CSS/JS，可离线运行）。"""
+"""咔咔创客 · 本地演示引擎的作品模板（原创实现，纯 HTML/CSS/JS，可离线运行）。"""
 from __future__ import annotations
 
 CATCH = r'''<!DOCTYPE html>
@@ -303,7 +303,7 @@ canvas { position: fixed; inset: 0; pointer-events: none; z-index: 5; }
   <div class="features">
     <div class="feat"><div class="ico">💡</div><b>奇思妙想</b><span>把脑子里有趣的点子写下来，它就会慢慢长大。</span></div>
     <div class="feat"><div class="ico">🛠️</div><b>动手试试</b><span>不怕出错，每一次修改都会让作品更厉害。</span></div>
-    <div class="feat"><div class="ico">🚀</div><b>继续创作</b><span>告诉阿飞你想改什么，我们一小步一小步来。</span></div>
+    <div class="feat"><div class="ico">🚀</div><b>继续创作</b><span>告诉我你想改什么，我们一小步一小步来。</span></div>
   </div>
 </div>
 <canvas id="fx"></canvas>
@@ -312,7 +312,7 @@ const cvs = document.getElementById('fx'); const ctx = cvs.getContext('2d'); let
 let bits = [];
 function boom() { const cx = W * (.3 + Math.random() * .4), cy = H * (.25 + Math.random() * .3); const colors = ['#ffe29a', '#ff8fd8', '#8ec5ff', '#72f1b8', '#ffffff']; for (let i = 0; i < 70; i++) { const a = Math.random() * Math.PI * 2, s = 2 + Math.random() * 8; bits.push({ x: cx, y: cy, vx: Math.cos(a) * s, vy: Math.sin(a) * s - 2, life: 1, size: 3 + Math.random() * 6, color: colors[Math.floor(Math.random() * colors.length)], rot: Math.random() * 6, vr: (Math.random() - .5) * .3 }); } }
 function loop() { ctx.clearRect(0, 0, W, H); for (const b of bits) { b.x += b.vx; b.y += b.vy; b.vy += .12; b.vx *= .985; b.rot += b.vr; b.life -= .012; ctx.save(); ctx.translate(b.x, b.y); ctx.rotate(b.rot); ctx.globalAlpha = Math.max(0, b.life); ctx.fillStyle = b.color; ctx.fillRect(-b.size / 2, -b.size / 2, b.size, b.size * .6); ctx.restore(); } bits = bits.filter(b => b.life > 0); requestAnimationFrame(loop); } loop();
-const tips = ['你看，颜色和光都在为你鼓掌 🎉', '每一个小创意都值得被认真对待 🌟', '试试把这个页面改成你最喜欢的颜色吧 🎨', '要不要再加一个小游戏？告诉阿飞就行 🎮', '这是你的作品，它可以让别人也玩得开心 😄'];
+const tips = ['你看，颜色和光都在为你鼓掌 🎉', '每一个小创意都值得被认真对待 🌟', '试试把这个页面改成你最喜欢的颜色吧 🎨', '要不要再加一个小游戏？告诉我就行 🎮', '这是你的作品，它可以让别人也玩得开心 😄'];
 let idx = 0;
 document.getElementById('magic').addEventListener('click', () => { boom(); boom(); const t = document.getElementById('tip'); t.textContent = tips[idx % tips.length]; idx++; });
 document.getElementById('idea').addEventListener('click', () => { boom(); document.getElementById('tip').textContent = '灵感来啦：做一个能接住星星的小游戏怎么样？✨'; });

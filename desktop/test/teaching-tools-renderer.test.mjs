@@ -42,7 +42,7 @@ test('真实 Workspace DOM：真实授权目录和目标，用户点击才call�
      projects:{onRunEvent:()=>()=>{},list:async()=>items,get:async({id})=>({meta:items.find(x=>x.id===id),messages:[],files:[]}),saveMessages:async x=>{window.writes.push(x);return {ok:true};},write:async x=>{window.writes.push(x);return {ok:true};}}};
    },cat);
    await page.addScriptTag({content:bundle.outputFiles.find(x=>x.path.endsWith('.js')).text});
-   const open=page.getByRole('button',{name:'教学工具',exact:true}),drawer=page.getByTestId('teaching-tools'),result=drawer.getByTestId('teaching-tool-result'),draft=page.getByLabel('跟阿飞说说你想做什么');
+   const open=page.getByRole('button',{name:'教学工具',exact:true}),drawer=page.getByTestId('teaching-tools'),result=drawer.getByTestId('teaching-tool-result'),draft=page.getByLabel('跟咔咔说说你想做什么');
    const wait=kind=>page.waitForFunction(kind=>window.pending.some(x=>x.kind===kind),kind);
    const resolve=async(kind,data)=>{await wait(kind);return page.evaluate(({kind,data})=>{const i=window.pending.findIndex(x=>x.kind===kind),rec=window.pending.splice(i,1)[0];rec.resolve(data);return rec.args;},{kind,data});};
    const numCalls=()=>page.evaluate(()=>window.calls.filter(x=>x.kind==='call').length);

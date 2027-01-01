@@ -1,3 +1,4 @@
+import { brand } from '../brand.js';
 import { can } from '../permissions.js';
 import { useAuth } from '../api.js';
 // 平台管理端 · 作品库 / 黑客松 / 站内信 / 登录日志 / 风控禁用 / 访问限流（原创本地实现）
@@ -260,7 +261,7 @@ export function SuperInbox() {
         <div style={{ padding: '8px 14px 0' }}><Tabs value={tab} onChange={setTab} tabs={[{ key: 'compose', label: '发布站内信', icon: Send }, { key: 'history', label: '投递记录', icon: ScrollText, count: messages.length }]} /></div>
         {tab === 'compose' ? (
           <div style={{ padding: '14px 18px 18px' }}>
-            <div className="notice info" style={{ marginBottom: 14 }}><Info size={15} /><span>平台广播只发送给机构管理员账号（org_admin），会出现在机构端的「阿飞提醒 / 站内信」列表中；本地版本不会发送真实短信或微信消息。</span></div>
+            <div className="notice info" style={{ marginBottom: 14 }}><Info size={15} /><span>平台广播只发送给机构管理员账号（org_admin），会出现在机构端的「{brand.persona}提醒 / 站内信」列表中；本地版本不会发送真实短信或微信消息。</span></div>
             {err ? <div className="login-err">{err}</div> : null}
             <div className="form-grid">
               <Field label="站内信标题" required className="span2"><Input value={title} onChange={(e) => setTitle(e.target.value)} maxLength={80} placeholder="例如：12 月版本更新说明 / 寒假黑客松活动通知" showCount /></Field>

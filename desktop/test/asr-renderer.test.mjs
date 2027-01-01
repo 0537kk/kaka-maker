@@ -40,7 +40,7 @@ test('真实Workspace/Chromium：显式选本地PCM、可播放精确重编码�
      projects:{onRunEvent:()=>()=>{},list:async()=>items,get:async({id})=>({meta:items.find(m=>m.id===id),messages:[],files:[],fileGeneration:id==='p-ours'?2:1}),activate:async args=>({ok:true,projectId:args.id,generation:args.expectedGeneration}),saveMessages:async args=>{window.writes.push(args);return {ok:true};},write:async args=>{window.writes.push(args);return {ok:true};}}};
    },binding);
    await page.addScriptTag({content:bundle.outputFiles.find(x=>x.path.endsWith('.js')).text});
-   const drawer=page.getByTestId('asr-tool'),open=page.getByRole('button',{name:'语音转文字',exact:true}),draft=page.getByLabel('跟阿飞说说你想做什么');
+   const drawer=page.getByTestId('asr-tool'),open=page.getByRole('button',{name:'语音转文字',exact:true}),draft=page.getByLabel('跟咔咔说说你想做什么');
    const wait=kind=>page.waitForFunction(kind=>window.pending.some(x=>x.kind===kind),kind);
    const resolve=async(kind,data)=>{await wait(kind);return page.evaluate(({kind,data})=>{const i=window.pending.findIndex(x=>x.kind===kind),r=window.pending.splice(i,1)[0];r.resolve(data);return r.args;},{kind,data});};
    const num=()=>page.evaluate(()=>window.calls.filter(x=>x.kind==='transcribe').length);

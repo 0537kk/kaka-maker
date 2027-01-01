@@ -80,7 +80,7 @@ try{
   await check('短时课堂交接学生直接恢复当前课且不能切换课堂',async()=>{const scoped=signToken(student.user,{meeting_id:meeting.id,class_id:classId});const s=await desktop(student,scoped);try{await see(s.page.getByTestId('student-current-classroom'));assert.equal(await s.page.getByLabel('课堂码').count(),0);assert.deepEqual(s.errors,[]);}finally{await s.context.close();}});
   await check('从课堂显式新建项目并填草稿，不自动发送AI，不关联旧作品',async()=>{
     await sc.getByLabel('选择提示词 TEST 创建星星').click();await sc.getByRole('button',{name:'开始课堂创作',exact:true}).click();
-    const draft=page.getByRole('textbox',{name:'跟阿飞说说你想做什么'});await see(draft);await page.waitForFunction(()=>document.querySelector('#km-prompt')?.value==='TEST 请做会发光的星星');
+    const draft=page.getByRole('textbox',{name:'跟咔咔说说你想做什么'});await see(draft);await page.waitForFunction(()=>document.querySelector('#km-prompt')?.value==='TEST 请做会发光的星星');
     const result=await page.evaluate(()=>({created:window.__studentFixture.created,old:window.__studentFixture.metas.get('p-existing-private'),engineStarts:window.__studentFixture.engineStarts}));assert.equal(result.created.length,1);assert.equal(result.created[0].classroom.meetingId,meeting.id);assert.equal(result.old.classroom,undefined);assert.equal(result.engineStarts.length,0);
   });
   await check('明确课堂项目云同步到真实 meeting/class，任教教师只读查看',async()=>{

@@ -46,6 +46,10 @@ for (const source of ['portable','cache']) {
     }
     await page.locator('.login-page').waitFor({timeout:30000});
     assert.equal(await app.evaluate(({app})=>app.getVersion()), '1.4.0');
+    const persona = await page.evaluate(async () => (await window.kaka.app.info()).persona);
+    assert.equal(persona, '咔咔');
+    assert.equal(await page.locator('.art-bubble b').textContent(), persona);
+    console.log('Verified packaged assistant identity: ' + persona);
     await page.locator('.login-brand-row .brand-image').waitFor();
     assert.equal(await page.evaluate(async()=>{
       const img = new Image();

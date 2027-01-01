@@ -274,7 +274,7 @@ function transform(file,bytes,v,privacyRules){
   rules.push(['http://127.0.0.1:8787',localOrigin(v)]);
  }
  if(file.startsWith('deploy/'))rules.push(...deploymentRules(v));
- if(file==='engine/kaka/home/config.yaml')rules.push(['brand: 咔咔创客','brand: '+JSON.stringify(v.brand.product_name)],['persona: 阿飞','persona: '+JSON.stringify(v.brand.persona)]);
+ if(file==='engine/kaka/home/config.yaml')rules.push(['brand: 咔咔创客','brand: '+JSON.stringify(v.brand.product_name)],['persona: 咔咔','persona: '+JSON.stringify(v.brand.persona)]);
  text=replaceOnce(text,rules);
  // Never carry forward a deployment host or certificate locations from a
  // modified sample template, even if the operator staged it deliberately.

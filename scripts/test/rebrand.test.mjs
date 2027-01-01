@@ -8,7 +8,7 @@ import net from 'node:net';
 import {spawnSync} from 'node:child_process';
 
 const policy=()=>import('../rebrand-policy.mjs');
-const old={slug:'kaka',productName:'咔咔创客',productNameEn:'KAKA MAKER',brandShort:'咔咔',persona:'阿飞',asciiName:'KakaMaker',bundleId:'cn.kakamaker.desktop'};
+const old={slug:'kaka',productName:'咔咔创客',productNameEn:'KAKA MAKER',brandShort:'咔咔',persona:'咔咔',asciiName:'KakaMaker',bundleId:'cn.kakamaker.desktop'};
 const sprout={slug:'sprout',productName:'星芽创客',productNameEn:'SPROUT MAKER',brandShort:'星芽',persona:'小芽',asciiName:'SproutMaker',bundleId:'cn.example.sproutmaker'};
 const sha=b=>crypto.createHash('sha256').update(b).digest('hex');
 const temp=t=>{const d=fs.mkdtempSync(path.join(os.tmpdir(),'white-label-fixture-'));t.after(()=>fs.rmSync(d,{recursive:true,force:true}));return d;};
@@ -33,9 +33,9 @@ test('strict profile rejects textual, JS/HTML/shell/path injection and non-origi
  assert.equal(v.brand.api_base,'https://academy.example.invalid');assert.ok(!Object.hasOwn(v.publicProfile,'iconIcns'));assert.ok(!Object.hasOwn(v.publicProfile,'iconIco'));
 });
 test('single-pass replacement never re-replaces newly inserted strings, preserves technical IDs, vendor and identity policy files',async()=>{
- const p=await policy(),v=p.validateProfile({...sprout,productName:'咔咔星芽',brandShort:'萌芽',persona:'阿飞芽',asciiName:'NewMaker'});
- const input='咔咔创客 / 咔咔 / 阿飞 / KAKA MAKER / KakaMaker / cn.kakamaker.desktop / KAKA_SECRET / kaka:// / kaka.sqlite';
- assert.equal(p.replaceBrandText(input,v),'咔咔星芽 / 萌芽 / 阿飞芽 / SPROUT MAKER / NewMaker / cn.example.sproutmaker / KAKA_SECRET / kaka:// / kaka.sqlite');
+ const p=await policy(),v=p.validateProfile({...sprout,productName:'咔咔星芽',brandShort:'萌芽',persona:'咔咔芽',asciiName:'NewMaker'});
+ const input='咔咔创客 / 咔咔 / 你叫咔咔 / KAKA MAKER / KakaMaker / cn.kakamaker.desktop / KAKA_SECRET / kaka:// / kaka.sqlite';
+ assert.equal(p.replaceBrandText(input,v),'咔咔星芽 / 萌芽 / 你叫咔咔芽 / SPROUT MAKER / NewMaker / cn.example.sproutmaker / KAKA_SECRET / kaka:// / kaka.sqlite');
  assert.equal(p.shouldReplaceBrand('desktop/src/App.jsx'),true);assert.equal(p.shouldReplaceBrand('engine/kaka/home/SOUL.md'),true);
  for(const file of ['engine/LICENSE','engine/hermes_cli/web_server.py','desktop/electron/brand-identity.cjs','desktop/src/brand.mjs','admin-web/src/brand.js','desktop/electron/signed-update.cjs','desktop/electron/update-client.cjs','desktop/scripts/update-trust-pack.mjs','desktop/test/brand-identity.test.mjs','scripts/rebrand.mjs','scripts/rebrand-policy.mjs'])assert.equal(p.shouldReplaceBrand(file),false,file);
 });
@@ -74,8 +74,8 @@ async function synthetic(t,profile=sprout){
  put(root,'engine/kaka/brand.json',JSON.stringify({brand:old.productName,brand_en:old.productNameEn,persona:old.persona,engine_version:'0.18.21-kaka.2',fork_commit_full:'synthetic-retained-fork',homepage:'https://old.example.invalid'}));
  const license='Vendored original license and 咔咔创客 literal must remain identical.\n';
  put(root,'engine/LICENSE',license);put(root,'engine/hermes_cli/web_server.py','original vendor code 咔咔创客');
- put(root,'engine/kaka/home/SOUL.md','你叫阿飞，帮助咔咔创客。~/.kaka-creator');
- put(root,'engine/kaka/home/config.yaml','kaka:\n  brand: 咔咔创客\n  persona: 阿飞\n');
+ put(root,'engine/kaka/home/SOUL.md','你叫咔咔，帮助咔咔创客。~/.kaka-creator');
+ put(root,'engine/kaka/home/config.yaml','kaka:\n  brand: 咔咔创客\n  persona: 咔咔\n');
  put(root,'cloud-api/src/seed.js','insertRow(db, "users", { phone: \''+fakePhone+'\', name: \'平台超级管理员\', role: \'platform_admin\', org_id: null, password_hash: hashPassword(\''+fakePassword+'\') });\n');
  put(root,'cloud-api/test/core.test.js','const demo = ["'+fakePhone+'","'+fakePassword+'"];');
  put(root,'cloud-api/src/server.js','const PORT = Number(process.env.PORT || 8787);\n');
@@ -118,6 +118,8 @@ test('real staged Git blob generation to fresh sibling, full source/locks/proven
  assert.doesNotMatch(read('desktop/src/styles.css'),/brand-logo\.png/);
  assert.match(read('desktop/src/styles.css'),/\.brand-mark/);
  assert.equal(fs.existsSync(path.join(out,'desktop/src/assets/brand-logo.png')),false);
+ assert.match(read('engine/kaka/home/SOUL.md'),/^你叫小芽，帮助星芽创客/);
+ assert.match(read('engine/kaka/home/config.yaml'),/persona: "小芽"/);
  const engine=JSON.parse(read('engine/kaka/brand.json'));assert.equal(engine.engine_version,'0.18.21-kaka.2');assert.equal(engine.fork_commit_full,'synthetic-retained-fork');assert.equal(engine.brand,sprout.productName);assert.equal(engine.homepage,'');
  assert.equal(read('engine/LICENSE'),f.license);assert.equal(read('engine/hermes_cli/web_server.py'),'original vendor code 咔咔创客');
  assert.match(read('cloud-api/src/sample.js'),/星芽创客 STAGED ORIGINAL/);assert.equal(fs.readFileSync(path.join(f.root,'cloud-api/src/sample.js'),'utf8'),'PRIVATE WORKTREE OVERRIDE');

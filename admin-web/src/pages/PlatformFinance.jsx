@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Activity, AlertTriangle, CircleDollarSign, Clock, Coins, CreditCard, Globe2, Info, Receipt, RefreshCw, TrendingUp, Zap } from 'lucide-react';
-import { brandText } from '../brand.js';
+import { brand } from '../brand.js';
 import { useAuth } from '../api.js';
 import { PaymentStatus, OrderStatus } from './RechargeShared.jsx';
 import RefundPanel from './RefundPanel.jsx';
@@ -87,7 +87,7 @@ export function SuperUsage() {
               <Select value={modality} onChange={(e) => setModality(e.target.value)} placeholder="全部能力类型" options={Object.entries(MODALITY_LABEL).filter(([id]) => !['code', 'vision'].includes(id) || records.some(r => r.modality === id)).map(([value, label]) => ({ value, label }))} style={{ width: 'auto', minWidth: 130 }} />
             </div>
             <div style={{ padding: '0 12px 12px' }}>
-              <DataTable loading={q.loading} rows={rows} emptyText={records.length === 0 ? '还没有 AI 用量记录' : '没有符合条件的记录'} emptyDesc={records.length === 0 ? brandText('登录机构端账号（老师或学员），在课堂或课后向阿飞发起一次 AI 对话后，这里就会生成真实的扣费与用量记录。') : '调整筛选条件后再试。'} columns={[
+              <DataTable loading={q.loading} rows={rows} emptyText={records.length === 0 ? '还没有 AI 用量记录' : '没有符合条件的记录'} emptyDesc={records.length === 0 ? `登录机构端账号（老师或学员），在课堂或课后向${brand.persona}发起一次 AI 对话后，这里就会生成真实的扣费与用量记录。` : '调整筛选条件后再试。'} columns={[
                 { key: 'created_at', title: '时间', render: (r) => <span className="small muted" style={{ whiteSpace: 'nowrap' }}>{fmtTime(r.created_at)}</span> },
                 { key: 'org', title: '机构', render: (r) => <span className="small">{orgMap?.[Number(r.org_id)]?.name || `机构 #${r.org_id}`}</span> },
                 { key: 'user', title: '调用人', render: (r) => { const u = userMap[Number(r.user_id)]; return u ? <div><div className="small">{u.name}</div><div className="small muted">{roleLabel(u.role)}</div></div> : <span className="small muted">用户 #{r.user_id}</span>; } },

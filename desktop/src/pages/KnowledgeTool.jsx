@@ -1,3 +1,4 @@
+import { brand } from '../brand.mjs';
 import React,{useEffect,useRef,useState} from 'react';
 import {sourceLabel} from '../knowledge-references.mjs';
 import {Icon} from '../components/Icons.jsx';
@@ -66,7 +67,7 @@ export default function KnowledgeTool({session,projectId,expectedGeneration,proj
    finally{if(alive.current&&seq===searchSeq.current)setSearching(false);}
  }
  async function copy(text){
-   try{await navigator.clipboard.writeText(text);if(alive.current)notify?.('已手动复制文字，不会发送给阿飞。','success');}
+   try{await navigator.clipboard.writeText(text);if(alive.current)notify?.(`已手动复制文字，不会发送给${brand.persona}。`,'success');}
    catch{if(alive.current)setError('无法访问剪贴板，请手动选择并复制文字。');}
  }
  function close(){

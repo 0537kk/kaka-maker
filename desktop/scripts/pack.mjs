@@ -209,6 +209,7 @@ fs.rmSync(stage, { recursive: true, force: true });
 const updateInfo = {
   name: APP_NAME, version: pkg.version, channel: 'development-unsigned', released_at: new Date().toISOString(),
   notes: [
+    '聊天署名、输入提示、历史会话与内置助手自我介绍统一使用「'+desktopBrand.persona+'」。',
     '桌面图标、登录页、工作台和助手头像统一换成魔法犬。支持对话、生成图片、生成视频、生成播客、生成配音、语音听写和语音对话。',
     '创作工作台保留四个生成按钮。编程创作与可选的图片输入共用对话模型。播客音频节目与配音可分别配置和计费。',
     '使用麦克风听写可将转写结果追加到草稿。输入框为空时，点击波形按钮开启逐轮语音对话，录音确认后才发送。',
