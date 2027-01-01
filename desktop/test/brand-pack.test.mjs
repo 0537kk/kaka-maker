@@ -63,7 +63,15 @@ test('new brand OS icon is never inherited; only explicit platform-specific ordi
  fs.writeFileSync(m,icns());assert.deepEqual(readPackIcon(dir,clone,mac).bytes,icns());assert.equal(readPackIcon(dir,clone,win),null);
  fs.writeFileSync(m,Buffer.from('icns'));assert.throws(()=>readPackIcon(dir,clone,mac));fs.writeFileSync(m,icns());
  fs.writeFileSync(w,ico());assert.deepEqual(readPackIcon(dir,clone,win).bytes,ico());const wrong=ico();wrong.writeUInt32LE(100,18);fs.writeFileSync(w,wrong);assert.throws(()=>readPackIcon(dir,clone,win));
- const originalPath=new URL('../build/icon.icns',import.meta.url);if(fs.existsSync(originalPath)){const original=fs.readFileSync(originalPath);if(crypto.createHash('sha256').update(original).digest('hex')==='5978ff384da2c1ec3aa00004fe249df93d6eff3112309734312764cf249ef55d'){fs.writeFileSync(m,original);assert.deepEqual(readPackIcon(dir,kaka,mac).bytes,original);assert.throws(()=>readPackIcon(dir,clone,mac));}}
+ const current=JSON.parse(fs.readFileSync(new URL('../brand.json',import.meta.url)));
+ if(current.product_id===kaka.product_id){
+  for(const [file,target] of [[m,mac],[w,win]]){
+   const original=fs.readFileSync(new URL('../build/'+path.basename(file),import.meta.url));
+   fs.writeFileSync(file,original);
+   assert.deepEqual(readPackIcon(dir,kaka,target).bytes,original);
+   assert.throws(()=>readPackIcon(dir,clone,target),{code:'invalid_pack_icon'});
+  }
+ }
 });
 
 test('nested clone cannot silently use a parent Git index',async t=>{

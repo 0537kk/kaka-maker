@@ -45,6 +45,8 @@ const {pathToFileURL}=require('node:url');
 const APP_ROOT = path.join(__dirname, '..');
 const RENDERER_DIST = path.join(APP_ROOT, 'dist');
 const BRAND_CONFIG=loadBrandConfig(path.join(APP_ROOT,'brand.json'));
+// Packaged apps use the native ICNS/ICO embedded by Electron Packager.
+const devIcon = !app.isPackaged && isDefaultBrand(BRAND_CONFIG) ? path.join(APP_ROOT, 'build', 'icon.png') : null;
 const brandStartup=initializeBrandIdentity(app,BRAND_CONFIG,{userDataOverride:process.env.KAKA_USER_DATA,apiOverride:process.env.KAKA_CLOUD_API});
 let API_BASE=brandStartup.apiBase;
 let profileState=null,profileInvalid=false,profileCheck=null,profileOperation=null,profileRestartPending=false;
@@ -2854,7 +2856,8 @@ function createWindow() {
   const isMac = process.platform === 'darwin';
   mainWindow = new BrowserWindow({
     width: 1480, height: 940, minWidth: 1120, minHeight: 700, show: false,
-  backgroundColor: '#f2f6ff', title: BRAND.name,
+    backgroundColor: '#f2f6ff', title: BRAND.name,
+    ...(!isMac && devIcon ? { icon: devIcon } : {}),
     titleBarStyle: isMac ? 'hiddenInset' : 'default',
     trafficLightPosition: isMac ? { x: 20, y: 22 } : undefined,
     webPreferences: {
@@ -2886,6 +2889,7 @@ function createWindow() {
 }
 
 app.whenReady().then(async () => {
+  if (devIcon && process.platform === 'darwin' && fs.existsSync(devIcon)) app.dock?.setIcon(devIcon);
   try { app.setAboutPanelOptions({ applicationName: BRAND.name, applicationVersion: app.getVersion(), copyright: BRAND.en+' · 本机创意工作台' }); } catch { /* ignore */ }
   userData = app.getPath('userData');
   fs.mkdirSync(userData, { recursive: true });

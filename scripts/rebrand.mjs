@@ -240,6 +240,7 @@ function deploymentRules(v){
  ['kaka-cloud.env',slug+'-cloud.env'],['http://127.0.0.1:8787','http://127.0.0.1:'+v.devPort]];
 }
 function transform(file,bytes,v,privacyRules){
+ if(!v.isDefault&&file==='desktop/src/assets/brand-logo.png')return null;
  if(file==='README.md'||file==='desktop/brand.json'||file==='admin-web/src/brand.json')return null;
  if(file==='scripts/start.mjs')return generatedStart(v);
  if(file==='scripts/stop.mjs')return generatedStop();
@@ -262,8 +263,11 @@ function transform(file,bytes,v,privacyRules){
   if(!text.includes('Number(process.env.PORT || 8787)'))fail('server_port_config_incomplete');
   rules.push(['Number(process.env.PORT || 8787)','Number(process.env.PORT || '+v.devPort+')']);
  }
- if(file==='admin-web/index.html'&&!v.isDefault){
+ if((file==='admin-web/index.html'||file==='desktop/index.html')&&!v.isDefault){
   text=text.replace(/[ \t]*<link\b[^>]*\bhref="\/src\/assets\/brand-logo\.png"[^>]*>\r?\n?/g,'');
+ }
+ if(file==='desktop/src/styles.css'&&!v.isDefault){
+  text=text.replace(/\.brand-image\s*\{[^}]*\}/g,'');
  }
  if(file==='admin-web/vite.config.js'){
   if(!text.includes('http://127.0.0.1:8787'))fail('server_port_config_incomplete');

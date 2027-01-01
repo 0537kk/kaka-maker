@@ -58,12 +58,12 @@ export function Icon({ name, size = 18, className = '', fill = 'none' }) {
 }
 
 export function BrandMark({ size = 38 }) {
+  if (isDefaultBrand) {
+    return <span className="brand-image" style={{ width: size, height: size }} aria-hidden="true" />;
+  }
   return (
     <div className="brand-mark" style={{ width: size, height: size, borderRadius: size * 0.3 }} aria-hidden="true">
-      {isDefaultBrand?<svg width={size * 0.62} height={size * 0.62} viewBox="0 0 32 32" fill="none">
-        <path d="M8 5v22M8 17l10-11M15 14l9 13" stroke="#fff" strokeWidth="4.2" strokeLinecap="round" strokeLinejoin="round" />
-        <circle cx="25" cy="8" r="3.4" fill="#ffd36b" />
-      </svg>:<span className="brand-letter" aria-hidden="true" style={{fontSize:size*.65}}>{brand.mark}</span>}
+      <span className="brand-letter" style={{fontSize:size*.65}}>{brand.mark}</span>
     </div>
   );
 }

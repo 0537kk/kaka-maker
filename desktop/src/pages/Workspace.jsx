@@ -1235,7 +1235,7 @@ export default function Workspace({ user, session, access, notify, engine, onMod
               {messages.length === 0 && !runningHere ? (
                 <div className="km-welcome">
                   <div className="km-welcome-glow" />
-                  <Mascot size={168} mood="happy" />
+                  <Mascot size={168} />
                   <h1>准备好创作了吗？</h1>
                   <p className="km-welcome-tip">可以试试：{GREETING_PROMPTS.map((it, i) => (
                     <React.Fragment key={it.text}><button type="button" className="km-inline-suggest" disabled={!access.ai||activeModelUnavailable||Boolean(chatRecordView?.error||chatRecordView?.pending)||messages.length>=199} onClick={() => send(it.prompt)}>{`「${it.text}」`}</button>{i < GREETING_PROMPTS.length - 1 ? '、' : '。'}</React.Fragment>

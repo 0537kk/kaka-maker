@@ -81,10 +81,16 @@ export function shouldReplaceBrand(file){
   file.startsWith('docs/')||file.endsWith('/package-lock.json')||file.startsWith('.github/'))return false;
  return textExtensions.test(file)&&(!file.startsWith('engine/')||file.startsWith('engine/kaka/'));
 }
+// Do not let generated brands adopt the legacy K or the bundled dog icons.
+const originalIcons=new Set([
+ '5978ff384da2c1ec3aa00004fe249df93d6eff3112309734312764cf249ef55d',
+ '20760ab38aad628387604b1e9b95c93bfe8b080d61809d9e6d9bd0ab4cfdb2bb',
+ '0bc508a71d10925f1a70ece177f29b92b89242285c89154ef9db724fccdb9b1b',
+]);
 export function validateBrandIcon(input,kind,{isDefault=false}={}){
  if(!(Buffer.isBuffer(input)||input instanceof Uint8Array)||input.byteLength<8||input.byteLength>MAX_ICON_BYTES)fail('invalid_brand_icon');
  const b=Buffer.from(input),sha256=crypto.createHash('sha256').update(b).digest('hex');
- if(!isDefault&&sha256==='5978ff384da2c1ec3aa00004fe249df93d6eff3112309734312764cf249ef55d')fail('original_brand_icon_forbidden');
+ if(!isDefault&&originalIcons.has(sha256))fail('original_brand_icon_forbidden');
  if(kind==='icns'){
   if(b.toString('ascii',0,4)!=='icns'||b.readUInt32BE(4)!==b.length)fail('invalid_brand_icon');
   let offset=8,hasData=false,entries=0;

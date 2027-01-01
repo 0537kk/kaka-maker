@@ -12,7 +12,7 @@ const ready={mode:'tencent',development:false,configured:true,reset_available:tr
 const challenge_id='a'.repeat(32);
 const phone='13800000991',newPassword='fixture-reset-Strong!';
 test('真实登录界面：恢复状态、显式发送、倒计时与手填验证码/双密码、恢复成功不自动登录、旧页面结果丢弃',{skip:!chromium||!fs.existsSync(chrome)},async()=>{
- const bundle=await build({stdin:{contents:`import React from 'react';import {createRoot} from 'react-dom/client';import LoginScreen from './src/pages/LoginScreen.jsx';import './src/styles.css';createRoot(document.getElementById('root')).render(<LoginScreen info={{apiBase:'https://fixture.invalid',version:'1'}} onLogged={r=>window.logged.push(r)} />);`,sourcefile:'recovery-fixture.jsx',resolveDir:desktop,loader:'jsx'},bundle:true,write:false,format:'iife',platform:'browser',outfile:'fixture.js',define:{'process.env.NODE_ENV':'"production"'}});
+ const bundle=await build({loader:{'.png':'dataurl'},stdin:{contents:`import React from 'react';import {createRoot} from 'react-dom/client';import LoginScreen from './src/pages/LoginScreen.jsx';import './src/styles.css';createRoot(document.getElementById('root')).render(<LoginScreen info={{apiBase:'https://fixture.invalid',version:'1'}} onLogged={r=>window.logged.push(r)} />);`,sourcefile:'recovery-fixture.jsx',resolveDir:desktop,loader:'jsx'},bundle:true,write:false,format:'iife',platform:'browser',outfile:'fixture.js',define:{'process.env.NODE_ENV':'"production"'}});
  const browser=await chromium.launch({headless:true,executablePath:chrome,args:['--no-sandbox']});
  try{
   const page=await browser.newPage(),errors=[],remote=[];page.setDefaultTimeout(5000);page.on('pageerror',e=>errors.push(e.message));

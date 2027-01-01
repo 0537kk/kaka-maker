@@ -112,7 +112,10 @@ export default function LoginScreen({ info, onLogged, notice }) {
             <div className="art-chip c1"><span>🐍</span> 贪吃蛇大冒险</div>
             <div className="art-chip c2"><span>🎆</span> 烟花许愿夜</div>
             <div className="art-chip c3"><span>🎨</span> 像素画板</div>
-            <div className="art-bubble"><div className="art-avatar">{Array.from(brand.persona).at(-1)}</div><div><b>{brand.persona}</b><br />「先画一个圆，再让它跑起来？」</div></div>
+            <div className="art-bubble">
+              {isDefaultBrand ? <BrandMark size={28} /> : <div className="art-avatar">{Array.from(brand.persona).at(-1)}</div>}
+              <div><b>{brand.persona}</b><br />「先画一个圆，再让它跑起来？」</div>
+            </div>
           </div>
         </div>
 
