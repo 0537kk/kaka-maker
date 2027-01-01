@@ -274,40 +274,42 @@ export default function App() {
             <div className="km-brand-mascot"><Mascot size={58} /></div>
             <div className="km-brand-copy"><div className="km-brand-name">{brand.product_name}</div><div className="km-brand-slogan">跟{brand.persona}一起做出游戏和动画</div></div>
           </div>
-          <div className="km-hi">Hi，{user.name || '小创客'}！一起创作吧！</div>
-          {access.privacyRequests&&<button type="button" data-testid="privacy-request-entry" className={'km-side-link'+(activePage==='privacyRequests'?' active':'')} onClick={()=>{setPage('privacyRequests');setUserMenuOpen(false);}}><Icon name="lock" size={17}/><span>个人隐私与数据</span></button>}
-          {access.safetyReports&&<button type="button" className={'km-side-link safety-entry'+(activePage==='safetyReports'?' active':'')} data-testid="safety-report-entry" onClick={()=>{setPage('safetyReports');setUserMenuOpen(false);}}><Icon name="lock" size={17}/><span>{user.role==='teacher'?'教学反馈处理':'安全反馈'}</span></button>}
-          {user.role==='student'&&<StudentProtectionStatus session={session} onRefresh={()=>refreshSessionRef.current?.()}/>}
-          {info?.legacy_projects_pending&&access.workspace&&<div role="status" className="km-hi" title="历史共同目录保留，需获得明确授权后才可迁移到账号">历史本机作品待授权迁移，原文件未动。</div>}
+          <div className="km-sidebar-scroll">
+            <div className="km-hi">Hi，{user.name || '小创客'}！一起创作吧！</div>
+            {access.privacyRequests&&<button type="button" data-testid="privacy-request-entry" className={'km-side-link'+(activePage==='privacyRequests'?' active':'')} onClick={()=>{setPage('privacyRequests');setUserMenuOpen(false);}}><Icon name="lock" size={17}/><span>个人隐私与数据</span></button>}
+            {access.safetyReports&&<button type="button" className={'km-side-link safety-entry'+(activePage==='safetyReports'?' active':'')} data-testid="safety-report-entry" onClick={()=>{setPage('safetyReports');setUserMenuOpen(false);}}><Icon name="lock" size={17}/><span>{user.role==='teacher'?'教学反馈处理':'安全反馈'}</span></button>}
+            {user.role==='student'&&<StudentProtectionStatus session={session} onRefresh={()=>refreshSessionRef.current?.()}/>}
+            {info?.legacy_projects_pending&&access.workspace&&<div role="status" className="km-hi" title="历史共同目录保留，需获得明确授权后才可迁移到账号">历史本机作品待授权迁移，原文件未动。</div>}
 
-          <nav className="km-sidenav" aria-label="主导航">
-            {access.workspace&&<button type="button" className="km-side-new" onClick={() => { setPage('workspace'); setNewSessionNonce((v) => v + 1); setUserMenuOpen(false); }} title="新建会话（⌘N）">
-              <span className="km-side-new-label"><Icon name="edit" size={17} />新建会话</span>
-              <span className="km-shortcut"><kbd>⌘</kbd><kbd>N</kbd></span>
-            </button>}
-            {NAV.filter(n=>access[n.key]).map((n) => (
-              <button type="button" key={n.key} className={`km-side-link ${activePage === n.key ? 'active' : ''}`} onClick={() => { setPage(n.key); setUserMenuOpen(false); }}>
-                <Icon name={n.icon} size={18} /><span>{n.label}</span>
-              </button>
-            ))}
-          </nav>
+            <nav className="km-sidenav" aria-label="主导航">
+              {access.workspace&&<button type="button" className="km-side-new" onClick={() => { setPage('workspace'); setNewSessionNonce((v) => v + 1); setUserMenuOpen(false); }} title="新建会话（⌘N）">
+                <span className="km-side-new-label"><Icon name="edit" size={17} />新建会话</span>
+                <span className="km-shortcut"><kbd>⌘</kbd><kbd>N</kbd></span>
+              </button>}
+              {NAV.filter(n=>access[n.key]).map((n) => (
+                <button type="button" key={n.key} className={`km-side-link ${activePage === n.key ? 'active' : ''}`} onClick={() => { setPage(n.key); setUserMenuOpen(false); }}>
+                  <Icon name={n.icon} size={18} /><span>{n.label}</span>
+                </button>
+              ))}
+            </nav>
 
-          {recent.length > 0 && (
-            <div className="km-recent">
-              <div className="km-recent-title">最近创作 <span>{recent.length}</span></div>
-              <div className="km-recent-list">
-                {recent.map((p) => {
-                  const m = p.meta || p;
-                  const active = activePage === 'workspace' && currentId === m.id;
-                  return (
-                    <button type="button" key={m.id} className={`km-recent-item ${active ? 'active' : ''}`} title={m.title} onClick={() => { setPage('workspace'); setOpenRequest({ id: m.id, nonce: Date.now() }); setUserMenuOpen(false); }}>
-                      <span className={`km-recent-dot ${m.cloudStatus || 'local'}`} /><span className="km-recent-name">{m.title || '新会话'}</span>{m.cloudWorkId ? <Icon name="cloud" size={12} /> : null}
-                    </button>
-                  );
-                })}
+            {recent.length > 0 && (
+              <div className="km-recent">
+                <div className="km-recent-title">最近创作 <span>{recent.length}</span></div>
+                <div className="km-recent-list">
+                  {recent.map((p) => {
+                    const m = p.meta || p;
+                    const active = activePage === 'workspace' && currentId === m.id;
+                    return (
+                      <button type="button" key={m.id} className={`km-recent-item ${active ? 'active' : ''}`} title={m.title} onClick={() => { setPage('workspace'); setOpenRequest({ id: m.id, nonce: Date.now() }); setUserMenuOpen(false); }}>
+                        <span className={`km-recent-dot ${m.cloudStatus || 'local'}`} /><span className="km-recent-name">{m.title || '新会话'}</span>{m.cloudWorkId ? <Icon name="cloud" size={12} /> : null}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
-            </div>
-          )}
+            )}
+          </div>
 
           <div className="km-side-spacer" />
 
@@ -357,7 +359,7 @@ export default function App() {
         </div>
         <div className="km-status-right">
           <span>#{PAGE_META[activePage] || '创意工坊'}</span>
-          <span>v{info?.version || '1.0.0'}</span>
+          <span>v{info?.version || '1.4.0'}</span>
           <span className="km-engine-version">AI引擎 v{engineVersion} <em>({info?.engineCommit || '73ebbb3'})</em></span>
         </div>
       </footer>
@@ -379,7 +381,7 @@ export default function App() {
               <button type="button" className="icon-btn round" onClick={() => setAboutOpen(false)} aria-label="关闭"><span style={{ fontSize: 18, lineHeight: 1 }}>×</span></button>
             </div>
             <div className="about-grid">
-              <div><small>桌面应用版本</small><b>v{info?.version || '1.0.0'}</b></div>
+              <div><small>桌面应用版本</small><b>v{info?.version || '1.4.0'}</b></div>
               <div><small>AI 引擎</small><b>Hermes Agent v{engineVersion} <span className="mono">({info?.engineCommit || '73ebbb3'})</span></b></div>
               <div><small>智能体运行时</small><b>上游 hermes-agent · {modelUnavailable?'所选模型不可用':engineState === 'ready' ? '网关就绪' : engineState === 'error' ? '未就绪' : '启动中'}</b></div>
               <div><small>当前模型</small><b>{modelLabel}</b></div>

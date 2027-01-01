@@ -22,7 +22,7 @@ function harness(t,{platform='win32',arch='x64',probe={platform:'win32',machine:
    launches.push({cmd,args,opts});
    const child=new EventEmitter();child.stdout=new PassThrough();child.stderr=new PassThrough();child.exitCode=null;
    child.kill=(sig)=>{child.exitCode=1;child.emit('close',1,sig);};
-   queueMicrotask(()=>{if(args[0]==='-xzf'){if(extract)extract(args[3]);}else child.stdout.write('KAKA_RUNTIME_OK '+JSON.stringify(probe)+'\n');child.stdout.end();child.stderr.end();child.exitCode=0;child.emit('exit',0,null);child.emit('close',0,null);});
+   queueMicrotask(()=>{if(args[0]==='-xzf'){if(extract)extract(path.resolve(opts.cwd || dir,args[3]));}else child.stdout.write('KAKA_RUNTIME_OK '+JSON.stringify(probe)+'\n');child.stdout.end();child.stderr.end();child.exitCode=0;child.emit('exit',0,null);child.emit('close',0,null);});
    return child;
  };
  const ctx=vm.createContext({require:n=>n==='node:child_process'?{spawn:fakeSpawn}:req(n),module:{exports:{}},process:{...process,platform,arch,env},console,Buffer,URL,AbortController,AbortSignal,setTimeout,clearTimeout,fetch:async(url,opts)=>{requests.push({url,opts});if(download)return new Response(download,{headers:{'content-length':String(download.length)}});throw Error('synthetic blocked fetch');}});
@@ -129,4 +129,64 @@ test('white-label runtime manifest identity mismatch fails before any outgoing m
  const wrong=h.newBootstrap({manifest:legacy,expectedBrand:clone});assert.equal((await wrong.ensure()).ok,false);assert.equal(h.requests.length,0);
  const newBrand={...legacy,brand:{...legacy.brand,...clone}};assert.equal(h.newBootstrap({manifest:newBrand,expectedBrand:clone})._loadManifest().brand.slug,'starlab');
  assert.equal((await h.newBootstrap({manifest:newBrand,expectedBrand:stock}).ensure()).ok,false);assert.equal(h.requests.length,0);
+});
+
+function portable(t) {
+  const archive=archiveForFixture();
+  const h=harness(t,{extract:stage=>fixture(stage,{marker:false})});
+  const m=fixture(path.join(h.dir,'fixture-only'),{marker:false});
+  m.archive={...m.archive,bytes:archive.length,sha256:digest(archive)};
+  const manifestPath=path.join(h.dir,'创客 1.3','KakaMaker-win32-x64','resources','runtime-manifest.json');
+  const userData=path.join(h.dir,'中文 账户');
+  const file=path.join(h.dir,'创客 1.3','runtime-mirror',m.archive.file);
+  fs.mkdirSync(path.dirname(manifestPath),{recursive:true});
+  fs.mkdirSync(path.dirname(file),{recursive:true});
+  fs.writeFileSync(manifestPath,JSON.stringify(m));
+  fs.writeFileSync(file,archive);
+  return {...h,file,archive,userData,boot:h.newBootstrap({manifestPath,userData})};
+}
+
+test('Windows portable ZIP installs from sibling mirror without a network or external Python, then reuses its cache',async t=>{
+  const h=portable(t);
+  const result=await h.boot.ensure();
+  assert.equal(result.ok,true,result.error);
+  assert.equal(result.source,'portable');
+  assert.equal(h.requests.length,0);
+  assert.equal(h.launches.length,2);
+  const tar=h.launches[0];
+  assert.equal(tar.opts.cwd,h.userData);
+  assert.ok(tar.args.every(arg=>/^[ -~]+$/.test(arg) && !path.isAbsolute(arg) && !arg.includes('..')));
+  assert.notEqual(path.resolve(tar.opts.cwd,tar.args[1]),h.file);
+  assert.equal((await h.boot.ensure()).source,'cache');
+  assert.deepEqual(fs.readFileSync(h.file),h.archive);
+});
+
+test('Windows portable ZIP never extracts a modified runtime or replaces an existing installation on failure',async t=>{
+  const h=portable(t);
+  const old=path.join(h.userData,'runtime-env','keep');
+  fs.mkdirSync(path.dirname(old),{recursive:true});
+  fs.writeFileSync(old,'keep');
+  fs.writeFileSync(h.file,Buffer.alloc(h.archive.length));
+  const result=await h.boot.ensure();
+  assert.equal(result.ok,false);
+  assert.match(result.error,/SHA-256/);
+  assert.equal(h.launches.length,0);
+  assert.equal(fs.readFileSync(old,'utf8'),'keep');
+});
+
+test('macOS bundled archive is read from Resources, checked before unpacking and optional in thin builds',async t=>{
+  const h=harness(t,{platform:'darwin',arch:'arm64'});
+  const manifestPath=path.join(h.dir,'Resources','runtime-manifest.json');
+  const boot=h.newBootstrap({manifestPath});
+  const archive=Buffer.from('bundled archive');
+  const manifest={schema:1,archive:{file:'runtime.tar.gz',bytes:archive.length,sha256:digest(archive)}};
+  const file=path.join(path.dirname(manifestPath),manifest.archive.file);
+  fs.mkdirSync(path.dirname(file));
+  const destination=path.join(h.dir,'checked');
+  assert.equal(await boot._copyPortableArchive(manifest,destination),false);
+  fs.writeFileSync(file,archive);
+  assert.equal(await boot._copyPortableArchive(manifest,destination),true);
+  assert.deepEqual(fs.readFileSync(destination),archive);
+  fs.writeFileSync(file,Buffer.alloc(archive.length));
+  await assert.rejects(boot._copyPortableArchive(manifest,destination+'-bad'),/SHA-256/);
 });
